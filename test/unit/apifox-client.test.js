@@ -22,7 +22,6 @@ test('提交导入请求并归一化计数', async () => {
       calls.push({ url, init });
       return respond(200, { data: { counters: { endpointCreated: 2, endpointFailed: 'x' }, errors: [] } });
     },
-    wait: async () => { throw new Error('不应重试'); },
   });
   const document = importDocument();
   const result = await client.importOpenApi({
@@ -33,6 +32,7 @@ test('提交导入请求并归一化计数', async () => {
     schemaCreated: 0, schemaUpdated: 0, schemaFailed: 0,
   });
   assert.deepEqual(result.errors, []);
+  assert.equal(result.valid, false);
   const [{ url, init }] = calls;
   assert.equal(url, 'https://api.apifox.com/v1/projects/42/import-openapi');
   assert.equal(init.method, 'POST');
@@ -51,7 +51,6 @@ test('认证失败不重试且错误不含令牌', async () => {
       calls++;
       return respond(401, { message: 'token secret-token 已失效' });
     },
-    wait: async () => { throw new Error('不应重试'); },
   });
   await assert.rejects(
     client.importOpenApi({ projectId: 42, document: importDocument() }),
@@ -65,7 +64,6 @@ test('422 展示 Apifox 字段级错误', async () => {
   const client = createApifoxClient({
     token: 't',
     fetchImpl: async () => respond(422, { message: '路径 /a 缺少响应' }),
-    wait: async () => {},
   });
   await assert.rejects(
     client.importOpenApi({ projectId: 42, document: importDocument() }),
@@ -73,24 +71,17 @@ test('422 展示 Apifox 字段级错误', async () => {
   );
 });
 
-test('429 与 5xx 按 1s、3s 退避重试', async () => {
-  const waits = [];
+test('429 不自动重发请求', async () => {
   let calls = 0;
   const client = createApifoxClient({
     token: 't',
-    fetchImpl: async () => {
-      calls++;
-      return calls < 3 ? respond(429, { message: 'slow down' }) : respond(200, { data: { counters: { endpointCreated: 1 } } });
-    },
-    wait: async (ms) => { waits.push(ms); },
+    fetchImpl: async () => { calls++; return respond(429, {}); },
   });
-  const result = await client.importOpenApi({ projectId: 42, document: importDocument() });
-  assert.equal(result.counters.endpointCreated, 1);
-  assert.equal(calls, 3);
-  assert.deepEqual(waits, [1000, 3000]);
+  await assert.rejects(client.importOpenApi({ projectId: 42, document: importDocument() }), { code: 'RATE_LIMITED' });
+  assert.equal(calls, 1);
 });
 
-test('重试耗尽后抛出可直接展示的错误', async () => {
+test('5xx 不重试并保留错误信息', async () => {
   let calls = 0;
   const client = createApifoxClient({
     token: 't',
@@ -98,16 +89,15 @@ test('重试耗尽后抛出可直接展示的错误', async () => {
       calls++;
       return respond(503, { message: 'maintenance' });
     },
-    wait: async () => {},
   });
   await assert.rejects(
     client.importOpenApi({ projectId: 42, document: importDocument() }),
     (error) => error.code === 'SERVER_ERROR' && error.message.includes('maintenance'),
   );
-  assert.equal(calls, 3);
+  assert.equal(calls, 1);
 });
 
-test('请求超时被归类为可重试错误', async () => {
+test('请求超时不自动重试', async () => {
   let calls = 0;
   const client = createApifoxClient({
     token: 't',
@@ -118,16 +108,15 @@ test('请求超时被归类为可重试错误', async () => {
         init.signal.addEventListener('abort', () => reject(init.signal.reason));
       });
     },
-    wait: async () => {},
   });
   await assert.rejects(
     client.importOpenApi({ projectId: 42, document: importDocument() }),
     (error) => error.code === 'TIMEOUT',
   );
-  assert.equal(calls, 3);
+  assert.equal(calls, 1);
 });
 
-test('网络错误被归类为可重试错误', async () => {
+test('网络错误不自动重试', async () => {
   let calls = 0;
   const client = createApifoxClient({
     token: 't',
@@ -135,11 +124,10 @@ test('网络错误被归类为可重试错误', async () => {
       calls++;
       throw new TypeError('fetch failed');
     },
-    wait: async () => {},
   });
   await assert.rejects(
     client.importOpenApi({ projectId: 42, document: importDocument() }),
     (error) => error.code === 'NETWORK_ERROR',
   );
-  assert.equal(calls, 3);
+  assert.equal(calls, 1);
 });

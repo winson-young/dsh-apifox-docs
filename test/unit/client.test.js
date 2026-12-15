@@ -1,46 +1,96 @@
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { resolveConfig } from '../../lib/config.js';
 
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
-const useState = (initial) => [typeof initial === 'function' ? initial() : initial, () => {}];
+const missing = { ok: false, connected: false, projects: [], code: 'TOKEN_MISSING' };
+const projects = [{ id: 11, name: 'Alpha' }, { id: 22, name: 'Beta' }];
+const connected = { ok: true, connected: true, projects, tokenSource: 'config' };
+const previous = {
+  enabled: true, adapter: 'auto', include: ['routes/**'], exclude: ['vendor/**'], watch: true, askOnChange: true,
+  overwriteBehavior: 'AUTO_MERGE', projectId: 9, branchId: 4, moduleId: 5, targetEndpointFolderId: 6, targetSchemaFolderId: 7,
+};
 
 function find(node, predicate) {
-  if (node && typeof node === 'object') {
-    if (predicate(node)) return node;
-    for (const child of node.children ?? []) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) {
       const match = find(child, predicate);
       if (match) return match;
     }
+    return;
   }
+  if (predicate(node)) return node;
+  return find(node.children, predicate);
 }
 
-test('设置页随宿主命名空间注册，提交修改时保留未填写的令牌', async (t) => {
-  let browserEntry;
-  t.mock.method(globalThis, 'FormData', class {
-    constructor(values) { return values; }
-  });
-  globalThis.window = { __ModuleLoader__: { load(entry) { browserEntry = entry; } } };
-  t.after(() => { delete globalThis.window; });
-  await import('../../lib/client.js');
-  assert.equal(browserEntry.id, 'dsh-apifox-docs');
-  const plugin = browserEntry.factory((name) => {
-    assert.equal(name, 'react');
-    return { createElement: h, useState, useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
-  });
+const button = (view, label) => find(view, (node) => node.type === 'button' && node.children[0] === label);
+const input = (view, name) => find(view, (node) => node.props?.name === name);
+const hasText = (view, text) => Boolean(find(view, (node) => node.children?.includes(text)));
+const submit = (view, data) => find(view, (node) => node.type === 'form').props.onSubmit({ currentTarget: data, preventDefault() {} });
 
-  const value = resolveConfig({ projectId: 9 }, {});
-  const statuses = [];
-  const snapshot = { status: 'ready', value, revision: 17, writable: true };
+function setup(browserEntry, { overview = missing, refresh = missing, saved = false, writable = true, accept = true } = {}) {
+  let hookIndex;
+  let currentHooks;
+  function useState(initial) {
+    const index = hookIndex++;
+    const hooks = currentHooks;
+    if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
+    return [hooks[index], (next) => { hooks[index] = typeof next === 'function' ? next(hooks[index]) : next; }];
+  }
+  function useEffect(effect, deps) {
+    const entry = useState(() => ({}))[0];
+    if (!entry.deps || deps.some((dep, i) => !Object.is(dep, entry.deps[i]))) {
+      entry.cleanup?.();
+      entry.deps = deps;
+      entry.cleanup = effect();
+    }
+  }
+  const require = (name) => {
+    assert.equal(name, 'react');
+    return { createElement: h, useId: () => 'test-id', useRef: (value) => useState({ current: value })[0],
+      useEffect, useState, useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
+  };
+  require.async = async (name) => {
+    assert.equal(name, './client.session-picker.js');
+    return { registerSessionPicker() {} };
+  };
+  const plugin = browserEntry.factory(require);
+  let snapshot = {
+    status: 'ready', value: { ...previous, ...(saved && { accessToken: 'host-redacted-placeholder' }) },
+    user: saved ? { accessToken: 'host-redacted-placeholder' } : {}, revision: 17, writable,
+  };
+  const calls = [];
+  const reply = (value) => typeof value === 'function' ? value() : value;
+  const api = {
+    overview: async (args) => { calls.push(['overview', args]); return reply(overview); },
+    refresh: async (args) => { calls.push(['refresh', args]); return reply(refresh); },
+  };
   const form = {
     getSnapshot: () => snapshot,
-    mutate: async (ops, revision) => { statuses.push({ ops, revision }); return true; },
+    mutate: async (ops, revision) => {
+      calls.push(['mutate', ops, revision]);
+      if (!accept) return false;
+      const value = { ...snapshot.value };
+      const user = { ...snapshot.user };
+      for (const { op, path: [key], value: next } of ops) {
+        if (op === 'set') value[key] = user[key] = next;
+        else { delete value[key]; delete user[key]; }
+      }
+      snapshot = { ...snapshot, value, user, revision: revision + 1 };
+      return true;
+    },
   };
   let mount;
-  let unmount;
+  let dictionaries;
   let registration;
+  const effects = [];
   plugin.apply({
-    effect: (register) => { unmount = register(); },
+    effect: (register) => { effects.push(register()); },
+    locale: {
+      register: (name, values) => { assert.equal(name, 'settings.apifoxDocs'); dictionaries = values; return () => { dictionaries = undefined; }; },
+      bind: (name) => { assert.equal(name, 'settings.apifoxDocs'); return (key) => dictionaries.zh[key]; },
+    },
     configForms: {
       get: (name) => { assert.equal(name, 'apifox-docs'); return form; },
       whileServed: (names, register) => {
@@ -49,42 +99,170 @@ test('设置页随宿主命名空间注册，提交修改时保留未填写的�
         return () => { mount = undefined; };
       },
     },
+    connection: { rpc: { async call(channel, endpoint, args) {
+      assert.equal(channel, '/apifox-docs');
+      return { ok: true, value: await api[endpoint](args) };
+    } } },
     slots: {
-      inject: (slot, register) => { assert.equal(slot, 'plugins.item'); return register(); },
+      inject: (slot, register) => { assert.equal(slot, 'settings.section'); return register(); },
       register: (slot, render) => { registration = { slot, render }; return () => { registration = undefined; }; },
     },
   });
   assert.equal(registration, undefined);
   const disposePage = mount();
+  assert.equal(registration.slot.name, 'settings.section');
   assert.equal(registration.slot.id, 'apifox-docs');
-  assert.equal(typeof registration.render({ view: 'summary' }), 'string');
-  const page = registration.render({ view: 'page' });
-  const ready = page.type(page.props);
-  const readyView = ready.type(ready.props);
-  const editor = readyView.children.find((child) => typeof child.type === 'function');
-  const editorView = editor.type(editor.props);
-  const tokenField = find(editorView, (node) => node.type === 'input' && node.props.name === 'accessToken');
-  assert.equal(tokenField.props.type, 'password');
-  assert.equal(tokenField.props.defaultValue, undefined);
-  assert.equal(tokenField.props.value, undefined);
+  assert.equal(registration.slot.label(), 'Apifox 文档');
+  assert.equal(dictionaries.en.title, 'Apifox Docs');
+  const componentHooks = new Map();
+  return {
+    calls, form,
+    view(key) {
+      const page = registration.render({ ...registration.slot.inject(), t: (name) => dictionaries.zh[name] });
+      const component = find(page, (node) => typeof node.type === 'function' && node.props.key === key);
+      if (!componentHooks.has(key)) componentHooks.set(key, []);
+      hookIndex = 0;
+      currentHooks = componentHooks.get(key);
+      return component.type(component.props);
+    },
+    dispose() {
+      for (const hooks of componentHooks.values()) for (const entry of hooks) entry?.cleanup?.();
+      disposePage();
+      assert.equal(registration, undefined);
+      for (const dispose of effects.reverse()) dispose();
+      assert.equal(mount, undefined);
+      assert.equal(dictionaries, undefined);
+    },
+  };
+}
 
-  const data = new Map(Object.entries(value).flatMap(([key, item]) => {
-    if (item === undefined || item === false) return [];
-    return [[key, Array.isArray(item) ? item.join('\n') : String(item)]];
-  }));
-  data.set('projectId', '42');
-  const submit = () => editorView.props.onSubmit({ currentTarget: data, preventDefault() {} });
-  await submit();
-  assert.deepEqual(statuses.pop(), { ops: [{ op: 'set', path: ['projectId'], value: 42 }], revision: 17 });
-  data.set('projectId', '9');
-  data.set('accessToken', ' test-token ');
-  await submit();
-  assert.deepEqual(statuses.pop(), { ops: [{ op: 'set', path: ['accessToken'], value: 'test-token' }], revision: 17 });
-  data.set('clearToken', 'on');
-  await submit();
-  assert.deepEqual(statuses.pop(), { ops: [{ op: 'unset', path: ['accessToken'] }], revision: 17 });
-  disposePage();
-  assert.equal(registration, undefined);
-  unmount();
-  assert.equal(mount, undefined);
+test('Apifox 设置页', async (t) => {
+  let browserEntry;
+  t.mock.method(globalThis, 'FormData', class FormData {
+    constructor(values) { return values; }
+  });
+  globalThis.window = { __ModuleLoader__: { load(entry) { browserEntry = entry; } } };
+  t.after(() => { delete globalThis.window; });
+  await import('../../lib/client.js');
+  assert.equal(browserEntry.id, 'dsh-apifox-docs');
+
+  await t.test('检查后端连接，保存新密钥后刷新项目，且不回填密钥', async (t) => {
+    const page = setup(browserEntry, { refresh: connected });
+    t.after(() => page.dispose());
+    let view = page.view('connection');
+    assert.ok(hasText(view, '正在检查连接…'));
+    await setImmediate();
+    view = page.view('connection');
+    assert.ok(hasText(view, '未连接'));
+    assert.equal(input(view, 'accessToken').props.type, 'password');
+    assert.equal(input(view, 'accessToken').props.value, '');
+    assert.equal(button(view, '连接并获取项目').props.disabled, true);
+    input(view, 'accessToken').props.onChange({ target: { value: '   ' } });
+    await submit(page.view('connection'));
+    assert.deepEqual(page.calls, [['overview', {}]]);
+    assert.ok(hasText(page.view('connection'), '请输入 API Key。'));
+    input(view, 'accessToken').props.onChange({ target: { value: ' test-token ' } });
+    await submit(page.view('connection'));
+    assert.deepEqual(page.calls, [
+      ['overview', {}], ['mutate', [{ op: 'set', path: ['accessToken'], value: 'test-token' }], 17], ['refresh', {}],
+    ]);
+    view = page.view('connection');
+    assert.ok(hasText(view, '已连接'));
+    assert.ok(hasText(view, '可访问项目'));
+    assert.ok(hasText(view, 2));
+    assert.equal(input(view, 'accessToken').props.value, '');
+    assert.ok(button(view, '更换并获取项目'));
+    await button(view, '刷新项目').props.onClick();
+    assert.deepEqual(page.calls.slice(3), [['refresh', {}]]);
+  });
+
+  await t.test('已存密钥不代表连接，失败可重试，清除作用于已存密钥', async (t) => {
+    const rejected = { ...connected, ok: false, connected: false, projects: [], code: 'AUTH_FAILED', detail: 'never render this' };
+    const page = setup(browserEntry, { overview: rejected, saved: true });
+    t.after(() => page.dispose());
+    page.view('connection');
+    await setImmediate();
+    let view = page.view('connection');
+    assert.ok(hasText(view, '未连接'));
+    assert.equal(input(view, 'accessToken').props.value, '');
+    assert.ok(hasText(view, 'Apifox 未接受此 API Key。请检查访问令牌，或创建新令牌后重试。'));
+    assert.ok(!hasText(view, rejected.detail));
+    assert.ok(button(view, '刷新项目'));
+    button(view, '清除已存 API Key').props.onClick();
+    button(page.view('connection'), '取消').props.onClick();
+    assert.deepEqual(page.calls, [['overview', {}]]);
+    button(page.view('connection'), '清除已存 API Key').props.onClick();
+    await button(page.view('connection'), '确认清除').props.onClick();
+    assert.deepEqual(page.calls.slice(1), [['mutate', [{ op: 'unset', path: ['accessToken'] }], 17], ['refresh', {}]]);
+    view = page.view('connection');
+    assert.ok(hasText(view, '未连接'));
+    assert.equal(button(view, '清除已存 API Key'), undefined);
+  });
+
+  await t.test('已有项目可访问量为零时，给出处理提示和刷新入口', async (t) => {
+    const page = setup(browserEntry, { overview: { ...connected, projects: [], code: 'EMPTY' } });
+    t.after(() => page.dispose());
+    page.view('connection');
+    await setImmediate();
+    const view = page.view('connection');
+    assert.ok(hasText(view, '已连接'));
+    assert.ok(hasText(view, 0));
+    assert.ok(hasText(view, '此 API Key 当前可访问的项目为零。请检查 Apifox 项目权限。'));
+    assert.ok(button(view, '刷新项目'));
+  });
+
+  await t.test('保存成功而刷新失败时，显示可重试反馈；保存拒绝时保留输入', async (t) => {
+    const page = setup(browserEntry, { refresh: () => { throw new Error('raw backend error'); } });
+    const denied = setup(browserEntry, { accept: false });
+    t.after(() => { page.dispose(); denied.dispose(); });
+    for (const editor of [page, denied]) editor.view('connection');
+    await setImmediate();
+    for (const editor of [page, denied]) {
+      input(editor.view('connection'), 'accessToken').props.onChange({ target: { value: 'new-key' } });
+      await submit(editor.view('connection'));
+    }
+    const failed = page.view('connection');
+    assert.ok(hasText(failed, '连接状态未知'));
+    assert.ok(hasText(failed, 'API Key 已保存，暂未完成验证。 无法与 DSH 的 Apifox 插件通信。请重新加载插件后刷新。'));
+    assert.ok(button(failed, '刷新项目'));
+    assert.ok(!hasText(failed, 'raw backend error'));
+    const rejected = denied.view('connection');
+    assert.equal(input(rejected, 'accessToken').props.value, 'new-key');
+    assert.ok(hasText(rejected, '未能保存。请检查输入，或重新载入最新设置后再试。'));
+    assert.deepEqual(denied.calls.map(([method]) => method), ['overview', 'mutate']);
+  });
+
+  await t.test('只读配置允许刷新，环境变量令牌不能从页面更换', async (t) => {
+    const page = setup(browserEntry, { overview: { ...connected, tokenSource: 'environment' }, writable: false });
+    t.after(() => page.dispose());
+    page.view('connection');
+    await setImmediate();
+    const view = page.view('connection');
+    assert.equal(input(view, 'accessToken'), undefined);
+    assert.ok(hasText(view, '当前使用宿主环境变量 APIFOX_ACCESS_TOKEN。请在宿主环境中更换。'));
+    await button(view, '刷新项目').props.onClick();
+    assert.deepEqual(page.calls, [['overview', {}], ['refresh', {}]]);
+  });
+
+  await t.test('高级选项默认折叠，保存只写高级配置', async (t) => {
+    const page = setup(browserEntry, { saved: true });
+    t.after(() => page.dispose());
+    const advanced = page.view('advanced');
+    assert.equal(advanced.type, 'details');
+    assert.equal(advanced.props.open, undefined);
+    for (const key of ['enabled', 'adapter', 'include', 'exclude', 'watch', 'askOnChange', 'overwriteBehavior']) {
+      assert.ok(input(advanced, key), key);
+    }
+    for (const key of ['accessToken', 'projectId', 'branchId', 'moduleId', 'targetEndpointFolderId', 'targetSchemaFolderId']) {
+      assert.equal(input(advanced, key), undefined, key);
+    }
+    const data = new Map(Object.entries(previous).map(([key, value]) => [key, Array.isArray(value) ? value.join('\n') : String(value)]));
+    data.set('accessToken', 'unrelated');
+    data.set('projectId', '42');
+    data.set('overwriteBehavior', 'OVERWRITE_EXISTING');
+    await submit(advanced, data);
+    assert.deepEqual(page.calls, [['mutate', [{ op: 'set', path: ['overwriteBehavior'], value: 'OVERWRITE_EXISTING' }], 17]]);
+    assert.equal(page.form.getSnapshot().value.projectId, 9);
+    assert.equal(page.form.getSnapshot().value.accessToken, 'host-redacted-placeholder');
+  });
 });

@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { listView } from '../../lib/changes/view.js';
+
+let entry;
+runInNewContext(readFileSync(new URL('../../lib/client.changes.js', import.meta.url), 'utf8'), {
+  window: { __ModuleLoader__: { load: (value) => { entry = value; } } },
+});
+assert.equal(entry.chunk, 'client.changes.js');
+const { controller, pageItems, openSource } = entry.factory();
+const target = { sessionId: 's', projectId: 2, revision: 'binding' };
+const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], summary: id,
+  canSync: ['modified', 'added'].includes(kind), canIgnore: kind !== 'ignored' && kind !== 'uncertain',
+  canUnignore: kind === 'ignored', canDelete: kind === 'removed' });
+
+function setup(items, methods = {}) {
+  const data = { scopeKey: 'scope', version: 'v1', items };
+  const calls = [];
+  const api = { changeList: (args) => listView(data, args), ...methods };
+  let view;
+  const model = controller(Object.fromEntries(Object.entries(api).map(([name, fn]) => [name, (args) => {
+    calls.push([name, args]);
+    for (const [key, value] of Object.entries(target)) assert.equal(args[key], value);
+    return fn(args, data);
+  }])), target, (next) => { view = next; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]));
+  return { model, calls, data, get view() { return view; } };
+}
+
+test('ordinary select-page excludes additions, removals, failures and uncertain contracts', async () => {
+  const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), failed: true }];
+  const app = setup(rows);
+  await app.model.list();
+  assert.deepEqual(pageItems(app.view), [rows[0]]);
+  app.model.choose(rows, true);
+  assert.equal(app.view.selection.size, 4);
+  await app.model.submit('delete');
+  await app.model.submit('sync');
+  assert.equal(app.calls.length, 1);
+  await app.model.list({ kind: 'removed' });
+  assert.deepEqual(pageItems(app.view), [rows[1]]);
+});
+
+test('cross-page selection survives polling and failed uploads, expired versions drop across filters', async () => {
+  const app = setup(Array.from({ length: 21 }, (_, i) => row(String(i))));
+  await app.model.list();
+  app.model.choose([app.view.items[0]], true);
+  await app.model.list({ page: 2 });
+  app.model.choose(app.view.items, true);
+  await app.model.list({}, true);
+  assert.equal(app.calls.at(-1)[1].knownVersion, 'v1');
+  assert.equal(app.view.items[0].id, '20');
+  assert.equal(app.view.selection.size, 2);
+  app.data.items[0] = { ...row('0'), version: 'new' };
+  app.data.items[20] = { ...row('20'), failed: true };
+  app.data.version = 'v2';
+  await app.model.list({ page: 1, kind: 'failed' });
+  assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
+  assert.deepEqual([...app.view.dropped], ['0']);
+  assert.equal(app.view.selection.get('20').failed, true);
+  app.data.scopeKey = 'other';
+  await app.model.list({ refresh: true });
+  assert.equal(app.view.selection.size, 0);
+});
+
+test('a temporary rescan keeps the failed selection and discards the old plan', async () => {
+  const item = row('a');
+  let ready = true;
+  const app = setup([item], {
+    changeList: (args, data) => ready ? listView(data, args) : { ok: false, code: 'NOT_READY' },
+    changePrepare: () => ({ ok: true, plan: { planId: 'p', projectId: 2, action: 'sync', total: 1, ids: ['a'] } }),
+  });
+  await app.model.list();
+  app.model.choose([item], true);
+  await app.model.submit('sync');
+  assert.equal(app.view.plan.planId, 'p');
+  ready = false;
+  await app.model.list({}, true);
+  assert.equal(app.view.plan, null);
+  ready = true;
+  app.data.items = [{ ...item, failed: true }];
+  await app.model.list({}, true);
+  assert.equal(app.view.selection.get('a').failed, true);
+  assert.equal(app.view.failure, null);
+});
+
+test('latest query wins and disposed requests cannot replace the view', async () => {
+  const first = Promise.withResolvers();
+  const app = setup([row('new')], { changeList: (args, data) => args.query === 'old' ? first.promise : listView(data, args) });
+  const stale = app.model.list({ query: 'old' });
+  await app.model.list({ query: 'new' });
+  first.resolve({ ok: false });
+  await stale;
+  assert.equal(app.view.items[0].id, 'new');
+  app.model.dispose();
+  await app.model.list();
+  assert.equal(app.calls.length, 2);
+});
+
+test('sync, ignore and unignore only commit explicitly, once and against the same plan', async () => {
+  for (const action of ['sync', 'ignore', 'unignore']) {
+    const item = row('a', action === 'unignore' ? 'ignored' : 'added');
+    const app = setup([item], {
+      changePrepare: (args) => ({ ok: true, plan: { action: args.action, planId: 'plan', projectId: 2, total: 1, ids: ['a'] } }),
+      changeCommit: () => ({ ok: false, code: 'PLAN_CHANGED' }),
+    });
+    await app.model.list({ kind: item.kind });
+    app.model.choose([item], true);
+    await app.model.submit(action);
+    assert.equal(app.view.plan.action, action);
+    assert.equal(JSON.stringify(app.calls[1][1].selected), JSON.stringify([{ id: 'a', version: 'a' }]));
+    app.model.dismiss();
+    await app.model.submit(action, 'plan');
+    assert.equal(app.calls.length, 2);
+    await app.model.submit(action);
+    await Promise.all([app.model.submit(action, 'plan'), app.model.submit(action, 'plan')]);
+    assert.equal(app.calls.filter(([method]) => method === 'changeCommit').length, 1);
+    assert.equal(app.view.notice, 'planChanged');
+    assert.equal(app.view.plan, null);
+  }
+});
+
+test('delete requires a complete remote mapping and reports both sides of partial success', async () => {
+  const remote = [{ id: 'a', remoteId: 1 }];
+  const app = setup([row('a', 'removed'), row('b', 'removed')], {
+    changePrepare: () => ({ ok: true, plan: { planId: 'p', projectId: 2, action: 'delete', total: 2, ids: ['a', 'b'], remote } }),
+    changeCommit: (_, data) => {
+      data.items.shift();
+      return { ok: false, code: 'REMOTE_MISMATCH', deleted: ['a'], remaining: ['b'] };
+    },
+  });
+  await app.model.list();
+  app.model.choose(app.view.items, true);
+  await app.model.submit('delete');
+  assert.equal(app.view.plan, null);
+  remote.push({ id: 'b', remoteId: 2 });
+  await app.model.submit('delete');
+  assert.equal(app.view.plan.remote.length, 2);
+  await app.model.submit('delete', 'p');
+  assert.equal(app.view.notice, 'deleteUnavailable');
+  assert.deepEqual(app.view.deletion.deleted, ['a']);
+  assert.deepEqual(app.view.deletion.remaining, ['b']);
+  assert.deepEqual([...app.view.selection.keys()], ['b']);
+});
+
+test('host file address uses encoded workspace segments and line params', () => {
+  const calls = [];
+  const ctx = { get: (name) => name === 'sidebarRight' && { openResource: (...args) => calls.push(args) } };
+  openSource(ctx, 'a/b', { file: '目录/Order #1.php', line: 42 });
+  assert.equal(calls[0][0], 'dsh-resource://file/session/a%2Fb/%E7%9B%AE%E5%BD%95/Order%20%231.php');
+  assert.equal(calls[0][1].params.line, 42);
+  for (const file of ['/a.php', '../a.php', 'D:/a.php', 'folder/../a.php', 'a\\b.php']) {
+    assert.throws(() => openSource(ctx, 's', { file }));
+  }
+  assert.equal(calls.length, 1);
+});

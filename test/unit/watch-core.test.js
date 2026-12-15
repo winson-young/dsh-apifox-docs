@@ -304,6 +304,20 @@ test('Git HEAD 切换即使没有 PHP 事件也会清理旧结果和补扫', asy
   assert.equal(f.status().lastEventAt, null);
 });
 
+test('等待共享解析资源期间不计入扫描超时，取得名额后恢复计时', async (t) => {
+  const active = deferred();
+  const f = await fixture(t, { inspect: ({ onQueued }) => { onQueued(true); return active.promise; } });
+  f.start();
+  await until(() => f.started.length === 1, '尚未进入等待队列');
+  f.clock.advance(30_000);
+  assert.equal(f.started[0].signal.aborted, false);
+  f.started[0].onQueued(false);
+  f.clock.advance(15_000);
+  assert.equal(f.started[0].signal.aborted, true);
+  assert.equal(f.status().failureCount, 1);
+  active.resolve();
+});
+
 test('扫描软超时会取消旧扫描，等它结束后重试', async (t) => {
   const active = deferred();
   const f = await fixture(t, { inspect: () => active.promise });

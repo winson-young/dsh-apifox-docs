@@ -6,8 +6,11 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readBaselineStatus, runBaseline, runDiff } from '../../lib/baseline-tools.js';
+import { readBaseline, withBaseline } from '../../lib/baseline.js';
+import { resolveBaselineIdentity } from '../../lib/project-identity.js';
+import { inspectWatchDiff, readBaselineStatus, runBaseline, runDiff } from '../../lib/baseline-tools.js';
 import { resolveBaselineConfig } from '../../lib/config.js';
+import { scanProject } from '../../lib/scan.js';
 
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 const routes = { thinkphp: 'route/app.php', laravel: 'routes/api.php', webman: 'config/route.php' };
@@ -53,7 +56,8 @@ for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel:
     assert.equal(first.sourceComplete, true);
     assert.equal(first.complete, false);
     assert.equal(first.baseline.mode, 'path');
-    assert.equal(first.baseline.synced, expectedCertain[framework]);
+    assert.equal(first.baseline.observed, expectedCertain[framework]);
+    assert.equal(first.baseline.synced, 0);
     assert.equal(first.summary.uncertain, expected.endpoints.length - expectedCertain[framework]);
     const uncertainty = await project.diff({ includeUncertain: true });
     assert.equal(uncertainty.changes.length, first.summary.uncertain);
@@ -66,10 +70,35 @@ for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel:
     assert.equal(added.summary.added, 1);
     assert.equal(added.changes[0].kind, 'added');
     assert.match(added.changes[0].id, /\/extra$/);
-    assert.equal((await project.status()).synced, first.baseline.synced);
+    assert.equal((await project.status()).observed, first.baseline.observed);
     assert.equal((await project.status({}, resolveBaselineConfig({ projectId: 99 }))).exists, false);
   });
 }
+
+test('手动差异与监听投影复用快照，按项目分别计算忽略和新增', async (t) => {
+  const p = await fixture(t, 'laravel');
+  const a = resolveBaselineConfig({ projectId: 31 });
+  const b = resolveBaselineConfig({ projectId: 32 });
+  const opts = { storageHome: p.storageHome };
+  await p.diff({}, a);
+  await p.diff({}, b);
+  await writeFile(p.route, p.source + '\n' + examples.laravel);
+  const scan = await scanProject({ workspace: p.root, withBaselineCoverage: true });
+  const id = (await p.diff({}, a)).changes[0].id;
+  assert.equal((await p.baseline({ action: 'ignore', endpointIds: [id] }, a)).ok, true);
+  await writeFile(p.route, p.source);
+  const inspect = (config, snapshot = scan) => inspectWatchDiff(p.root, config, { ...opts, scan: snapshot });
+  assert.equal((await inspect(a)).counts.ignored, 1);
+  assert.equal((await inspect(a)).summary.total, 0);
+  assert.equal((await inspect(b)).summary.added, 1);
+  const exec = { agent: { session: { header: { cwd: p.root } } } };
+  const diff = (snapshot) => runDiff({}, b, exec, { ...opts, scanShared: async () => snapshot });
+  assert.equal((await diff(scan)).summary.added, 1);
+  for (const invalid of [{ ...scan, branch: 'other' }, { ...scan, projectRoot: dirname(p.root) }]) {
+    await assert.rejects(inspect(a, invalid), { code: 'PROJECT_CHANGED' });
+    assert.equal((await diff(invalid)).code, 'PROJECT_CHANGED');
+  }
+});
 
 test('批量忽略失败不写入，修改后自动解除，手动解除后重新提示', async (t) => {
   const project = await fixture(t, 'laravel');
@@ -110,7 +139,7 @@ test('完整扫描才报告删除，范围变化或源码错误不会清空基�
   const incomplete = await project.diff();
   assert.equal(incomplete.sourceComplete, false);
   assert.equal(incomplete.summary.removed, 0);
-  assert.equal((await project.status()).synced, initial.baseline.synced);
+  assert.equal((await project.status()).observed, initial.baseline.observed);
   await project.baseline({ action: 'reset' });
   assert.equal((await project.diff()).baseline.exists, false);
 });
@@ -146,7 +175,7 @@ test('切换 Git 分支时，初始快照和忽略状态分别保存', async (t)
   assert.notEqual(main.baseline.key, feature.baseline.key);
   assert.equal(feature.baseline.branch, 'feature/docs');
   assert.equal(feature.baseline.ignored, 0);
-  assert.equal(feature.baseline.synced, main.baseline.synced + 1);
+  assert.equal(feature.baseline.observed, main.baseline.observed + 1);
   await git('symbolic-ref', 'HEAD', 'refs/heads/main');
   const back = await project.diff();
   assert.equal(back.baseline.key, main.baseline.key);
@@ -166,4 +195,48 @@ test('超过摘要限制时导出完整差异，JSON 摘要不超过 4 KiB', asy
   assert.ok(result.changes.length <= 50);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 4096);
   assert.equal(JSON.parse(await readFile(result.file, 'utf8')).changes.length, 60);
+});
+
+test('重建观测保留确认与失败，已确认接口发生变化只走日常差异', async (t) => {
+  const project = await fixture(t, 'laravel', { staticOnly: true });
+  const config = resolveBaselineConfig();
+  const identity = await resolveBaselineIdentity(project.root, config);
+  const opts = { storageHome: project.storageHome };
+  const first = await project.diff();
+  assert.equal(first.baseline.publishable, 9);
+  const ids = await withBaseline(identity, opts, async ({ baseline, save }) => {
+    const keys = Object.keys(baseline.endpoints);
+    const confirmed = keys.find((id) => id.endsWith('/overview'));
+    const [unchanged, failed, ignored] = keys.filter((id) => id !== confirmed);
+    for (const id of [confirmed, unchanged]) {
+      const { fingerprint, contract } = baseline.endpoints[id];
+      baseline.confirmations[id] = { fingerprint, contract, confirmedAt: baseline.createdAt };
+    }
+    baseline.attempts[failed] = { fingerprint: baseline.endpoints[failed].fingerprint, at: baseline.createdAt, code: 'REMOTE_ERROR' };
+    await save(baseline);
+    return { confirmed, failed, ignored };
+  });
+  await project.baseline({ action: 'ignore', endpointIds: [ids.ignored] });
+  await project.baseline({ action: 'reset' });
+  const { baseline } = await readBaseline(identity, opts);
+  assert.equal(baseline.meta.initialized, false);
+  assert.deepEqual(baseline.endpoints, {});
+  assert.equal(Object.keys(baseline.confirmations).length, 2);
+  assert.ok(baseline.ignores[ids.ignored]);
+  assert.ok(baseline.attempts[ids.failed]);
+  await writeFile(project.route, project.source.replace("'overview']);", "'status']);"));
+  const rebuilt = await project.diff();
+  assert.equal(rebuilt.initialized, true);
+  assert.equal(rebuilt.baseline.synced, 1);
+  assert.equal(rebuilt.baseline.failed, 1);
+  assert.equal(rebuilt.baseline.ignored, 1);
+  assert.equal(rebuilt.baseline.pending, 1);
+  assert.equal(rebuilt.baseline.publishable, 5);
+  assert.deepEqual(rebuilt.changes.map(({ id }) => id), [ids.confirmed, ids.failed].sort());
+  await writeFile(project.route, project.source + '\n' + examples.laravel);
+  const watched = await inspectWatchDiff(project.root, config, opts);
+  assert.equal(watched.counts.synced, 2);
+  assert.equal(watched.counts.publishable, 6);
+  assert.equal(watched.summary.added, 1);
+  assert.equal((await project.diff()).summary.added, 1);
 });

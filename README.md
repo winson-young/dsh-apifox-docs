@@ -17,9 +17,11 @@
 dsh plugin --profile web add dsh-apifox-docs
 ~~~
 
-启动对应配置后，从侧栏 **插件 → Apifox 文档** 打开设置。上传需要 Apifox 项目 ID 和系统级访问令牌。宿主环境变量 `APIFOX_ACCESS_TOKEN` 优先于已保存的令牌。令牌输入框留空保存时会保留原值。
+1. 打开 **设置 → Apifox 文档**，输入 Apifox 账号的系统级 API Key（API 访问令牌），点击 **连接并获取项目**。插件会拉取该账号有权访问的项目。宿主环境变量 `APIFOX_ACCESS_TOKEN` 优先于设置页中保存的令牌。
+2. 打开 PHP 项目的主会话，展开右侧 **会话面板 → Apifox 文档**。搜索并选择项目，再保存绑定。每个会话独立保存自己的项目，重新打开会话后仍可使用。
+3. 已使用旧版全局项目 ID 的会话需要选择一次项目。绑定同一项目后，旧目标目录、分支和模块设置仍适用于该项目。
 
-打开 PHP 项目的主会话，调用 `apifox_docs_status` 确认配置，再用 `apifox_docs_scan` 查看识别出的接口。子目录项目应为各工具传入同一个 `root`。
+在主会话面板绑定 Apifox 项目后，插件会在宿主后台识别 ThinkPHP、Laravel 或 webman 项目。多个候选目录时选择一次，后续工具默认使用所选目录，也可显式传入 `root`。面板显示初始化进度、接口统计及监听状态。关闭面板不会停止后台任务。
 
 ## 它解决什么
 
@@ -63,11 +65,17 @@ dsh plugin --profile web add dsh-apifox-docs
 
 ## 本地基线与差异
 
-首次调用 `apifox_docs_diff` 时，工具完整读取源码后把确定的接口保存为本地基线，并返回零条变更。后续调用列出接口新增、修改、删除与字段差异。传入 `includeUncertain: true` 可查看不确定的接口。超出 4 KiB 或 50 条时，工具返回摘要和完整报告路径。
+绑定后自动建立本地基线。仅本地发现的接口不会自动上传。`apifox_docs_diff` 会列出新增、修改和删除，`includeUncertain: true` 可查看不确定的接口。
+
+## 首次发布到 Apifox
+
+在会话面板点击「预览首次上传」，核对项目、目标分支、模块、目录、写入方式和数量，再点「确认上传」。计划有效期为 5 分钟。项目或内容变化后需重新预览。首次清单排除已有确认、已忽略、失败待核对和不确定的接口。已确认后有变化的接口单独选择同步。
+
+新版按实际目标分开保存观测、确认、忽略和尝试记录。开发版 v1 基线不迁移、不备份。重建后旧确认和忽略信息不会沿用，远端可能已有同名接口，请在首次发布前核对。新版 `reset` 只清除观测。
 
 调用 `apifox_docs_baseline` 的 `show` 查看统计，使用 `ignore` 或 `unignore` 管理指定的 `endpointIds`。忽略的接口再次改动时会重新提示。执行 `reset` 后，下次完整读取源码时重建基线。扫描、差异和基线工具使用同一个 `root`。
 
-基线保存在用户目录 `~/.dsh/apifox-docs/baselines/`。有 Git 时按仓库、项目子目录和当前分支隔离，无 Git 时按项目实际目录隔离。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，也无需 Apifox 令牌。
+基线保存在用户目录 `~/.dsh/apifox-docs/baselines/`。有 Git 时按仓库、项目子目录和当前分支隔离，无 Git 时按项目实际目录隔离。基线同时区分绑定的 Apifox 项目与目标分支。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，也无需 Apifox 令牌。
 
 ## 同步到 Apifox
 
@@ -79,24 +87,23 @@ dsh plugin --profile web add dsh-apifox-docs
 
 先加 `"dryRun": true` 可以只生成并校验 OpenAPI 文档，不访问网络。正式上传按每批 50 个接口串行进行，并合并各批返回的计数。任何一个接口失败都会让 `ok` 为 false，原因写在 `errors` 中，已完成的批次不会回滚。
 
-默认使用 `AUTO_MERGE` 合并策略，不删除 Apifox 中的其他接口，也不改动已有目录归属。`overwriteBehavior` 还可选 `OVERWRITE_EXISTING`、`KEEP_EXISTING` 或 `CREATE_NEW`；`folderId`、`schemaFolderId`、`branchId`、`moduleId` 可覆盖设置页里的目标目录、分支和模块。
+默认使用 `AUTO_MERGE` 合并策略，不删除 Apifox 中的其他接口，也不改动已有目录归属。`overwriteBehavior` 还可选 `OVERWRITE_EXISTING`、`KEEP_EXISTING` 或 `CREATE_NEW`。`folderId`、`schemaFolderId`、`branchId`、`moduleId` 可用于为本次同步指定项目内目标。
 
-上传成功后，确认写入的接口会在本地基线标记为已同步，失败的接口保持 `pending`。没有本地基线时只给出提示，不会自动建立。认证失败、项目不存在或文档校验失败会立即停止后续批次；401/403/404/422 不重试，429 和 5xx 最多重试两次。
+每批上传前保存未确认状态，收到明确成功响应才记录发送版本。关闭面板不影响任务，取消会停止后续批次，已发送的请求仍可能生效。超时或返回计数不明时不会自动重发。先核对远端，再点「预览失败重试」。宿主重启后中断的任务不会自行续传。
 
 令牌只从宿主配置或 `APIFOX_ACCESS_TOKEN` 读取，不会出现在工具输出和日志中。输出超过 4 KiB 时，工具返回摘要和完整报告路径（`~/.dsh/apifox-docs/sync/`）。
 
 ## 自动检测接口改动
 
-在项目主会话里运行一次 `apifox_docs_diff`。工具建立或读取本地基线后，在已启用监听的情况下自动监听该项目。子目录项目继续使用相同的 `root`。也可以调用 `apifox_docs_watch`，传入 `{"action":"start"}` 手动开启。
+基线就绪后默认开始监听。宿主运行期间，关闭面板或卸载会话视图后仍可持续检测。多个会话共享同一真实目录的观察资源和相同扫描范围的解析结果，按实际 Apifox 目标独立计算变化。默认最多同时观察 8 个目录、并行解析 2 个目录，超额排队。
 
 - 保存 PHP 源码后，连续事件默认合并到 1.5 秒的静默窗口中。两轮扫描至少间隔 60 秒。
-- 调用 `apifox_docs_status` 查看 `watchStatus`，或调用 `apifox_docs_watch` 并传入 `{"action":"status"}`。状态包含最后检测时间、待确认数量及新增、修改、删除接口。发现删除只供核对，仍需在 Apifox 管理远端资源。
-- 当前兼容版本使用状态查询显示待确认项。确认后，选择仍存在的接口 ID，按上文用 `apifox_docs_sync` 上传。
-- 使用 `{"action":"stop"}` 停止当前会话的监听，之后可用 `start` 恢复。设置页的监听开关控制整个插件。每个插件实例同时监听一个项目。
+- 打开会话面板的「Apifox 文档 → 变更工作台」，搜索和筛选接口，展开查看字段差异，点击源码位置查看 PHP 方法。每页 20 条。勾选后预览并确认同步、忽略或解除忽略。所选版本发生改变时需重新核对。
+- 点击「暂停监听」只暂停当前绑定会话。工具 `stop` 同样保存暂停意愿。重载或换绑后仍保持暂停，仅会话面板「继续监听」可恢复。暂停不会取消已确认的上传。
 
-## 尚未实现
+## 删除远端接口
 
-- 在设置页内直接查看差异和发起同步（M6）。
+只有扫描完整、曾确认上传且本地已移除的接口可单独预览删除。请核对目标和远端 ID。此操作使用 Apifox CLI 的服务接口，无法确认唯一匹配时会停止。删除无法撤销，遇到超时或部分失败请先核对远端。忽略只影响本地。
 
 ## 环境要求
 
@@ -115,7 +122,7 @@ dsh plugin --profile web add dsh-apifox-docs
 
 ## 开发
 
-完整设计、架构、接口规范、里程碑与测试策略见 [开发文档](https://github.com/winson-young/dsh-apifox-docs/blob/master/DEVELOPMENT.md)。
+完整设计见 [开发文档](https://github.com/winson-young/dsh-apifox-docs/blob/master/DEVELOPMENT.md)。[自动初始化设计](docs/auto-baseline-design.md) 中的阶段 A、B、C 已实现，后续阶段仍在规划中。
 
 在本仓库根目录安装开发依赖并运行测试。
 
@@ -132,7 +139,7 @@ npm test
 dsh plugin --profile web add .
 ~~~
 
-启动该 Web 配置后，从侧栏 **插件 → Apifox 文档** 打开设置。输入项目 ID 并保存，再调用 `apifox_docs_status` 确认变更生效。令牌可在页面输入，也可从宿主环境变量 `APIFOX_ACCESS_TOKEN` 读取，环境变量优先。设置页的令牌输入框保持空白，留空保存会保留已存令牌。
+启动该 Web 配置后，按上文连接并为当前会话选择项目，再调用 `apifox_docs_status` 核对绑定。项目目录通过 [Apifox CLI 的项目列表功能](https://docs.apifox.com/doc-5637756#项目管理)所用的接口读取，无需安装 CLI。
 
 如当前配置提供 `cordis_inspect_query`，可检查 `apifox-docs` 条目的 `application` 是否为 `applied`。`apifox_docs_status` 可查看配置和识别出的框架，`apifox_docs_scan` 可查看接口及诊断。
 

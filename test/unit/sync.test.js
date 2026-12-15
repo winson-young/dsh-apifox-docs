@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readBaseline } from '../../lib/baseline.js';
+import { readBaseline, withBaseline } from '../../lib/baseline.js';
 import { runDiff } from '../../lib/baseline-tools.js';
 import { resolveBaselineConfig, resolveSyncConfig } from '../../lib/config.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
+import { fingerprintEndpoint } from '../../lib/fingerprint.js';
+import { runScan } from '../../lib/scan.js';
 import { runSync } from '../../lib/sync.js';
 
 const workspace = fileURLToPath(new URL('../fixtures/', import.meta.url));
@@ -82,6 +84,8 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
   const home = await tempHome(t);
   const initial = await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   assert.equal(initial.ok, true, JSON.stringify(initial));
+  assert.equal(initial.baseline.synced, 0);
+  assert.ok(initial.baseline.observed > 2);
   const calls = [];
   const result = await runSync(
     { root, endpointIds: [readId, listId], confirm: true },
@@ -109,13 +113,14 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
     assert.equal(JSON.parse(payload.input).openapi, '3.0.3');
   }
   const { baseline } = await baselineOf(home);
+  assert.equal(Object.keys(baseline.endpoints).length, initial.baseline.observed);
   for (const id of [readId, listId]) {
-    assert.equal(baseline.endpoints[id].status, 'synced');
-    assert.ok(baseline.endpoints[id].syncedAt);
+    assert.equal(baseline.confirmations[id].fingerprint, baseline.endpoints[id].fingerprint);
+    assert.ok(baseline.confirmations[id].confirmedAt);
   }
 });
 
-test('部分失败保持 pending 且不谎报成功', async (t) => {
+test('部分失败记录尝试且不谎报成功', async (t) => {
   const home = await tempHome(t);
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   let call = 0;
@@ -138,9 +143,24 @@ test('部分失败保持 pending 且不谎报成功', async (t) => {
   assert.equal(result.batches[0].ok, true);
   assert.equal(result.batches[1].ok, false);
   const { baseline } = await baselineOf(home);
-  assert.equal(baseline.endpoints[readId].status, 'synced');
-  assert.equal(baseline.endpoints[listId].status, 'pending');
+  assert.ok(baseline.confirmations[readId]);
+  assert.equal(baseline.attempts[listId].code, 'IMPORT_FAILED');
   assert.equal(result.baseline.pending, 1);
+});
+
+test('未收到完整成功计数的响应不会误确认已同步', async (t) => {
+  const home = await tempHome(t);
+  await runDiff({ root }, baselineConfig, execution, { storageHome: home });
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+    storageHome: home, fetchImpl: async () => respond(200, success(1)),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors[0].code, 'UNCONFIRMED_BATCH');
+  const { baseline } = await baselineOf(home);
+  for (const id of [readId, listId]) {
+    assert.equal(baseline.attempts[id].code, 'UNCONFIRMED_BATCH');
+    assert.equal(baseline.confirmations[id], undefined);
+  }
 });
 
 test('认证失败立即停止后续批次', async (t) => {
@@ -163,7 +183,7 @@ test('认证失败立即停止后续批次', async (t) => {
   assert.equal(result.baseline.updated, 0);
 });
 
-test('5xx 重试耗尽后继续下一批', async (t) => {
+test('5xx 不重发且停止发送下一批', async (t) => {
   const home = await tempHome(t);
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   let calls = 0;
@@ -173,7 +193,6 @@ test('5xx 重试耗尽后继续下一批', async (t) => {
     {
       storageHome: home,
       batchSize: 1,
-      wait: async () => {},
       fetchImpl: async () => {
         calls++;
         if (calls <= 3) return respond(503, { message: 'busy' });
@@ -181,17 +200,15 @@ test('5xx 重试耗尽后继续下一批', async (t) => {
       },
     },
   );
-  assert.equal(calls, 4);
-  assert.equal(result.ok, false);
-  assert.equal(result.batches.length, 2);
-  assert.equal(result.batches[0].ok, false);
-  assert.equal(result.batches[1].ok, true);
+  assert.equal(calls, 1);
+  assert.equal(result.code, 'UNCONFIRMED_BATCH');
+  assert.equal(result.skippedCount, 1);
   const { baseline } = await baselineOf(home);
-  assert.equal(baseline.endpoints[listId].status, 'synced');
-  assert.equal(baseline.endpoints[readId].status, 'pending');
+  assert.equal(baseline.attempts[listId], undefined);
+  assert.equal(baseline.attempts[readId].code, 'UNCONFIRMED_BATCH');
 });
 
-test('成功上传但没有本地基线时给出提示', async (t) => {
+test('尚未初始化时单独保存确认账本', async (t) => {
   const home = await tempHome(t);
   const result = await runSync(
     { root, endpointIds: [readId], confirm: true },
@@ -199,8 +216,9 @@ test('成功上传但没有本地基线时给出提示', async (t) => {
     { storageHome: home, fetchImpl: async () => respond(200, success(1)) },
   );
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.baseline.missing, true);
-  assert.ok(result.warnings.some((warning) => warning.includes('基线不存在')));
+  const { baseline } = await baselineOf(home);
+  assert.ok(baseline.confirmations[readId]);
+  assert.equal(baseline.meta.initialized, false);
 });
 
 test('错误过多时导出完整报告并裁剪输出', async (t) => {
@@ -222,4 +240,130 @@ test('错误过多时导出完整报告并裁剪输出', async (t) => {
   assert.ok(result.errors.length > 0);
   assert.ok(result.errors.length <= 20);
   assert.equal(result.baseline.updated, 0);
+});
+
+test('指定目标上传只记录到实际分支、模块与目录', async (t) => {
+  const storageHome = await tempHome(t);
+  const target = { branchId: 23, moduleId: 9, targetEndpointFolderId: 12, targetSchemaFolderId: 14 };
+  const result = await runSync({ root, endpointIds: [readId], confirm: true, branchId: 23, moduleId: 9,
+    folderId: 12, schemaFolderId: 14 }, config, execution, { storageHome, fetchImpl: async () => respond(200, success()) });
+  assert.equal(result.ok, true);
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+  const identity = await resolveBaselineIdentity(join(workspace, root), { projectId: config.projectId, ...target });
+  assert.ok((await readBaseline(identity, { storageHome })).baseline.confirmations[readId]);
+});
+
+test('同一计划分批发送时冻结版本，保留旧观测基准，阻止同目标并发', async (t) => {
+  const storageHome = await tempHome(t);
+  await runDiff({ root }, baselineConfig, execution, { storageHome });
+  const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
+  const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
+  const endpoint = scan.endpoints.find(({ id }) => id === listId);
+  endpoint.summary = '确实发送的版本';
+  const expected = fingerprintEndpoint(endpoint);
+  const documents = [];
+  const opts = { storageHome, identity, scan, expectedBaseline, batchSize: 1 };
+  const batches = [];
+  const args = { root, endpointIds: [readId, listId], confirm: true };
+  const result = await runSync(args, config, execution, { ...opts,
+    beforeBatch: async ({ index }) => {
+      if (index === 1) {
+        endpoint.summary = '发送期间出现的新版本';
+        assert.equal((await runSync(args, config, execution, opts)).code, 'SYNC_BUSY');
+      } else {
+        const current = await readBaseline(identity, { storageHome });
+        assert.ok(current.baseline.confirmations[readId]);
+      }
+    },
+    onBatch: ({ succeeded }) => batches.push(...succeeded),
+    fetchImpl: async (url, init) => {
+      documents.push(JSON.parse(JSON.parse(init.body).input));
+      return respond(200, success());
+    },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(batches, [readId, listId]);
+  const { baseline } = await baselineOf(storageHome);
+  assert.deepEqual(baseline.endpoints, expectedBaseline.endpoints);
+  assert.equal(documents[1].paths['/v2/assets'].get.summary, '确实发送的版本');
+  assert.equal(baseline.confirmations[listId].fingerprint, expected.fingerprint);
+  assert.deepEqual(baseline.confirmations[listId].contract, expected.contract);
+  assert.deepEqual(baseline.attempts, {});
+});
+
+test('发送前锁内校验能识别刚刚忽略的接口', async (t) => {
+  const storageHome = await tempHome(t);
+  await runDiff({ root }, baselineConfig, execution, { storageHome });
+  const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
+  let calls = 0;
+  const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
+    storageHome, identity, expectedBaseline,
+    beforeBatch: () => withBaseline(identity, { storageHome }, ({ baseline, save }) => {
+      baseline.ignores[readId] = { fingerprint: baseline.endpoints[readId].fingerprint, ignoredAt: baseline.createdAt };
+      return save(baseline);
+    }),
+    fetchImpl: async () => { calls++; return respond(200, success()); },
+  });
+  assert.equal(result.code, 'PLAN_CHANGED');
+  assert.equal(calls, 0);
+});
+
+test('第二批网络中断并取消后，保留第一批确认与第二批未知状态', async (t) => {
+  const storageHome = await tempHome(t);
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(runSync({ root, endpointIds: [readId, listId], confirm: true }, config,
+    { ...execution, signal: controller.signal }, {
+      storageHome, batchSize: 1, fetchImpl: async () => {
+        if (++calls === 1) return respond(200, success());
+        controller.abort();
+        throw controller.signal.reason;
+      },
+    }), { name: 'AbortError' });
+  const { baseline } = await baselineOf(storageHome);
+  assert.ok(baseline.confirmations[readId]);
+  assert.equal(baseline.attempts[listId].code, 'UNCONFIRMED_BATCH');
+  assert.equal(baseline.confirmations[listId], undefined);
+});
+
+test('响应含错误计数或错误结构时拒绝确认', async (t) => {
+  const storageHome = await tempHome(t);
+  for (const data of [
+    { counters: { endpointCreated: 1, endpointFailed: 'x' } },
+    { counters: { endpointCreated: 1, schemaFailed: 1 } },
+    { counters: { endpointUpdated: 1 }, errors: {} },
+  ]) {
+    const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
+      storageHome, fetchImpl: async () => respond(200, { data }),
+    });
+    assert.equal(result.code, 'UNCONFIRMED_BATCH');
+  }
+  assert.deepEqual((await baselineOf(storageHome)).baseline.confirmations, {});
+});
+
+test('冻结目标与实际导入参数不一致时，拒绝跨目标上传', async (t) => {
+  const storageHome = await tempHome(t);
+  const { identity } = await baselineOf(storageHome);
+  let calls = 0;
+  const result = await runSync({ root, branchId: 32, endpointIds: [readId], confirm: true }, config, execution, {
+    storageHome, identity, fetchImpl: async () => { calls++; return respond(200, success()); },
+  });
+  assert.equal(result.code, 'PLAN_CHANGED');
+  assert.equal(calls, 0);
+});
+
+test('批次开始前校验失败会停止后续发送，已成功的批次保留', async (t) => {
+  const storageHome = await tempHome(t);
+  let calls = 0;
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+    storageHome, batchSize: 1, fetchImpl: async () => { calls++; return respond(200, success()); },
+    beforeBatch: async ({ index }) => { if (index === 2) throw new Error('绑定已变化'); },
+  });
+  assert.equal(result.code, 'PLAN_CHANGED');
+  assert.equal(calls, 1);
+  assert.equal(result.succeededCount, 1);
+  assert.equal(result.skippedCount, 1);
+  const { baseline } = await baselineOf(storageHome);
+  assert.ok(baseline.confirmations[readId]);
+  assert.deepEqual(baseline.attempts, {});
 });

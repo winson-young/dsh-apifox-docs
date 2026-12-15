@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { appendFile, cp, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { scanProject } from '../../lib/scan.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { registerHost } from '../../lib/index.js';
+import { resolveStoragePaths } from '../../lib/config.js';
+import { createAutoService } from '../../lib/auto/service.js';
+
+async function until(read, check) {
+  const deadline = Date.now() + 10000;
+  let state;
+  do {
+    state = await read();
+    if (check(state)) return state;
+    await delay(25);
+  } while (Date.now() < deadline);
+  assert.fail(JSON.stringify(state));
+}
+
+test('绑定后无工具调用建立本地基准，重新加载离线复用，解绑释放', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'auto-host-'));
+  const cwd = join(home, 'workspace');
+  await cp(new URL('../fixtures/laravel-basic/', import.meta.url), join(cwd, 'api'), { recursive: true });
+  const cleanups = [];
+  const events = new Map();
+  const registered = new Map();
+  let dispatch;
+  let catalogs = 0;
+  const ctx = {
+    effect(fn) { cleanups.push(fn()); },
+    inject(deps, fn) { fn(ctx); },
+    on(name, fn) { events.set(name, fn); },
+    tools: { register(tool) { registered.set(tool.name, tool); } },
+    connection: { rpc: { handle(path, fn) { dispatch = fn; return () => {}; } } },
+    sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
+  };
+  const unload = () => { for (const fn of cleanups.splice(0).reverse()) fn(); };
+  t.after(async () => { unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const options = { storageHome: home, async listProjects() { catalogs++; return { projects: [{ id: 7, name: 'test' }] }; } };
+  const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', ...args }, undefined, { principal: { kind: 'owner' } })).value;
+  const status = () => call('autoStatus');
+  registerHost(ctx, { accessToken: 'fixture-only', watch: false }, options);
+  assert.equal((await call('bind', { projectId: 7, previousProjectId: null })).bindingSaved, true);
+  const { baselinesDir } = resolveStoragePaths(home);
+  const file = await until(() => readdir(baselinesDir).catch(() => []), (files) => files.some((s) => s.endsWith('.json')));
+  const snapshot = join(baselinesDir, file.find((s) => s.endsWith('.json')));
+  const before = await stat(snapshot);
+  const state = await until(status, (s) => s.phase === 'ready');
+  assert.equal(state.code, 'WATCH_DISABLED');
+  assert.equal(state.root, 'api');
+  assert.equal(state.observed, 9);
+  assert.equal(state.synced, 0);
+  const scan = await registered.get('apifox_docs_scan').execute({}, { agent: { session: { header: { id: 'one', cwd } } } });
+  assert.equal(scan.framework, 'laravel');
+  unload();
+  registerHost(ctx, {}, options);
+  await until(status, (s) => s.phase === 'watching');
+  assert.equal((await stat(snapshot)).mtimeMs, before.mtimeMs);
+  assert.equal(catalogs, 1);
+  events.get('session/disposed')({ header: { id: 'one', cwd } });
+  assert.equal((await status()).phase, 'watching');
+  events.get('session/created')({ header: { id: 'one', cwd } });
+  await until(status, (s) => s.phase === 'watching');
+  assert.equal((await call('bind', { projectId: null, previousProjectId: 7 })).bindingSaved, true);
+  assert.equal((await status()).phase, 'unbound');
+});
+
+test('同目录两项目共享扫描，暂停持久化且工具不能恢复', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'multi-session-'));
+  const cwd = join(home, 'api');
+  await cp(new URL('../fixtures/webman-basic/', import.meta.url), cwd, { recursive: true });
+  const effects = [], tools = new Map();
+  let dispatch, scans = 0;
+  const ctx = {
+    effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
+    tools: { register(tool) { tools.set(tool.name, tool); } },
+    connection: { rpc: { handle(_, fn) { dispatch = fn; return () => {}; } } },
+    sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
+  };
+  const unload = async () => { for (const fn of effects.splice(0).reverse()) await fn(); };
+  t.after(async () => { await unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const load = () => registerHost(ctx, { accessToken: 'fixture', watchDebounceMs: 300 }, {
+    storageHome: home, watcherOptions: { minIntervalMs: 20 },
+    listProjects: async () => ({ projects: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }] }),
+    scanOptions: { scan(args) { scans++; return scanProject(args); } },
+  });
+  load();
+  const call = async (id, method = 'autoStatus', args = {}) => (await dispatch(method,
+    { sessionId: String(id), projectId: id, ...args }, new AbortController().signal, { principal: { kind: 'owner' } })).value;
+  const both = (check) => Promise.all([1, 2].map((id) => until(() => call(id), check)));
+  await Promise.all([1, 2].map((id) => call(id, 'bind', { previousProjectId: null })));
+  const [a] = await both((s) => s.phase === 'watching' && s.lastCheckedAt);
+  const route = join(cwd, 'config/route.php');
+  const add = (n) => appendFile(route, `\nRoute::get('/extra${n}', [AssetController::class, 'index']);\n`);
+  const before = scans;
+  await add(1);
+  await both((s) => s.pending === 1);
+  assert.equal(scans - before, 1);
+  const paused = await call(1, 'pauseWatch', { revision: a.revision });
+  assert.equal(paused.phase, 'paused');
+  await add(2);
+  await until(() => call(2), (s) => s.pending === 2);
+  assert.equal((await call(1)).pending, 1);
+  await unload(); load();
+  await until(() => call(1), (s) => s.phase === 'paused');
+  await until(() => call(2), (s) => s.pending === 2);
+  const exec = { agent: { session: { header: { id: '1', cwd } } } };
+  assert.equal((await tools.get('apifox_docs_watch').execute({ action: 'start' }, exec)).ok, false);
+  assert.equal((await call(1, 'resumeWatch', { revision: a.revision })).code, 'BINDING_CHANGED');
+  await call(1, 'resumeWatch', { revision: paused.revision });
+  await both((s) => s.phase === 'watching' && s.pending === 2);
+});
+
+test('初始化、复用和刷新只保存内存原始扫描，监听替换引用，过期回调无效', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'auto-snapshot-'));
+  const workspace = join(home, 'workspace');
+  await cp(new URL('../fixtures/laravel-basic/', import.meta.url), workspace, { recursive: true });
+  const config = { enabled: true, projectId: 3, watchEnabled: false };
+  const scans = [];
+  let publish;
+  const service = createAutoService({
+    storageHome: home, readConfig: () => config, workspaceFor: async () => workspace,
+    projects: { getBinding: async () => ({ id: 3, localRoot: '.', workspaceRoot: workspace }) },
+    watcher: { releaseAuto() {}, async startAuto({ onChange }) { publish = onChange; return { watching: true }; } },
+    async scanShared({ projectRoot }) {
+      const scan = await scanProject({ workspace: projectRoot, root: '.', withBaselineCoverage: true });
+      scans.push(scan);
+      return scan;
+    },
+  });
+  t.after(async () => { service.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  for (const reconcile of [false, false, true]) {
+    const before = scans.length;
+    service.open('a', { force: true, reconcile });
+    await service.idle('a');
+    assert.equal(scans.length, before + 1);
+    assert.equal(service.snapshotFor('a'), scans.at(-1));
+    assert.equal(service.autoStatus('a').scan, undefined);
+  }
+  config.watchEnabled = true;
+  assert.equal(service.snapshotFor('a'), undefined);
+  service.checkConfig();
+  await service.idle('a');
+  assert.equal(scans.length, 3);
+  const state = { counts: { pending: 0 }, watching: true };
+  publish(state, scans[0]);
+  assert.equal(service.snapshotFor('a'), scans[0]);
+  publish(state, scans[1]);
+  assert.equal(service.snapshotFor('a'), scans[1]);
+  service.afterTool('a', '.', 'reset');
+  publish(state, scans[2]);
+  assert.equal(service.snapshotFor('a'), undefined);
+  service.close('a');
+  assert.equal(service.snapshotFor('a'), undefined);
+});
+
+function createService(t, init, candidates) {
+  const roots = new Map();
+  const started = [];
+  const config = { enabled: true, watchEnabled: true, projectId: 3 };
+  const service = createAutoService({
+    projects: {
+      getBinding: async (id) => ({ id: 3, localRoot: roots.get(id), workspaceRoot: tmpdir() }),
+      async saveRoot(id, project, workspace, root) { roots.set(id, root); return true; },
+    },
+    watcher: { releaseAuto() {}, async startAuto({ sessionId }) { started.push(sessionId); return { watching: true }; } },
+    readConfig: () => ({ ...config }), workspaceFor: async () => tmpdir(),
+    discover: async () => candidates ?? [{ root: '.', id: 'same' }], init,
+  });
+  t.after(service.dispose);
+  return { service, started, roots, config };
+}
+
+test('两个会话共用正在运行的扫描，一方关闭不会取消另一方', async (t) => {
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  const { service, started } = createService(t, async ({ signal, isCurrent }) => {
+    calls++;
+    await gate.promise;
+    assert.ok(!signal.aborted && isCurrent());
+    return { endpoints: 1 };
+  });
+  service.open('a'); service.open('b');
+  await until(() => service.autoStatus('b'), (s) => s.phase === 'initializing');
+  service.close('a');
+  gate.resolve();
+  await service.idle('b');
+  assert.equal(calls, 1);
+  assert.deepEqual(started, ['b']);
+});
+
+test('多项目选择持久化，旧目录任务无法覆盖新选择，配置变化停止工作', async (t) => {
+  const gate = Promise.withResolvers();
+  let stale;
+  const { service, started, roots, config } = createService(t, async ({ root, isCurrent }) => {
+    if (root === 'a') { await gate.promise; stale = !isCurrent(); }
+    return { endpoints: 8 };
+  }, [{ id: '1', root: 'a' }, { id: '2', root: 'b' }]);
+  service.open('main'); await service.idle('main');
+  assert.equal(service.selectRoot('main', 3, 'invalid').phase, 'select');
+  service.selectRoot('main', 3, '1');
+  await until(() => service.autoStatus('main'), (s) => s.phase === 'initializing');
+  service.selectRoot('main', 3, '2');
+  gate.resolve();
+  await service.idle('main');
+  assert.equal(stale, true);
+  assert.deepEqual(started, ['main']);
+  assert.equal(roots.get('main'), 'b');
+  config.enabled = false;
+  service.checkConfig(); await service.idle('main');
+  assert.equal(service.autoStatus('main').code, 'DISABLED');
+});

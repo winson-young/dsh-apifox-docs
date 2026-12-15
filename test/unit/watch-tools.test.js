@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFile, cp, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { runBaseline, runDiff } from '../../lib/baseline-tools.js';
 import { resolveSyncConfig, resolveWatchConfig } from '../../lib/config.js';
 import { runSync } from '../../lib/sync.js';
+import { scanProject } from '../../lib/scan.js';
 import { createWatchTools } from '../../lib/watch-tools.js';
 
 async function until(check) {
@@ -33,8 +34,11 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
   let enabled = true;
   const readConfig = () => resolveWatchConfig({ projectId: 5451, watch: enabled, watchDebounceMs: 300 });
   const delivered = [];
+  let paused = false;
   const notifier = { available: true, async notify(owner, payload) { delivered.push({ owner, payload }); return true; } };
-  const watcher = createWatchTools({}, readConfig, { ...storage, notifier, watcherOptions: { minIntervalMs: 20 } });
+  const watcher = createWatchTools({}, readConfig, { ...storage, notifier, watcherOptions: { minIntervalMs: 20 },
+    pause: () => { paused = true; return true; }, isPaused: () => paused,
+  });
   const fetch = globalThis.fetch;
   let network = 0;
   globalThis.fetch = async () => { network++; throw new Error('后台扫描发起了请求'); };
@@ -53,7 +57,8 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
   assert.equal((await watcher.status({}, wrongSession)).phase, 'stopped');
   assert.equal((await watcher.status({ root: 'missing-subproject' }, exec)).phase, 'stopped');
   assert.equal(Object.hasOwn(await watcher.status({ root: '..' }, exec), 'projectRoot'), false);
-  assert.equal((await watcher.call({ action: 'start' }, wrongSession)).code, 'WATCH_BUSY');
+  assert.equal((await watcher.call({ action: 'start' }, wrongSession)).ok, true);
+  watcher.detach(wrongSession.agent);
   assert.equal((await watcher.call({ action: 'start' }, child)).code, 'WATCH_SESSION_REQUIRED');
 
   const routes = join(projectRoot, 'config', 'route.php');
@@ -84,6 +89,8 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
   assert.equal(delivered.length, 1, '冷却期内只更新待确认状态');
   assert.equal((await watcher.call({ action: 'stop' }, exec)).ok, true);
   assert.equal((await watcher.schedule({}, exec, { automatic: true })).code, 'WATCH_MANUALLY_STOPPED');
+  assert.equal((await watcher.call({ action: 'start' }, exec)).code, 'WATCH_MANUALLY_STOPPED');
+  paused = false;
   assert.equal((await watcher.call({ action: 'start' }, exec)).ok, true);
   await until(async () => (await watcher.status({}, exec)).pending?.added.includes(second));
   assert.equal(delivered.length, 1, '手动重启仍恢复之前的提示冷却');
@@ -123,4 +130,171 @@ test('监听配置忽略超出范围的值且不读取访问令牌', () => {
   assert.equal(config.watchCooldownMs, 600_000);
   assert.equal(config.watchMaxFiles, 5000);
   assert.equal(Object.hasOwn(config, 'accessToken'), false);
+});
+
+test('自动监听首轮补扫初始化窗口中的修改，不调用模型、通知或网络，也不抢占其他会话', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'apifox-auto-watch-'));
+  const root = '业务目录';
+  const project = join(workspace, root);
+  await cp(new URL('../fixtures/webman-basic/', import.meta.url), project, { recursive: true });
+  const config = resolveWatchConfig({ projectId: 31, watchDebounceMs: 300 });
+  const sessionId = 'auto-1';
+  const exec = execution(workspace, sessionId);
+  const storage = { storageHome: workspace };
+  const changes = [];
+  const onChange = (s) => changes.push(s);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async () => { calls.push('fetch'); throw new Error(); });
+  const watcher = createWatchTools({}, () => config, {
+    ...storage,
+    notifier: { available: true, notify: () => calls.push('notify') },
+    prepare: () => calls.push('prepare'),
+    watcherOptions: { minIntervalMs: 10 },
+  });
+  t.after(async () => {
+    watcher.dispose();
+    await rm(workspace, { recursive: true, force: true });
+  });
+  assert.equal((await runDiff({ root }, config, exec, storage)).initialized, true);
+  const route = join(project, 'config', 'route.php');
+  await appendFile(route, "\nRoute::get('/before-start', [AssetController::class, 'index']);\n");
+  const target = { sessionId, workspace, root, onChange };
+  assert.equal((await watcher.startAuto(target)).watching, true);
+  const first = await until(() => changes.find((s) => s.pending === 1));
+  assert.ok(first.watching && Date.parse(first.lastCheckedAt));
+  assert.equal((await watcher.startAuto({ ...target, sessionId: 'auto-2' })).watching, true);
+  watcher.releaseAuto('auto-2');
+  await appendFile(route, "\nRoute::get('/after-start', [AssetController::class, 'index']);\n");
+  await until(() => changes.some((s) => s.pending === 2));
+  assert.deepEqual(calls, []);
+  assert.equal((await watcher.call({ action: 'stop' }, exec)).ok, true);
+  assert.equal(changes.at(-1).code, 'WATCH_MANUALLY_STOPPED');
+  const stoppedCount = changes.length;
+  watcher.releaseAuto(sessionId);
+  watcher.detach(exec.agent);
+  assert.equal((await watcher.startAuto(target)).code, 'WATCH_MANUALLY_STOPPED');
+  assert.equal((await watcher.call({ action: 'start', root }, exec)).code, 'WATCH_MANUALLY_STOPPED');
+  assert.equal(changes.length, stoppedCount, '异步停止清理不能覆盖手动暂停通知');
+  assert.equal((await watcher.call({ action: 'stop' }, exec)).code, 'WATCH_NOT_OWNED');
+});
+
+test('自动监听支持取消、换绑、分支变化和停用，不遗留旧监听', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'apifox-auto-cancel-'));
+  const sessionId = 'auto-2';
+  const exec = execution(workspace, sessionId);
+  const changes = [];
+  await mkdir(join(workspace, '.git'));
+  const head = join(workspace, '.git', 'HEAD');
+  await writeFile(head, 'ref: refs/heads/main\n');
+  let enabled = true;
+  const watcher = createWatchTools({}, () => resolveWatchConfig({ projectId: 99, watch: enabled }), {
+    storageHome: workspace, watcherOptions: { minIntervalMs: 10 },
+  });
+  t.after(async () => {
+    watcher.dispose();
+    await rm(workspace, { recursive: true, force: true });
+  });
+  const target = { sessionId, workspace, root: '.', onChange: (s) => changes.push(s) };
+  assert.equal((await watcher.startAuto({ ...target, root: '..' })).code, 'WATCH_START_FAILED');
+  assert.equal((await watcher.startAuto({ ...target, root: workspace })).code, 'WATCH_START_FAILED');
+  const starting = watcher.startAuto(target);
+  watcher.releaseAuto(sessionId);
+  assert.equal((await starting).code, 'WATCH_CANCELLED');
+  const controller = new AbortController();
+  assert.equal((await watcher.startAuto({ ...target, signal: controller.signal })).watching, true);
+  controller.abort();
+  assert.equal((await watcher.status({}, exec)).phase, 'stopped');
+  assert.equal((await watcher.startAuto(target)).watching, true);
+  await until(() => changes.some((s) => s.lastCheckedAt));
+  await writeFile(head, 'ref: refs/heads/dev\n');
+  await until(() => changes.some((s) => s.scopeChanged));
+  watcher.releaseAuto(sessionId);
+  assert.equal((await watcher.status({}, exec)).phase, 'stopped');
+  assert.equal((await watcher.startAuto(target)).watching, true);
+  enabled = false;
+  assert.equal((await watcher.status({}, exec)).phase, 'stopped');
+  await until(() => changes.some((s) => s.code === 'WATCH_DISABLED'));
+  assert.equal((await watcher.startAuto(target)).code, 'WATCH_DISABLED');
+});
+
+test('同一真实目录按会话独立投影，合并解析，暂停一方保留另一方', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-pool-'));
+  const project = join(home, 'api');
+  await cp(new URL('../fixtures/webman-basic/', import.meta.url), project, { recursive: true });
+  const configs = new Map(['a', 'b'].map((owner, i) => [owner, resolveWatchConfig({ projectId: i + 1, watchDebounceMs: 300 })]));
+  const a = execution(project, 'a');
+  const b = execution(project, 'b');
+  const route = join(project, 'config', 'route.php');
+  const roots = new Map();
+  const paused = new Set();
+  const reports = { a: [], b: [] };
+  let scans = 0;
+  let invalidated = 0;
+  const watcher = createWatchTools({}, (owner) => configs.get(owner), {
+    storageHome: home,
+    isPaused: async (id) => paused.has(id),
+    pause: async (id) => { paused.add(id); watcher.releaseAuto(id); return true; },
+    invalidate: (dir) => { assert.equal(dir, project); invalidated++; },
+    scanShared: ({ projectRoot, config, signal }) => {
+      scans++;
+      return scanProject({ workspace: projectRoot, ...config, signal, withBaselineCoverage: true });
+    },
+    watcherOptions: {
+      minIntervalMs: 10,
+      watchImpl(dir, options, fire) {
+        assert.equal(roots.has(dir), false);
+        roots.set(dir, fire);
+        return { close() { roots.delete(dir); } };
+      },
+    },
+  });
+  t.after(async () => { watcher.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  await runDiff({}, configs.get('a'), a, { storageHome: home });
+  await appendFile(route, "\nRoute::get('/only-a', [AssetController::class, 'index']);\n");
+  await runDiff({}, configs.get('b'), b, { storageHome: home });
+  const start = (id) => watcher.startAuto({ sessionId: id, workspace: home, root: 'api', onChange: (change) => reports[id].push(change) });
+  await Promise.all([start('a'), start('b')]);
+  await until(() => reports.a.at(-1)?.pending === 1 && reports.b.at(-1)?.pending === 0);
+  const before = scans;
+  const handles = roots.size;
+  await appendFile(route, "\nRoute::get('/both', [AssetController::class, 'index']);\n");
+  for (let i = 0; i < 5; i++) roots.get(join(project, 'config'))('change', 'route.php');
+  assert.equal(invalidated, 5);
+  await until(() => reports.a.at(-1)?.pending === 2 && reports.b.at(-1)?.pending === 1);
+  assert.equal(scans, before + 1);
+  assert.equal((await watcher.call({ action: 'stop' }, a)).ok, true);
+  assert.equal((await watcher.call({ action: 'start' }, a)).code, 'WATCH_MANUALLY_STOPPED');
+  assert.equal((await start('a')).code, 'WATCH_MANUALLY_STOPPED');
+  assert.equal(roots.size, handles);
+  const stopped = reports.a.length;
+  await appendFile(route, "\nRoute::get('/only-b', [AssetController::class, 'index']);\n");
+  roots.get(join(project, 'config'))('change', 'route.php');
+  await until(() => reports.b.at(-1)?.pending === 2);
+  assert.equal(reports.a.length, stopped);
+  watcher.releaseAuto('b');
+  assert.equal(roots.size, 0);
+});
+
+test('不同目录独立运行，队列按目录 FIFO 接续并跳过已解绑会话', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-watch-wait-'));
+  for (const root of ['one', 'two', 'skip', 'three', 'four']) await mkdir(join(home, root));
+  const active = [];
+  const watcher = createWatchTools({}, () => resolveWatchConfig({ projectId: 1 }), {
+    storageHome: home, maxActiveRoots: 2,
+    watcherOptions: { minIntervalMs: 10 },
+  });
+  t.after(async () => { watcher.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const start = (id) => watcher.startAuto({ sessionId: id, workspace: home, root: id,
+    onChange: (s) => { if (s.watching) active.push(id); } });
+  assert.equal((await start('one')).watching, true);
+  assert.equal((await start('two')).watching, true);
+  for (const id of ['skip', 'three', 'four']) assert.equal((await start(id)).waiting, true);
+  await until(() => active.includes('one') && active.includes('two'));
+  watcher.releaseAuto('skip');
+  watcher.releaseAuto('one');
+  await until(() => active.includes('three'));
+  assert.ok(!active.includes('four'));
+  watcher.releaseAuto('two');
+  await until(() => active.includes('four'));
+  assert.ok(!active.includes('skip'));
 });

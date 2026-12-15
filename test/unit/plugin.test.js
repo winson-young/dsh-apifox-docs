@@ -34,18 +34,18 @@ test('配置校验字段类型及 ID，并按宿主环境变量优先读取令�
   assert.equal(Config.dict.accessToken.meta.role, 'secret');
 });
 
-test('运行状态读取当前配置引用且不包含令牌', async () => {
+test('运行状态读取当前配置，但未绑定会话不会使用旧全局项目或暴露令牌', async () => {
   const { ctx, tools } = host();
-  let projectId = 10;
-  apply(ctx, { projectId: { get: () => projectId }, accessToken: { get: () => 'local-test-token' } });
+  let enabled = true;
+  apply(ctx, { enabled: { get: () => enabled }, projectId: 10, accessToken: { get: () => 'local-test-token' } });
   const status = tools.get('apifox_docs_status');
   const initial = await status.execute({});
-  assert.equal(initial.projectId, 10);
-  assert.equal(initial.configured, true);
+  assert.equal(initial.projectId, null);
+  assert.equal(initial.configured, false);
   assert.equal(initial.watcher, 'stopped');
   assert.equal(Object.hasOwn(initial, 'accessToken'), false);
-  projectId = 20;
-  assert.equal((await status.execute({})).projectId, 20);
+  enabled = false;
+  assert.equal((await status.execute({})).enabled, false);
 });
 
 test('七项工具可注册，未配置时拒绝同步，且要求确认', async () => {

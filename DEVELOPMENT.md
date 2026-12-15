@@ -933,7 +933,7 @@ export function apply(ctx, config) {
 - 不向 Session append 自定义事件；
 - 需要 UI 状态时用 `ctx.sessionProjections` 派生，不污染会话历史。
 
-DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的浏览器入口在 `plugins.item` 注册设置页面，并通过 `configForms` 读写 `apifox-docs` 实例的配置。
+DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。浏览器入口在 `settings.section` 注册「Apifox 文档」，并通过 `configForms` 读写 `apifox-docs` 实例的配置。宿主可以在设置导航和插件详情中渲染同一设置分区。
 
 ### 12.4 可选 UI（M6）
 - 客户端注册到 `conversation.composer.dock` 或侧边栏 slot；
