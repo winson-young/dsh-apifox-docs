@@ -3,7 +3,7 @@
 > 版本：v0.1（设计稿）
 > 更新日期：2026-12-15
 > 仓库：https://github.com/winson-young/dsh-apifox-docs
-> 状态：M1 PHP 静态接口扫描
+> 状态：已实现 M2 OpenAPI 预览，Apifox 手工导入待验证
 
 ---
 
@@ -791,8 +791,13 @@ Content-Type: application/json
 
 ### 10.4 apifox_docs_preview
 
-参数：`{ endpointIds: string[], output?: "summary" | "file" }`
-返回：OpenAPI 3.0 文档（summary 模式只给路径、字段数、大小；file 模式写到 `~/.dsh/apifox-docs/preview/openapi-<时间戳>.json` 并返回路径）。
+参数为非空的 `endpointIds: string[]`，以及可选的 `output: "summary" | "file"`、`root`、`title`、`version`。工具在当前会话工作区重新扫描，拒绝未知接口 ID，重复 ID 只保留一次。标题默认使用 Composer 项目名，缺省时取项目目录名。API 版本默认为 `1.0.0`。
+
+预览生成 OpenAPI 3.0.3。`operationId` 由规范 HTTP 方法和路径稳定生成。可选路径参数在 OpenAPI 中设为必填，并记录转换警告。扫描中不确定的来源、规则和字段随 `x-dsh-*` 扩展保留。
+
+`summary` 模式返回路径、接口数、字段数、JSON 字节数、校验结果与警告。字段数累计参数和 Schema 中递归出现的 `properties` 字段。`file` 模式还会在 `~/.dsh/apifox-docs/preview/` 的独立目录中原子写入 `openapi-<时间戳>.json`。长列表会在 4 KiB 摘要内截断，计数仍包含完整结果。
+
+离线校验使用本地 OpenAPI 3.0 Schema，并补充路径参数与操作标识等语义约束。Apifox 端的导入验收使用测试项目手动导入生成的 JSON。
 
 ### 10.5 apifox_docs_sync
 
@@ -958,7 +963,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的
 | PHP 路由解析 | ThinkPHP、Laravel、webman 的静态路由、路由分组和不确定场景 |
 | 校验规则映射 | 覆盖 §5.3.4 全表 |
 | 响应结构解析 | 字面量、变量、嵌套数组、模型字段 |
-| OpenAPI 生成 | 输出通过 OpenAPI 3.0 基本校验（可用 ajv + openapi schema 子集） |
+| OpenAPI 生成 | 三框架选中接口通过离线 OpenAPI 3.0 校验，覆盖稳定生成、摘要、文件导出和路径边界 |
 
 ### 13.2 fixture 项目
 

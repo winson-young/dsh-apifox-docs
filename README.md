@@ -7,7 +7,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：监听项目源码变化，找出受影响的 HTTP 接口，在对话里问你"这些接口要同步到 Apifox 吗"，你勾选确认后，插件把对应接口以 OpenAPI 格式写入 Apifox。
 
-**当前状态：已实现 M1 PHP 静态接口扫描。**
+**当前状态：支持 PHP 静态接口扫描和 OpenAPI 3.0 预览。**
 
 ---
 
@@ -41,9 +41,19 @@
 
 在 DSH 中调用 `apifox_docs_scan` 可扫描当前工作区，返回接口方法、路径、参数、响应和解析诊断。`root` 可指定工作区内的子目录，`full: true` 可导出完整报告。
 
+## OpenAPI 预览
+
+先通过 `apifox_docs_scan` 取得接口 ID，再调用 `apifox_docs_preview` 生成选中接口的 OpenAPI 3.0.3 文档。扫描时指定了 `root` 的项目，预览时使用相同目录。
+
+~~~json
+{"endpointIds":["GET /v2/assets/{id}","POST /v2/assets"],"output":"file"}
+~~~
+
+默认的 `summary` 模式返回路径、接口数、字段数、大小和警告。`file` 模式额外返回导出文件路径。可以在 Apifox 测试项目的手动导入页面选择 OpenAPI/Swagger 并上传 JSON，核对接口、参数、请求体和响应。预览可以离线使用。[Apifox 导入说明](https://docs.apifox.com/import-openapi-swagger)
+
 ## 计划中的能力
+
 - `apifox_docs_diff`：对比基线，列出变更（新增 / 修改 / 删除 / 不确定）；
-- `apifox_docs_preview`：生成选中接口的 OpenAPI，可先看不传；
 - `apifox_docs_sync`：确认后上传，返回成功 / 失败统计；
 - `apifox_docs_baseline`：查看 / 重置基线、忽略某项。
 
