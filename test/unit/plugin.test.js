@@ -48,21 +48,21 @@ test('运行状态读取当前配置引用且不包含令牌', async () => {
   assert.equal((await status.execute({})).projectId, 20);
 });
 
-test('六项工具可注册，后续里程碑保留占位，且拒绝未经确认的同步', async () => {
+test('六项工具可注册，未配置时拒绝同步，且要求确认', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
   assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline'].map((suffix) => 'apifox_docs_' + suffix));
   const sync = tools.get('apifox_docs_sync');
   const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
   assert.equal(result.ok, false);
-  assert.equal(result.code, 'NOT_IMPLEMENTED');
+  assert.equal(result.code, 'CONFIG_MISSING');
   const baseline = await tools.get('apifox_docs_baseline').execute({ action: 'show' });
   assert.equal(baseline.ok, true);
   assert.equal(typeof baseline.baseline.endpoints, 'number');
   await assert.rejects(sync.execute({ endpointIds: ['GET /test'] }), /confirm/);
   await assert.rejects(sync.execute({ endpointIds: ['GET /test'], confirm: false }), /confirm/);
-  await assert.rejects(sync.execute({ endpointIds: [], confirm: true }), /endpointIds/);
-  await assert.rejects(sync.execute({ endpointIds: ['   '], confirm: true }), /endpointIds/);
+  assert.equal((await sync.execute({ endpointIds: [], confirm: true })).code, 'INVALID_ENDPOINT_IDS');
+  assert.equal((await sync.execute({ endpointIds: ['   '], confirm: true })).code, 'INVALID_ENDPOINT_IDS');
   await assert.rejects(tools.get('apifox_docs_baseline').execute({ action: 'invalid' }), /action/);
 });
 

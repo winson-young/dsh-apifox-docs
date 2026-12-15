@@ -810,20 +810,30 @@ Content-Type: application/json
   endpointIds: string[];        // 必填，非空
   confirm: true;                // 必填，未传则拒绝执行
   dryRun?: boolean;             // 默认 false；true 时只生成并校验，不上传
-  overwriteBehavior?: "AUTO_MERGE" | "OVERWRITE_EXISTING";
-  folderId?: number;
+  overwriteBehavior?: "AUTO_MERGE" | "OVERWRITE_EXISTING" | "KEEP_EXISTING" | "CREATE_NEW";
+  folderId?: number;            // 覆盖 targetEndpointFolderId
+  schemaFolderId?: number;      // 覆盖 targetSchemaFolderId
   branchId?: number;
   moduleId?: number;
 }
 ~~~
 
-返回：`{ ok, counters, errors, updatedBaseline: string[] }`
+返回：`{ ok, dryRun?, endpointCount, byteSize, batches, counters, errors, baseline: { updated, pending, missing? }, warnings?, file?, truncated? }`。`ok` 仅在没有任何批次失败、没有错误、且成功接口数等于选择数时为 true。
 
 **安全约束：**
 
 - `confirm` 必须为字面量 `true`，缺失直接返回错误（防止 agent 误调）；
 - `endpointIds` 必须来自当前 diff 或 scan 结果，未知 id 拒绝；
 - `dryRun` 时只做本地校验（OpenAPI schema 基本合法性），不访问网络。
+
+**实现（M4）：**
+
+- `lib/apifox-client.js` 固定 `X-Apifox-Api-Version: 2024-03-28`，超时 30 秒，响应上限 512 KiB；
+- 401/403/404/422 视为不可重试，429 与 5xx 按 1 秒、3 秒退避重试两次；
+- 每批 50 个接口串行上传，遇不可重试错误立即停止剩余批次；
+- 只有确认写入的接口才在基线标记 `synced`，失败接口保持 `pending`；
+- 错误信息与日志对长度不小于 8 的令牌做脱敏；
+- 输出超过 4 KiB 时导出到 `~/.dsh/apifox-docs/sync/`。
 
 ### 10.6 apifox_docs_baseline
 

@@ -59,9 +59,26 @@
 
 基线保存在用户目录 `~/.dsh/apifox-docs/baselines/`。有 Git 时按仓库、项目子目录和当前分支隔离，无 Git 时按项目实际目录隔离。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，也无需 Apifox 令牌。
 
-## 计划中的能力
+## 同步到 Apifox
 
-- `apifox_docs_sync` 将在用户确认后上传选中的接口，并返回同步结果。
+`apifox_docs_sync` 把选中的接口上传到 Apifox 项目。必须同时给出 `endpointIds` 和 `confirm: true`；接口 ID 必须在本次重新扫描中命中，否则整次调用不会发出任何请求。
+
+~~~json
+{"endpointIds":["GET /v2/assets/{id}"],"confirm":true}
+~~~
+
+先加 `"dryRun": true` 可以只生成并校验 OpenAPI 文档，不访问网络。正式上传按每批 50 个接口串行进行，并合并各批返回的计数。任何一个接口失败都会让 `ok` 为 false，原因写在 `errors` 中，已完成的批次不会回滚。
+
+默认使用 `AUTO_MERGE` 合并策略，不删除 Apifox 中的其他接口，也不改动已有目录归属。`overwriteBehavior` 还可选 `OVERWRITE_EXISTING`、`KEEP_EXISTING` 或 `CREATE_NEW`；`folderId`、`schemaFolderId`、`branchId`、`moduleId` 可覆盖设置页里的目标目录、分支和模块。
+
+上传成功后，确认写入的接口会在本地基线标记为已同步，失败的接口保持 `pending`。没有本地基线时只给出提示，不会自动建立。认证失败、项目不存在或文档校验失败会立即停止后续批次；401/403/404/422 不重试，429 和 5xx 最多重试两次。
+
+令牌只从宿主配置或 `APIFOX_ACCESS_TOKEN` 读取，不会出现在工具输出和日志中。输出超过 4 KiB 时，工具返回摘要和完整报告路径（`~/.dsh/apifox-docs/sync/`）。
+
+## 尚未实现
+
+- 文件改动后的自动检测与主动询问（M5）；
+- 在设置页内直接查看差异和发起同步（M6）。
 
 ## 环境要求
 
