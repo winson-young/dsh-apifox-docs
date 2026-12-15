@@ -1,15 +1,25 @@
 # dsh-apifox-docs
 
-[![status](https://img.shields.io/badge/status-design-blue)]()
+简体中文 · [English](<README.en.md>)
 [![license](https://img.shields.io/badge/license-MIT-green)](<LICENSE>)
 
 > 检测代码改动，确认后把受影响的接口同步到 [Apifox](https://apifox.com)。
 
-一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：监听项目源码变化，找出受影响的 HTTP 接口，在对话里问你"这些接口要同步到 Apifox 吗"，你勾选确认后，插件把对应接口以 OpenAPI 格式写入 Apifox。
-
-**当前支持 PHP 静态接口扫描、OpenAPI 3.0 预览和本地基线差异。**
+这个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件静态扫描 ThinkPHP、Laravel 和 webman 项目的 HTTP 接口，生成 OpenAPI 3.0.3 文档，并在文件保存后记录本地基线差异。通过 DSH 工具查看待确认项后，选定接口并确认即可上传到 Apifox。
 
 ---
+
+## 安装与配置
+
+在终端执行以下命令。将 `web` 替换成实际使用的 DSH 配置名。
+
+~~~bash
+dsh plugin --profile web add dsh-apifox-docs
+~~~
+
+启动对应配置后，从侧栏 **插件 → Apifox 文档** 打开设置。上传需要 Apifox 项目 ID 和系统级访问令牌。宿主环境变量 `APIFOX_ACCESS_TOKEN` 优先于已保存的令牌。令牌输入框留空保存时会保留原值。
+
+打开 PHP 项目的主会话，调用 `apifox_docs_status` 确认配置，再用 `apifox_docs_scan` 查看识别出的接口。子目录项目应为各工具传入同一个 `root`。
 
 ## 它解决什么
 
@@ -25,17 +35,17 @@
 |---|---|
 | 不依赖 Git | 本地基线 + 接口定义指纹，改没改一目了然 |
 | 语言无关 | 核心逻辑通用，内置 PHP（ThinkPHP、Laravel、webman）适配器，其他语言按适配器扩展 |
-| 代码判断为主 | "接口定义变没变"由确定性规则判断，可解释、可测试、可离线；AI 只处理静态分析不确定的部分 |
+| 代码判断为主 | "接口定义变没变"由确定性规则判断，可解释、可测试、可离线；静态扫描会标记不确定项并提供诊断 |
 | 用户确认才上传 | 不做静默同步；上传前显示变更清单与覆盖策略 |
 | 最小破坏 | 默认不删除 Apifox 已有资源，默认 `AUTO_MERGE` 而非整体覆盖 |
 
 ## 工作方式
 
 ~~~text
-改代码 → 检测变更 → 与基线比对 → 对话中询问 → 确认 → 写入 Apifox → 更新基线
+保存 PHP 文件 → 比对本地基线 → 用工具查看待确认项 → 选定接口并确认 → 写入 Apifox → 更新基线
 ~~~
 
-只改方法内部实现、日志、格式化时不会打扰你；只有接口定义（路径、参数、校验规则、响应结构、注释）变了才提示。
+只改方法内部实现、日志、格式化时不会打扰你。路径、参数、校验规则、响应结构和文档注释等接口契约变更会出现在差异结果中。
 
 ## 接口扫描
 
@@ -91,7 +101,7 @@
 ## 环境要求
 
 - DSH `0.2.0` 至 `0.3.0`（含上限）。版本声明也包含 `0.2.0`、`0.2.1`、`0.2.2`、`0.2.3` 和 `0.3.0` 系列的预发布版，最低为 `0.2.0-rc.1`；
-- Apifox 账号与**系统级访问令牌**（Apifox → 账号设置 → API 访问令牌）；
+- 上传需要 Apifox 项目和**系统级访问令牌**（Apifox → 账号设置 → API 访问令牌）。本地扫描、预览和差异可离线运行；
 - 扫描支持 ThinkPHP、Laravel 和 webman 项目。
 
 > 不需要本地安装 PHP，不需要 Composer，也不需要项目能启动。
@@ -105,7 +115,7 @@
 
 ## 开发
 
-完整设计、架构、接口规范、里程碑与测试策略见 [DEVELOPMENT.md](<DEVELOPMENT.md>)。
+完整设计、架构、接口规范、里程碑与测试策略见 [开发文档](https://github.com/winson-young/dsh-apifox-docs/blob/master/DEVELOPMENT.md)。
 
 在本仓库根目录安装开发依赖并运行测试。
 
