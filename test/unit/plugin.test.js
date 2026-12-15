@@ -48,10 +48,10 @@ test('运行状态读取当前配置引用且不包含令牌', async () => {
   assert.equal((await status.execute({})).projectId, 20);
 });
 
-test('六项工具可注册，未配置时拒绝同步，且要求确认', async () => {
+test('七项工具可注册，未配置时拒绝同步，且要求确认', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
-  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline'].map((suffix) => 'apifox_docs_' + suffix));
+  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
   const sync = tools.get('apifox_docs_sync');
   const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
   assert.equal(result.ok, false);

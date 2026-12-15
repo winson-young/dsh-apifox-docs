@@ -470,34 +470,21 @@ return json(['code' => 0, 'msg' => 'ok', 'data' => [
 
 ## 6. 变更检测
 
-### 6.1 三个触发源
+### 6.1 触发与生命周期
 
-| 触发源 | 说明 | 必要性 |
-|---|---|---|
-| **A. 会话工具事件** | 订阅 DSH 的 `tool/result`（或等价事件），从写文件类工具的入参/结果中取路径；命中项目内且扩展名匹配 → 标记脏文件 | 推荐（覆盖"在 DSH 里改代码"） |
-| **B. turn 结束重扫** | 订阅 `turn/end`，对脏文件（或 mtime 变化的文件）做增量解析 | 推荐（兜底 A 漏掉的工具） |
-| **C. fs.watch** | 监听项目源码目录，防抖聚合 | 推荐（覆盖外部编辑器保存） |
-| **D. 手动工具** | `apifox_docs_diff` / `apifox_docs_scan` | 必须（兜底一切） |
+主会话第一次成功执行 `apifox_docs_diff` 后，监听器绑定到该会话和项目根。`apifox_docs_watch` 也可显式启动或停止监听。观察其他项目时先停止当前监听，或由同一会话显式指定新目录。会话关闭、插件卸载或实时配置关闭监听时释放句柄与定时器。
 
-> 实现提示：事件名与订阅签名以本地 DSH 版本为准（参考 `@deepseek-ai/dsh-base` 的 hooks 与插件事件文档）。若某版本事件不可用，A/B 退化为 D（手动/轮询），功能不受损。
+本地文件事件覆盖 DSH 内编辑和外部编辑器保存。`diff`、`baseline` 和 `sync` 的相关基线变更会要求监听重新比较。目录监听覆盖不全时，仍可用手动 `apifox_docs_diff` 获取差异。
 
-### 6.2 脏文件合并
+### 6.2 合并与限频
 
-~~~text
-事件触发 → 写入 dirtySet（Set<absPath>）
-         → 重置 1500ms 定时器
-         → 定时器到期：取 dirtySet 快照，清空，进入解析
-~~~
+连续事件合并后走同一条完整扫描与指纹比较流程，默认静默窗口 1.5 秒，连续事件等待窗口上限 10 秒。相邻扫描开始时间至少间隔 60 秒。单项目串行，正在扫描时收到的改动合并到下一轮。
 
-同一文件多次保存只解析一次。解析前用 `mtime + size` 与上次扫描记录比对，未变则跳过。
+### 6.3 基线与待确认状态
 
-### 6.3 增量解析
+后台读现有基线。初次建立、重置、忽略和同步继续由相应工具执行。确定项进入待确认列表，不确定项单独计数。仅在基线与扫描范围一致且可完整判定时产生删除项。接口签名复用基线指纹来区分契约变化，输出最多 50 个接口 ID 并受字节上限约束。
 
-维护内存索引：`file → endpointIds[]`。
-
-- 脏文件在索引中 → 只重解析这些文件涉及的接口；
-- 脏文件不在索引中 → 判断是否公共层（`app/*/model/`、`app/*/service/`、`app/common/`、`app/*/validate/`、路由文件）→ 若是，标记受影响的接口集合为 `uncertain`；
-- 索引未建立（冷启动）→ 全量扫描一次建立。
+监听快照写在 `~/.dsh/apifox-docs/watch/<projectKey>.json`，按项目、Git 分支与 Apifox 目标隔离。快照使用版本校验和原子替换，大小上限为 64 KiB，读写异常时继续使用内存状态。
 
 ### 6.4 监听范围
 
@@ -522,16 +509,18 @@ tests/**
 *.min.php
 ~~~
 
-排除项可配置。Windows 下 `fs.watch` 使用 recursive 监听项目根，事件量大时退化为按目录监听。
+排除项可配置。监听以目录为单位，跳过隐藏目录和符号链接，Laravel 还会监听扫描器实际读取的 `bootstrap/app.php`。达到遍历或句柄预算时，状态标明覆盖范围不完整。
 
 ### 6.5 性能预算
 
 | 指标 | 目标 |
 |---|---|
-| 单文件增量解析 | < 50ms |
-| 全量扫描（1000 个 PHP 文件） | < 3s |
-| 防抖窗口 | 1500ms |
-| 基线文件大小 | < 1MB（约 5000 接口） |
+| 防抖窗口 | 1500 ms，最长 10 秒，扫描限频另计 |
+| 扫描间隔 | 至少 60 秒 |
+| 单轮扫描软时限 | 15 秒，连续三次失败后停止监听 |
+| 监听目录 | 最高 512 个 |
+| 监听状态文件 | 64 KiB |
+| 基线文件 | 1 MiB（最多 5000 个接口） |
 
 ---
 
@@ -777,7 +766,8 @@ Content-Type: application/json
   "adapter": "php",
   "framework": "thinkphp",
   "baseline": { "endpoints": 42, "synced": 40, "pending": 1, "ignored": 1 },
-  "watcher": "running"
+  "watcher": "watching",
+  "watchStatus": { "phase": "watching", "pendingCount": 0, "notification": "status-only" }
 }
 ~~~
 
@@ -844,7 +834,13 @@ Content-Type: application/json
 - `ignore` 保存当前接口快照并标记忽略，接收非空接口 ID 列表。
 - `unignore` 将指定的忽略项恢复为待确认，接收非空接口 ID 列表。
 
-### 10.7 输出大小控制
+### 10.7 apifox_docs_watch
+
+参数为 `{ action: "start" | "stop" | "status", root?: string }`。`root` 默认是当前会话目录。监听归启动它的主会话所有。`status` 与 `apifox_docs_status.watchStatus` 显示同一状态，包含检测时间、目录覆盖、失败信息和待确认数。`status-only` 表示通过工具查询状态，`off` 表示提示开关已关闭或尚未配置 Apifox 项目。
+
+五个代表性宿主中，交互询问依赖活跃会话，Inbox 接收进入模型的用户消息。当前统一用工具状态呈现待确认项。上传仍由用户确认并通过 `apifox_docs_sync` 执行。
+
+### 10.8 输出大小控制
 
 - 工具返回值默认限 4KB；
 - 超限时写文件 + 返回摘要 + 文件路径；
@@ -865,7 +861,10 @@ Content-Type: application/json
 | `include` | string[] | 见 §6.4 | 扫描范围 |
 | `exclude` | string[] | 见 §6.4 | 排除 |
 | `watch` | boolean | true | 是否启用 fs.watch |
-| `askOnChange` | boolean | true | 检测到变更是否主动询问 |
+| `askOnChange` | boolean | true | 宿主提示开关，待确认状态始终可查询 |
+| `watchDebounceMs` | number | 1500 | 防抖，支持 300–10000 毫秒 |
+| `watchCooldownMs` | number | 600000 | 已送达提示的冷却时间，支持 60000–3600000 毫秒 |
+| `watchMaxFiles` | number | 5000 | 符合规则的 PHP 文件监听预算，支持 1–5000 |
 | `overwriteBehavior` | string | `AUTO_MERGE` | 覆盖策略 |
 | `targetEndpointFolderId` | number | — | 目标目录 |
 | `targetSchemaFolderId` | number | — | 模型目录 |
@@ -1023,7 +1022,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的
 | **M2 生成** | `EndpointDescriptor` → OpenAPI 3.0；`preview` 工具 | 生成的 JSON 能被 Apifox 成功导入（手动验证 1 次） | 2–3 天 |
 | **M3 基线/差异** | 指纹、基线读写、diff、ignore | 单测覆盖 §13.1 全部分支 | 2 天 |
 | **M4 上传** | Apifox 客户端、分批、重试、counters 处理、`sync` 工具 | mock server 全部用例通过；真实项目导入成功 | 2 天 |
-| **M5 自动检测** | watcher + 事件订阅 + 防抖 + 询问 | §13.4 手工清单 1–10 全过 | 3 天 |
+| **M5 自动检测** | 文件监听、防抖、待确认状态、宿主兼容降级 | 真实保存触发一次检测，状态可查询，后台网络请求为零 | 3 天 |
 | **M6 UI（可选）** | 侧边栏清单、勾选、确认 | 交互可用，无 iframe | 3–5 天 |
 | **M7 发布** | README 双语、npm 发布、awesome PR | npm 可安装；awesome 收录 | 1 天 |
 
