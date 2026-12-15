@@ -1,0 +1,323 @@
+{
+  "framework": "laravel",
+  "endpoints": [
+    {
+      "id": "GET /api/v1/publications",
+      "checks": {
+        "source": {
+          "framework": "laravel"
+        },
+        "params": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "topic",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "page": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "POST /api/v1/publications",
+      "checks": {
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "issue": {
+                "type": "integer"
+              },
+              "draft": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "title",
+              "issue"
+            ]
+          }
+        },
+        "responses": [
+          {
+            "status": "201",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "draft": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /api/v1/publications/{publication}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "publication",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "PUT /api/v1/publications/{publication}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "publication",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "issue": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "updated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "PATCH /api/v1/publications/{publication}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "publication",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "issue": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "updated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DELETE /api/v1/publications/{publication}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "publication",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "deleted": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /api/v1/reports/overview",
+      "checks": {
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "stats": {
+                  "type": "object",
+                  "properties": {
+                    "publications": {
+                      "type": "integer"
+                    },
+                    "ready": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /api/v1/reports/lookup",
+      "checks": {
+        "params": [
+          {
+            "in": "query",
+            "name": "field",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "confidence": "uncertain"
+      }
+    },
+    {
+      "id": "GET /api/v1/reports/status",
+      "checks": {
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ready": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "POST /api/v1/reports/status",
+      "checks": {
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ready": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "uncertain": [
+    {
+      "file": "routes/api.php"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "fixtures/webman-basic",
+  "type": "project",
+  "require": {
+    "php": "^8.2",
+    "workerman/webman-framework": "^2.1",
+    "webman/validation": "^2.2"
+  },
+  "autoload": {
+    "psr-4": {
+      "app\\": "app/"
+    }
+  }
+}

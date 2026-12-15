@@ -50,5 +50,9 @@
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "dependencies": {
+    "php-parser": "3.7.0",
+    "picomatch": "4.0.7"
   }
 }

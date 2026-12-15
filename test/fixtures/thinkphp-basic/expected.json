@@ -1,0 +1,281 @@
+{
+  "framework": "thinkphp",
+  "endpoints": [
+    {
+      "id": "GET /v1/books",
+      "checks": {
+        "source": {
+          "framework": "thinkphp"
+        },
+        "params": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "total": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "POST /v1/books",
+      "checks": {
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "copies": {
+                "type": "integer"
+              },
+              "isbn": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "copies"
+            ]
+          }
+        },
+        "responses": [
+          {
+            "status": "201",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "created": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /v1/books/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "PUT /v1/books/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "copies": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "copies": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "PATCH /v1/books/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DELETE /v1/books/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "deleted": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /v1/catalog/summary",
+      "checks": {
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "stats": {
+                  "type": "object",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "titles": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /v1/catalog/lookup",
+      "checks": {
+        "params": [
+          {
+            "in": "query",
+            "name": "field",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "confidence": "uncertain"
+      }
+    }
+  ],
+  "uncertain": [
+    {
+      "file": "route/app.php"
+    }
+  ]
+}

@@ -7,7 +7,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：监听项目源码变化，找出受影响的 HTTP 接口，在对话里问你"这些接口要同步到 Apifox 吗"，你勾选确认后，插件把对应接口以 OpenAPI 格式写入 Apifox。
 
-**当前状态：M0 插件骨架，尚未发布。**
+**当前状态：已实现 M1 PHP 静态接口扫描。**
 
 ---
 
@@ -24,7 +24,7 @@
 | 要点 | 做法 |
 |---|---|
 | 不依赖 Git | 本地基线 + 接口定义指纹，改没改一目了然 |
-| 语言无关 | 核心逻辑通用，首版内置 PHP（ThinkPHP / Laravel）适配器，其他语言按适配器扩展 |
+| 语言无关 | 核心逻辑通用，内置 PHP（ThinkPHP、Laravel、webman）适配器，其他语言按适配器扩展 |
 | 代码判断为主 | "接口定义变没变"由确定性规则判断，可解释、可测试、可离线；AI 只处理静态分析不确定的部分 |
 | 用户确认才上传 | 不做静默同步；上传前显示变更清单与覆盖策略 |
 | 最小破坏 | 默认不删除 Apifox 已有资源，默认 `AUTO_MERGE` 而非整体覆盖 |
@@ -37,9 +37,11 @@
 
 只改方法内部实现、日志、格式化时不会打扰你；只有接口定义（路径、参数、校验规则、响应结构、注释）变了才提示。
 
-## 计划中的能力
+## 接口扫描
 
-- `apifox_docs_scan`：扫描项目，列出接口与解析不确定项；
+在 DSH 中调用 `apifox_docs_scan` 可扫描当前工作区，返回接口方法、路径、参数、响应和解析诊断。`root` 可指定工作区内的子目录，`full: true` 可导出完整报告。
+
+## 计划中的能力
 - `apifox_docs_diff`：对比基线，列出变更（新增 / 修改 / 删除 / 不确定）；
 - `apifox_docs_preview`：生成选中接口的 OpenAPI，可先看不传；
 - `apifox_docs_sync`：确认后上传，返回成功 / 失败统计；
@@ -49,7 +51,7 @@
 
 - DSH `0.2.0` 至 `0.3.0`（含上限）。版本声明也包含 `0.2.0`、`0.2.1`、`0.2.2`、`0.2.3` 和 `0.3.0` 系列的预发布版，最低为 `0.2.0-rc.1`；
 - Apifox 账号与**系统级访问令牌**（Apifox → 账号设置 → API 访问令牌）；
-- 首版解析 PHP 项目，需要项目使用 ThinkPHP 或 Laravel；其他项目安装插件本身不受影响，只是扫描不到接口。
+- 扫描支持 ThinkPHP、Laravel 和 webman 项目。
 
 > 不需要本地安装 PHP，不需要 Composer，也不需要项目能启动。
 
@@ -81,7 +83,7 @@ dsh plugin --profile web add .
 
 启动该 Web 配置后，从侧栏 **插件 → Apifox 文档** 打开设置。输入项目 ID 并保存，再调用 `apifox_docs_status` 确认变更生效。令牌可在页面输入，也可从宿主环境变量 `APIFOX_ACCESS_TOKEN` 读取，环境变量优先。设置页的令牌输入框保持空白，留空保存会保留已存令牌。
 
-如当前配置提供 `cordis_inspect_query`，可检查 `apifox-docs` 条目的 `application` 是否为 `applied`。M0 中 `apifox_docs_status` 返回实际配置状态，其余工具返回对应里程碑的占位结果。
+如当前配置提供 `cordis_inspect_query`，可检查 `apifox-docs` 条目的 `application` 是否为 `applied`。`apifox_docs_status` 可查看配置和识别出的框架，`apifox_docs_scan` 可查看接口及诊断。
 
 ## License
 

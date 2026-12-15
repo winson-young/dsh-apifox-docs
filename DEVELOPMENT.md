@@ -3,7 +3,7 @@
 > 版本：v0.1（设计稿）
 > 更新日期：2026-12-15
 > 仓库：https://github.com/winson-young/dsh-apifox-docs
-> 状态：M0 插件骨架已实现
+> 状态：M1 PHP 静态接口扫描
 
 ---
 
@@ -26,7 +26,7 @@
 ### 1.3 目标用户
 
 - 用 DSH 写后端代码、同时用 Apifox 管理接口文档的开发者；
-- 首版针对 PHP（ThinkPHP / Laravel），但核心设计为多语言可扩展。
+- 首版针对 PHP（ThinkPHP、Laravel、webman），核心支持按语言扩展。
 
 ### 1.4 设计原则
 
@@ -177,7 +177,7 @@ dsh-apifox-docs/
 │   │   └── php/
 │   │       ├── index.js        # adapter 入口：detect / scan / watchPaths
 │   │       ├── detect.js       # 框架探测
-│   │       ├── routes.js       # 路由解析（ThinkPHP route / Laravel routes）
+│   │       ├── routes.js       # 路由解析（ThinkPHP、Laravel、webman）
 │   │       ├── controller.js   # 控制器方法解析
 │   │       ├── validation.js   # Respect\Validation / FormRequest 规则
 │   │       ├── response.js     # json([...]) / success() 响应结构
@@ -337,7 +337,7 @@ interface ScanResult {
 
 interface LanguageAdapter {
   id: string;                 // "php"
-  displayName: string;        // "PHP (ThinkPHP / Laravel)"
+  displayName: string;        // "PHP (ThinkPHP / Laravel / webman)"
   fileExtensions: string[];   // [".php"]
   detect(projectRoot: string): Promise<DetectionResult>;
   scan(options: ScanOptions): Promise<ScanResult>;
@@ -368,11 +368,15 @@ interface LanguageAdapter {
 |---|---|
 | `composer.json` 的 `require` 含 `topthink/framework` 或 `topthink/think` | ThinkPHP |
 | `composer.json` 的 `require` 含 `laravel/framework` | Laravel |
+| `composer.json` 的 `require` 含 `workerman/webman-framework` 或 `webman/webman` | webman |
 | 存在 `app/*/controller/*.php` 且无 composer.json | 按 ThinkPHP 风格尽力解析，置信度降级 |
+| 无 Composer 清单，存在 Webman 启动入口、显式路由和控制器结构 | 按 webman 风格尽力解析，置信度降级 |
+
+出现多个框架的直接依赖时，扫描报告会提示框架冲突。
 
 #### 5.3.2 路由来源（按优先级）
 
-1. **路由文件**：`route/route.php`、`route/*.php`（ThinkPHP）；`routes/api.php`、`routes/web.php`（Laravel）；
+1. **路由文件**：ThinkPHP 的 `route/*.php`、Laravel 的 `routes/api.php` 和 `routes/web.php`、webman 的 `config/route.php`。
 2. **约定式路由**：`app/{module}/controller/{Name}.php` 的 public 方法（ThinkPHP 默认规则）；
 3. **注解路由**：只有检测到注解扩展时才解析，否则标记 `uncertain`。
 
@@ -389,7 +393,13 @@ Route::group('api/v1', function () { ... });
 Route::get('/user/{id}', [UserController::class, 'show']);
 Route::apiResource('orders', OrderController::class);
 Route::middleware('auth')->group(function () { ... });
+
+// webman
+Route::get('/assets/{id}', [AssetController::class, 'show']);
+Route::group('/v2', function () { ... });
 ~~~
+
+webman 的可确定路由会复用通用路径规范化、控制器分析和响应模型。默认路由、属性路由和多应用路由依据可静态确定的配置，动态注册会给出位置和原因。
 
 不支持的写法（标记 `uncertain` 并给出原因）：`Route::rule()` 动态拼接、`$path` 变量拼接、从配置读取前缀、`__call` 魔术方法、条件注册。
 
@@ -414,6 +424,7 @@ Route::middleware('auth')->group(function () { ... });
 | Respect\Validation | `Validator::intVal()->min(1)->notEmpty()->validate('id')` |
 | ThinkPHP validate | `$this->validate($data, ['name' => 'require|max:25'])` |
 | Laravel FormRequest | `rules(): ['name' => 'required|string|max:25']` |
+| webman/validation | `Validator::make($request->post(), ['name' => 'required|string|max:25'])->validate()` |
 | 手工判断 | `if (!isset($data['name']))` → 标记 `uncertain` |
 
 规则映射表（示例）：
@@ -771,7 +782,7 @@ Content-Type: application/json
 ### 10.2 apifox_docs_scan
 
 参数：`{ root?: string, adapter?: string, full?: boolean }`
-返回：接口数量摘要 + 前 N 条清单 + `diagnostics`；完整清单可写入临时文件并返回路径（避免大 JSON 进上下文）。
+默认从当前 DSH 会话目录扫描，`root` 可指定会话工作区内的子目录。结果包含框架、接口统计、诊断和本次扫描的完整性。`full: true` 或结果超出 4 KiB 时，工具会返回摘要和完整报告路径。报告保存在 `~/.dsh/apifox-docs/scan/`。
 
 ### 10.3 apifox_docs_diff
 
@@ -944,21 +955,22 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的
 | 路径规范化 | `/user/:id` / `/user/{id}` / 尾部斜杠 / 正则约束 / 可选参数 |
 | 指纹 | 同内容不同空白/键顺序 → 相同；行号变化 → 相同；字段增减 → 不同 |
 | diff | added / removed / modified / uncertain / ignored 各分支 |
-| PHP 路由解析 | ThinkPHP 与 Laravel 各 10+ 种写法；不支持的写法必须返回 uncertain |
+| PHP 路由解析 | ThinkPHP、Laravel、webman 的静态路由、路由分组和不确定场景 |
 | 校验规则映射 | 覆盖 §5.3.4 全表 |
 | 响应结构解析 | 字面量、变量、嵌套数组、模型字段 |
 | OpenAPI 生成 | 输出通过 OpenAPI 3.0 基本校验（可用 ajv + openapi schema 子集） |
 
 ### 13.2 fixture 项目
 
-`test/fixtures/thinkphp-basic/`、`laravel-basic/`：各自包含 composer.json、route 文件、控制器、validate、model，覆盖：
+`test/fixtures/` 下的 `thinkphp-basic`、`laravel-basic`、`webman-basic` 包含项目清单、路由、控制器与人工标注的预期结果，覆盖以下场景。
 
 - 基础 CRUD；
 - path/query/body 参数；
-- Respect 与 FormRequest 两种校验；
+- 内联校验、Laravel FormRequest、webman 验证器与对应规则；
 - 统一响应格式；
-- 一个动态路由（应产出 uncertain）；
-- 一个删除的接口（用于 diff removed）。
+- 动态路由和未知字段的可读诊断。
+
+三个框架分别以人工预期接口为基准，查准率和覆盖率均需达到 90%。
 
 ### 13.3 集成测试
 
@@ -989,7 +1001,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的
 | 阶段 | 内容 | 验收标准 | 预估 |
 |---|---|---|---|
 | **M0 骨架** | package.json、cordis.patch.yml、入口、配置、空工具、设置页 | `dsh plugin add` 后 `cordis_inspect_query` 显示 applied；设置页可见 | 0.5 天 |
-| **M1 扫描** | PHP adapter：探测、路由、控制器、参数、响应；工具 `scan` | fixture 项目解析准确率 ≥ 90%；不确定项有原因 | 4–6 天 |
+| **M1 扫描** | PHP adapter 支持 ThinkPHP、Laravel、webman，提取路由和接口契约并接入 `scan` | 三框架 fixture 的查准率和覆盖率分别 ≥ 90%，不确定项有原因 | 6–8 天 |
 | **M2 生成** | `EndpointDescriptor` → OpenAPI 3.0；`preview` 工具 | 生成的 JSON 能被 Apifox 成功导入（手动验证 1 次） | 2–3 天 |
 | **M3 基线/差异** | 指纹、基线读写、diff、ignore | 单测覆盖 §13.1 全部分支 | 2 天 |
 | **M4 上传** | Apifox 客户端、分批、重试、counters 处理、`sync` 工具 | mock server 全部用例通过；真实项目导入成功 | 2 天 |
@@ -1017,7 +1029,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的
 **开放问题（待用户/社区确认）：**
 
 1. 是否需要"仅新接口自动建、已有接口只提示不覆盖"的模式？（可作为预设）
-2. PHP 首版是否要覆盖 Phalcon、Swoft、Hyperf 等框架？（建议 v1 只做 ThinkPHP + Laravel）
+2. 后续是否覆盖 Phalcon、Swoft、Hyperf 等框架？
 3. 是否需要在 DSH 侧提供"接口文档差异 diff 视图"？（M6 可选）
 4. 多人协作时基线是否要共享？（建议不共享，本地状态；团队一致性靠 Apifox 本身）
 

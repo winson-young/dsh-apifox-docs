@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { apply } from '../../lib/index.js';
+import { scanProject } from '../../lib/scan.js';
+import { formatScan } from '../../lib/scan-result.js';
+import { resolveProjectRoot } from '../../lib/project-files.js';
+
+const workspace = fileURLToPath(new URL('../fixtures/', import.meta.url));
+const fixtureRoot = (framework) => join(workspace, framework + '-basic');
+
+async function tempHome(t) {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-scan-test-'));
+  t.after(() => rm(home, { force: true, recursive: true }));
+  return home;
+}
+
+test('长结果导出完整 JSON，工具摘要限制为 4 KiB', async (t) => {
+  const storageHome = await tempHome(t);
+  const endpoints = Array.from({ length: 35 }, (_, index) => ({
+    id: 'GET /example/' + index,
+    source: { file: 'config/route.php', line: index + 1, framework: 'webman' },
+    confidence: 'uncertain', notes: ['使用运行时数据'.repeat(20)],
+  }));
+  const result = { adapter: 'php', framework: 'webman', complete: true, endpoints, diagnostics: [] };
+  const view = await formatScan(result, { storageHome });
+  assert.ok(view.file, view.exportWarning);
+  assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 4096);
+  assert.equal(view.truncated, true);
+  assert.deepEqual(JSON.parse(await readFile(view.file, 'utf8')).endpoints, endpoints);
+  assert.equal(view.summary.total, endpoints.length);
+});
+
+test('拒绝工作区内指向外部目录的链接以及格式损坏的 Composer 清单', async (t) => {
+  const sandbox = await tempHome(t);
+  const external = await tempHome(t);
+  await symlink(external, join(sandbox, 'outside'), 'junction');
+  await assert.rejects(resolveProjectRoot(sandbox, 'outside'), /实际位置超出/);
+  await writeFile(join(sandbox, 'composer.json'), '{');
+  const scan = await scanProject({ workspace: sandbox });
+  assert.equal(scan.framework, null);
+  assert.equal(scan.complete, false);
+  assert.ok(scan.diagnostics.some(({ file }) => file === 'composer.json'));
+});
+
+function matches(actual, expected) {
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual)) return false;
+    const remaining = [...actual];
+    return expected.every((item) => {
+      const index = remaining.findIndex((value) => matches(value, item));
+      if (index < 0) return false;
+      remaining.splice(index, 1);
+      return true;
+    });
+  }
+  if (expected !== null && typeof expected === 'object') {
+    return actual !== null && typeof actual === 'object'
+      && Object.entries(expected).every(([key, value]) => Object.hasOwn(actual, key) && matches(actual[key], value));
+  }
+  return Object.is(actual, expected);
+}
+
+for (const framework of ['thinkphp', 'laravel', 'webman']) {
+  test(framework + ' 测试项目满足接口查准率和覆盖率，并报告未知路由', async (t) => {
+    const expected = JSON.parse(await readFile(join(fixtureRoot(framework), 'expected.json'), 'utf8'));
+    const scan = await scanProject({ workspace, root: framework + '-basic' });
+    assert.equal(scan.framework, expected.framework);
+    assert.equal(scan.adapter, 'php');
+    assert.ok(expected.endpoints.length > 0);
+    assert.ok(scan.endpoints.length > 0, JSON.stringify(scan.diagnostics));
+    const actual = new Map(scan.endpoints.map((endpoint) => [endpoint.id, endpoint]));
+    assert.equal(actual.size, scan.endpoints.length);
+    const unmatched = expected.endpoints.filter(({ id, checks }) => !matches(actual.get(id), checks));
+    const written = expected.endpoints.length - unmatched.length;
+    const unlisted = scan.endpoints.filter(({ id }) => !expected.endpoints.some((endpoint) => endpoint.id === id));
+    const precision = written / scan.endpoints.length;
+    const recall = written / expected.endpoints.length;
+    t.diagnostic('查准率 ' + Math.round(precision * 100) + '%，覆盖率 ' + Math.round(recall * 100) + '%');
+    const detail = JSON.stringify({ unmatched: unmatched.map(({ id, checks }) => ({ id, checks, actual: actual.get(id) })), unlisted: unlisted.map(({ id }) => id), diagnostics: scan.diagnostics });
+    assert.ok(precision >= 0.9 && recall >= 0.9, detail);
+    for (const endpoint of scan.endpoints.filter((entry) => entry.confidence === 'uncertain')) {
+      assert.ok(endpoint.notes?.length, endpoint.id);
+    }
+    for (const { file, messageIncludes } of expected.uncertain) {
+      assert.ok(scan.diagnostics.some((item) => item.file === file && item.confidence === 'uncertain'
+        && typeof item.message === 'string' && item.message.length > 0 && Number.isInteger(item.line)
+        && (!messageIncludes || [item.message, ...(item.notes ?? [])].some((message) => message.includes(messageIncludes)))), JSON.stringify(scan.diagnostics));
+    }
+    if (expected.uncertain.length) assert.equal(scan.complete, false);
+    assert.deepEqual(await scanProject({ workspace, root: fixtureRoot(framework) }), scan);
+  });
+}
+
+test('工具在当前会话目录扫描并拒绝越界、停用和取消', async () => {
+  const registered = new Map();
+  const ctx = { tools: { register: (tool) => registered.set(tool.name, tool) } };
+  const agent = { session: { header: { cwd: fixtureRoot('webman') } } };
+  // 过滤控制器和大部分路由，确保该工具用例不会写入用户目录。
+  apply(ctx, { include: ['app/controller/AssetController.php'] });
+  const scan = registered.get('apifox_docs_scan');
+  const value = await scan.execute({}, { agent });
+  assert.equal(value.ok, true);
+  assert.equal(value.framework, 'webman');
+  assert.ok(Number.isInteger(value.summary.total));
+  assert.equal((await registered.get('apifox_docs_status').execute({}, { agent })).framework, 'webman');
+  const outside = await scan.execute({ root: '..' }, { agent });
+  assert.equal(outside.code, 'SCAN_FAILED');
+  assert.match(outside.message, /工作区/);
+  await assert.rejects(scan.execute({}, { agent, signal: AbortSignal.abort(new Error('扫描取消')) }), /扫描取消/);
+  apply(ctx, { enabled: false });
+  assert.equal((await registered.get('apifox_docs_scan').execute({}, { agent })).code, 'DISABLED');
+});

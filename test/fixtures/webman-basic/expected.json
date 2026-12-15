@@ -1,0 +1,281 @@
+{
+  "framework": "webman",
+  "endpoints": [
+    {
+      "id": "GET /v2/assets",
+      "checks": {
+        "source": {
+          "framework": "webman"
+        },
+        "params": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "integer"
+                      },
+                      "serial": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "limit": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "POST /v2/assets",
+      "checks": {
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "serial": {
+                "type": "string"
+              },
+              "quantity": {
+                "type": "integer"
+              },
+              "active": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "serial",
+              "quantity"
+            ]
+          }
+        },
+        "responses": [
+          {
+            "status": "201",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "created": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /v2/assets/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "serial": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "PUT /v2/assets/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "quantity": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "quantity": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "PATCH /v2/assets/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "quantity": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "quantity": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "DELETE /v2/assets/{id}",
+      "checks": {
+        "params": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "deleted": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "GET /v2/fleet/status",
+      "checks": {
+        "responses": [
+          {
+            "status": "200",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "fleet": {
+                  "type": "object",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "assets": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "POST /v2/fleet/metadata",
+      "checks": {
+        "params": [
+          {
+            "in": "query",
+            "name": "field",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "confidence": "uncertain"
+      }
+    }
+  ],
+  "uncertain": [
+    {
+      "file": "config/route.php"
+    }
+  ]
+}
