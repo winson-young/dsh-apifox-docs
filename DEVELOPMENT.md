@@ -3,7 +3,7 @@
 > 版本：v0.1（设计稿）
 > 更新日期：2026-12-15
 > 仓库：https://github.com/winson-young/dsh-apifox-docs
-> 状态：设计阶段，尚未开始编码
+> 状态：M0 插件骨架已实现
 
 ---
 
@@ -847,7 +847,7 @@ Content-Type: application/json
 
 优先级：`APIFOX_ACCESS_TOKEN` 环境变量 > DSH 设置。
 
-- 设置页写入 `~/.dsh/settings.json` 时，该字段标记为 secret，读取时脱敏返回（`af_****9f2a`）；
+- 设置服务将该字段保存到当前 DSH 配置的 Cordis 补丁中。字段声明为 secret，宿主在返回浏览器前移除原值。页面的令牌输入框留空时保留已存设置。
 - 日志、错误信息、工具返回值一律不包含 token；
 - 请求日志只记录 method、URL（不含 query token）、状态码、耗时。
 
@@ -878,18 +878,24 @@ Content-Type: application/json
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client": "./lib/client.js"
   },
   "files": ["lib/", "cordis.patch.yml", "README.md"],
   "keywords": ["dsh-plugin", "dsh", "deepseek-harness", "apifox", "openapi", "api-doc", "php"],
   "license": "MIT",
+  "engines": { "dsh": "^0.2.0-rc.1 || ^0.2.1-0 || ^0.2.2-0 || ^0.2.3-0 || >=0.3.0-0 <=0.3.0" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
-    "manifestVersion": 1
+    "manifestVersion": 1,
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-plugin-manager"]
+    }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "schemastery": "^3.0.0"
+    "@deepseek-ai/dsh-tools": "^0.2.0-rc.1 || ^0.2.1-0 || ^0.2.2-0 || ^0.2.3-0 || >=0.3.0-0 <=0.3.0",
+    "@deepseek-ai/schemastery": ">=3.18.4 <3.21.0"
   }
 }
 ~~~
@@ -906,14 +912,11 @@ Content-Type: application/json
 
 ~~~js
 export const name = 'apifox-docs';
-export const inject = ['tools', 'settings'];
+export const inject = ['tools'];
 
 export function apply(ctx, config) {
-  // 1. 读配置、解析项目根
-  // 2. 注册工具（ctx.tools.register）
-  // 3. 挂载设置页字段
-  // 4. 启动 watcher（用 ctx.effect 注册清理函数）
-  // 5. 订阅事件（若可用）
+  // 从配置引用读取实时值，注册宿主工具。
+  // M5 接入项目监听和会话事件。
 }
 ~~~
 
@@ -923,9 +926,9 @@ export function apply(ctx, config) {
 - 不向 Session append 自定义事件；
 - 需要 UI 状态时用 `ctx.sessionProjections` 派生，不污染会话历史。
 
-### 12.4 可选 UI（M6）
+DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的浏览器入口在 `plugins.item` 注册设置页面，并通过 `configForms` 读写 `apifox-docs` 实例的配置。
 
-- `package.json` 增加 `dsh.client`（platform: web，inject `@deepseek-ai/dsh-client-ui-settings`）；
+### 12.4 可选 UI（M6）
 - 客户端注册到 `conversation.composer.dock` 或侧边栏 slot；
 - 用 host 主题 token（`--dsw-alias-*`），不自带 iframe/HTML；
 - 内容：待同步接口清单、勾选、确认按钮、"查看 OpenAPI"抽屉。
@@ -1045,8 +1048,9 @@ export function apply(ctx, config) {
 ### 17.2 命令速查
 
 ~~~bash
-# 安装（本地开发）
-dsh plugin --profile web add ./dsh-apifox-docs
+# 安装（本地开发，在仓库根目录运行）
+npm ci
+dsh plugin --profile web add .
 
 # 在 DSH 里执行 cordis_inspect_query，确认 application: applied
 

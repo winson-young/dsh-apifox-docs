@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { join } from 'node:path';
+import { apply, Config } from '../../lib/index.js';
+import { describeConfig, resolveConfig, resolveStoragePaths } from '../../lib/config.js';
+import { createLogger } from '../../lib/log.js';
+
+const host = () => {
+  const tools = new Map();
+  return { tools, ctx: { tools: { register: (tool) => tools.set(tool.name, tool) } } };
+};
+
+test('配置默认值、路径和数组副本与文档一致', () => {
+  const config = resolveConfig({}, {});
+  assert.deepEqual(describeConfig(config), { enabled: true, configured: false, projectId: null, adapter: 'auto' });
+  assert.deepEqual(config.include, ['app/**/*.php', 'route/**/*.php', 'routes/**/*.php', 'config/**/*.php']);
+  assert.deepEqual(config.exclude, ['vendor/**', 'node_modules/**', 'runtime/**', 'storage/**', 'public/**', 'tests/**', '*.min.php']);
+  assert.equal(config.watch, true);
+  assert.equal(config.askOnChange, true);
+  assert.equal(config.overwriteBehavior, 'AUTO_MERGE');
+  config.include.push('local/**');
+  assert.equal(resolveConfig({}, {}).include.length, 4);
+  assert.equal(resolveStoragePaths('example').previewDir, join('example', '.dsh', 'apifox-docs', 'preview'));
+});
+
+test('配置校验字段类型及 ID，并按宿主环境变量优先读取令牌', () => {
+  assert.throws(() => resolveConfig({ projectId: '2' }, {}), /projectId/);
+  assert.throws(() => resolveConfig({ projectId: 0 }, {}), /projectId/);
+  assert.throws(() => resolveConfig({ projectId: 1.5 }, {}), /projectId/);
+  assert.throws(() => resolveConfig({ adapter: 'java' }, {}), /adapter/);
+  const raw = { projectId: 2, accessToken: 'local-test-token' };
+  assert.equal(resolveConfig(raw, { APIFOX_ACCESS_TOKEN: ' env-test-token ' }).accessToken, 'env-test-token');
+  assert.equal(resolveConfig(raw, { APIFOX_ACCESS_TOKEN: '   ' }).accessToken, 'local-test-token');
+  assert.equal(Config.dict.accessToken.meta.role, 'secret');
+});
+
+test('运行状态读取当前配置引用且不包含令牌', async () => {
+  const { ctx, tools } = host();
+  let projectId = 10;
+  apply(ctx, { projectId: { get: () => projectId }, accessToken: { get: () => 'local-test-token' } });
+  const status = tools.get('apifox_docs_status');
+  const initial = await status.execute({});
+  assert.equal(initial.projectId, 10);
+  assert.equal(initial.configured, true);
+  assert.equal(initial.watcher, 'stopped');
+  assert.equal(Object.hasOwn(initial, 'accessToken'), false);
+  projectId = 20;
+  assert.equal((await status.execute({})).projectId, 20);
+});
+
+test('六项工具可注册，操作工具返回相应里程碑，且拒绝未经确认的同步', async () => {
+  const { ctx, tools } = host();
+  apply(ctx, {});
+  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline'].map((suffix) => 'apifox_docs_' + suffix));
+  for (const [suffix, args] of [
+    ['scan', {}], ['diff', {}], ['preview', { endpointIds: ['GET /test'] }],
+    ['sync', { endpointIds: ['GET /test'], confirm: true }], ['baseline', { action: 'show' }],
+  ]) {
+    const result = await tools.get('apifox_docs_' + suffix).execute(args);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'NOT_IMPLEMENTED');
+  }
+  const sync = tools.get('apifox_docs_sync');
+  await assert.rejects(sync.execute({ endpointIds: ['GET /test'] }), /confirm/);
+  await assert.rejects(sync.execute({ endpointIds: ['GET /test'], confirm: false }), /confirm/);
+  await assert.rejects(sync.execute({ endpointIds: [], confirm: true }), /endpointIds/);
+  await assert.rejects(sync.execute({ endpointIds: ['   '], confirm: true }), /endpointIds/);
+  await assert.rejects(tools.get('apifox_docs_baseline').execute({ action: 'invalid' }), /action/);
+});
+
+test('日志脱敏覆盖普通文本、嵌套字段和错误', () => {
+  const output = [];
+  const log = createLogger({ error: (...args) => output.push(args) }, () => 'local-test-token');
+  log.error('reject local-test-token', { authorization: 'Bearer opaque', nested: [new Error('use af_test_123')] });
+  assert.deepEqual(output, [['reject [redacted]', {
+    authorization: '[redacted]', nested: [{ name: 'Error', message: 'use [redacted]' }],
+  }]]);
+});

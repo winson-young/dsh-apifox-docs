@@ -7,7 +7,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：监听项目源码变化，找出受影响的 HTTP 接口，在对话里问你"这些接口要同步到 Apifox 吗"，你勾选确认后，插件把对应接口以 OpenAPI 格式写入 Apifox。
 
-**当前状态：设计阶段，尚未发布。**
+**当前状态：M0 插件骨架，尚未发布。**
 
 ---
 
@@ -47,7 +47,7 @@
 
 ## 环境要求
 
-- DSH（支持插件 bundle 的版本）；
+- DSH `0.2.0` 至 `0.3.0`（含上限）。版本声明也包含 `0.2.0`、`0.2.1`、`0.2.2`、`0.2.3` 和 `0.3.0` 系列的预发布版，最低为 `0.2.0-rc.1`；
 - Apifox 账号与**系统级访问令牌**（Apifox → 账号设置 → API 访问令牌）；
 - 首版解析 PHP 项目，需要项目使用 ThinkPHP 或 Laravel；其他项目安装插件本身不受影响，只是扫描不到接口。
 
@@ -64,11 +64,24 @@
 
 完整设计、架构、接口规范、里程碑与测试策略见 [DEVELOPMENT.md](<DEVELOPMENT.md>)。
 
+在本仓库根目录安装开发依赖并运行测试。
+
 ~~~bash
-# 本地开发（规划中）
-dsh plugin --profile web add ./dsh-apifox-docs
+npm ci
 npm test
 ~~~
+
+已在 `0.2.0-rc.1`、`0.2.1-rc.5`、`0.2.2-rc.5`、`0.2.3-alpha.4` 和 `0.3.0-rc.2` 上验证本地安装、浏览器设置页和配置保存。
+
+在本仓库根目录将插件安装到 DSH Web 配置。
+
+~~~bash
+dsh plugin --profile web add .
+~~~
+
+启动该 Web 配置后，从侧栏 **插件 → Apifox 文档** 打开设置。输入项目 ID 并保存，再调用 `apifox_docs_status` 确认变更生效。令牌可在页面输入，也可从宿主环境变量 `APIFOX_ACCESS_TOKEN` 读取，环境变量优先。设置页的令牌输入框保持空白，留空保存会保留已存令牌。
+
+如当前配置提供 `cordis_inspect_query`，可检查 `apifox-docs` 条目的 `application` 是否为 `applied`。M0 中 `apifox_docs_status` 返回实际配置状态，其余工具返回对应里程碑的占位结果。
 
 ## License
 
