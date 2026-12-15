@@ -59,9 +59,8 @@
    - Apifox **项目 ID**（Apifox 项目 URL 里的数字）；
    - **Access Token**（Apifox → 账号设置 → API 访问令牌，系统级令牌）；
    - 可选：目标目录 ID、目标分支、覆盖策略；
-3. 在项目根目录执行一次"建立基线"（工具 `apifox_docs_baseline`，或在设置页点"扫描当前项目"）；
-4. 插件输出扫描结果：识别到 N 个接口，其中 M 个解析不确定，列出文件与原因；
-5. 用户确认后，基线落盘。此时不强制立刻上传；用户可选择"把当前接口全部首次导入 Apifox"。
+3. 调用 `apifox_docs_scan` 查看识别出的接口和诊断。
+4. 首次调用 `apifox_docs_diff` 完整读取源码后，工具将确定的接口保存为本地基线并返回零条变更。
 
 ### 2.2 日常使用（核心链路）
 
@@ -267,25 +266,29 @@ interface ChangeItem {
 ### 4.3 基线文件格式
 
 路径：`~/.dsh/apifox-docs/baselines/<projectKey>.json`
-`projectKey` = `sha1(realpath(projectRoot))` 前 12 位，避免路径含非法字符；同时在文件内保存 `projectRoot` 便于诊断。
+`projectKey` 取身份的 SHA-256 前 24 位。Git 身份包含标准化后的 origin（无 origin 时取 Git 公共目录）、仓库内项目相对路径和 Git 分支，游离 HEAD 以提交标识区分。Git 不可用时采用项目实际路径。Apifox 项目 ID 和目标分支 ID 也参与隔离。Git 探测只读取本地信息。
 
 ~~~json
 {
   "version": 1,
   "projectRoot": "D:/Projects/lonsdor-center",
+  "key": "5ba9563ba9563ba9563ba956",
+  "mode": "git",
+  "branch": "master",
   "projectId": 1234567,
   "createdAt": "2026-12-15T09:00:00.000Z",
   "updatedAt": "2026-12-15T09:30:00.000Z",
   "endpoints": {
     "GET /api/v1/user/{id}": {
       "fingerprint": "3f9a1c2d",
+      "contract": {},
       "status": "synced",
-      "syncedAt": "2026-12-15T09:30:00.000Z",
       "source": { "file": "app/api/controller/User.php", "line": 42 },
       "confidence": "certain"
     },
     "POST /api/v1/order": {
       "fingerprint": "7b21e0aa",
+      "contract": {},
       "status": "ignored",
       "ignoredAt": "2026-12-15T09:10:00.000Z",
       "ignoredBy": "user",
@@ -302,11 +305,10 @@ interface ChangeItem {
 
 字段说明：
 
-- `status`：`synced`（已确认与 Apifox 一致）| `pending`（待确认）| `ignored`（用户明确忽略）；
-- `fingerprint`：接口定义指纹，不含源码行号（行号漂移不应触发变更）；
-- 基线不含任何 token 或请求内容。
+- `status` 的值包括 `synced`（M3 已纳入本地初始快照）、`pending`（待重新确认）和 `ignored`（用户明确忽略）。
+- `fingerprint` 是接口定义指纹。`contract` 为字段差异比较索引，记录字段名、类型和摘要。凭据以及完整请求和响应样例不进入基线。
 
-写入策略：先写 `<file>.tmp` 再 `rename`，避免进程中断产生半截文件；文件损坏时备份为 `.corrupt-<时间戳>` 并重建。
+写入同一份基线时使用项目锁，临时文件写完后原子替换，最大 1 MiB 或 5000 项。无效版本和损坏文件会在重建前备份。
 
 ---
 
@@ -557,12 +559,12 @@ fingerprint = sha256(canonical).slice(0, 8)
 | 情况 | 判定 |
 |---|---|
 | 基线无此 id，当前有 | `added` |
-| 基线有，当前无 | `removed` |
+| 基线有，当前无 | 扫描范围相同且路由可以完整判断时为 `removed` |
 | 两边都有，指纹不同 | `modified`，并计算字段级差异写入 `reasons` |
-| 两边都有，指纹相同 | 无变化（静默） |
+| 两边都有，指纹相同 | 静默，待重新确认的 `pending` 接口继续列为 `modified` |
 | 当前为 `uncertain` | `uncertain`，不进入自动候选，但在清单中可展开 |
 | 基线 `status: ignored` 且指纹未变 | 静默 |
-| 基线 `status: ignored` 但指纹变了 | 重新提示 |
+| 基线 `status: ignored` 但指纹变了 | 报告 `modified`，扫描范围相同且源码均成功读取解析时自动解除忽略 |
 
 ### 7.3 字段级差异（reasons）
 
@@ -787,7 +789,7 @@ Content-Type: application/json
 ### 10.3 apifox_docs_diff
 
 参数：`{ root?: string, includeUncertain?: boolean }`
-返回：`ChangeItem[]`（默认只返回确定项，最多 50 条，超出提示用文件输出）。
+返回 `changes`、`summary`、基线统计和扫描覆盖信息。首次完整读取源码时保存确定接口并返回零条变更。默认只列确定项，最多 50 条和 4 KiB，超出时在用户目录的 `diff/` 下生成完整报告。
 
 ### 10.4 apifox_docs_preview
 
@@ -825,11 +827,12 @@ Content-Type: application/json
 
 ### 10.6 apifox_docs_baseline
 
-参数：`{ action: "show" | "reset" | "ignore" | "unignore", endpointIds?: string[] }`
+参数为 `{ action: "show" | "reset" | "ignore" | "unignore", root?: string, endpointIds?: string[] }`。
 
-- `reset`：清空基线（下次扫描视为全新）；
-- `ignore`：标记忽略；
-- `unignore`：解除忽略。
+- `show` 返回当前项目的基线统计。
+- `reset` 清空基线，下次 `diff` 成功读取源码时重建。
+- `ignore` 保存当前接口快照并标记忽略，接收非空接口 ID 列表。
+- `unignore` 将指定的忽略项恢复为待确认，接收非空接口 ID 列表。
 
 ### 10.7 输出大小控制
 
@@ -1028,7 +1031,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。M0 的
 | fs.watch 在 Windows 上事件重复/丢失 | 漏检或频繁触发 | 防抖 + turn 结束兜底 + 手动工具 |
 | Apifox 开放 API 变更 | 插件失效 | 固定 `X-Apifox-Api-Version`；错误信息引导；版本检查 |
 | Token 泄露 | 安全问题 | 脱敏、host-only、不写日志、不返回浏览器 |
-| 多项目/多分支 | 基线串味 | 基线按项目路径隔离；分支作为配置项参与 key |
+| 多项目/多分支 | 基线串用 | Git 仓库按项目与当前分支隔离，无 Git 环境按项目实际路径隔离 |
 | 用户误确认覆盖 | 文档丢失 | 上传前展示影响范围；支持 export 预检；Apifox 侧可回滚历史 |
 
 **开放问题（待用户/社区确认）：**

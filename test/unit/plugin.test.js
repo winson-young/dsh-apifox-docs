@@ -52,15 +52,13 @@ test('六项工具可注册，后续里程碑保留占位，且拒绝未经确�
   const { ctx, tools } = host();
   apply(ctx, {});
   assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline'].map((suffix) => 'apifox_docs_' + suffix));
-  for (const [suffix, args] of [
-    ['diff', {}],
-    ['sync', { endpointIds: ['GET /test'], confirm: true }], ['baseline', { action: 'show' }],
-  ]) {
-    const result = await tools.get('apifox_docs_' + suffix).execute(args);
-    assert.equal(result.ok, false);
-    assert.equal(result.code, 'NOT_IMPLEMENTED');
-  }
   const sync = tools.get('apifox_docs_sync');
+  const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'NOT_IMPLEMENTED');
+  const baseline = await tools.get('apifox_docs_baseline').execute({ action: 'show' });
+  assert.equal(baseline.ok, true);
+  assert.equal(typeof baseline.baseline.endpoints, 'number');
   await assert.rejects(sync.execute({ endpointIds: ['GET /test'] }), /confirm/);
   await assert.rejects(sync.execute({ endpointIds: ['GET /test'], confirm: false }), /confirm/);
   await assert.rejects(sync.execute({ endpointIds: [], confirm: true }), /endpointIds/);

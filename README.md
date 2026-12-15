@@ -7,7 +7,7 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：监听项目源码变化，找出受影响的 HTTP 接口，在对话里问你"这些接口要同步到 Apifox 吗"，你勾选确认后，插件把对应接口以 OpenAPI 格式写入 Apifox。
 
-**当前状态：支持 PHP 静态接口扫描和 OpenAPI 3.0 预览。**
+**当前支持 PHP 静态接口扫描、OpenAPI 3.0 预览和本地基线差异。**
 
 ---
 
@@ -51,11 +51,17 @@
 
 默认的 `summary` 模式返回路径、接口数、字段数、大小和警告。`file` 模式额外返回导出文件路径。可以在 Apifox 测试项目的手动导入页面选择 OpenAPI/Swagger 并上传 JSON，核对接口、参数、请求体和响应。预览可以离线使用。[Apifox 导入说明](https://docs.apifox.com/import-openapi-swagger)
 
+## 本地基线与差异
+
+首次调用 `apifox_docs_diff` 时，工具完整读取源码后把确定的接口保存为本地基线，并返回零条变更。后续调用列出接口新增、修改、删除与字段差异。传入 `includeUncertain: true` 可查看不确定的接口。超出 4 KiB 或 50 条时，工具返回摘要和完整报告路径。
+
+调用 `apifox_docs_baseline` 的 `show` 查看统计，使用 `ignore` 或 `unignore` 管理指定的 `endpointIds`。忽略的接口再次改动时会重新提示。执行 `reset` 后，下次完整读取源码时重建基线。扫描、差异和基线工具使用同一个 `root`。
+
+基线保存在用户目录 `~/.dsh/apifox-docs/baselines/`。有 Git 时按仓库、项目子目录和当前分支隔离，无 Git 时按项目实际目录隔离。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，也无需 Apifox 令牌。
+
 ## 计划中的能力
 
-- `apifox_docs_diff`：对比基线，列出变更（新增 / 修改 / 删除 / 不确定）；
-- `apifox_docs_sync`：确认后上传，返回成功 / 失败统计；
-- `apifox_docs_baseline`：查看 / 重置基线、忽略某项。
+- `apifox_docs_sync` 将在用户确认后上传选中的接口，并返回同步结果。
 
 ## 环境要求
 

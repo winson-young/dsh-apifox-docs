@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { readBaselineStatus, runBaseline, runDiff } from '../../lib/baseline-tools.js';
+import { resolveBaselineConfig } from '../../lib/config.js';
+
+const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
+const routes = { thinkphp: 'route/app.php', laravel: 'routes/api.php', webman: 'config/route.php' };
+const expectedCertain = { thinkphp: 6, laravel: 9, webman: 6 };
+const examples = {
+  thinkphp: "Route::get('extra', 'Catalog/summary');",
+  laravel: "Route::get('extra', [ReportController::class, 'overview']);",
+  webman: "Route::get('/extra', [AssetController::class, 'index']);",
+};
+
+async function fixture(t, framework, { staticOnly = false } = {}) {
+  const base = await mkdtemp(join(tmpdir(), 'apifox-baseline-tools-'));
+  t.after(() => rm(base, { force: true, recursive: true }));
+  const storageHome = join(base, 'home');
+  const root = join(base, 'workspace', 'app');
+  await mkdir(storageHome);
+  await cp(join(fixtures, framework + '-basic'), root, { recursive: true });
+  const route = join(root, routes[framework]);
+  let source = await readFile(route, 'utf8');
+  if (staticOnly) {
+    source = source.split(/\r?\n/).filter((line) => !line.includes('fixture_route') && !line.includes('FIXTURE_FLEET_ROUTE')).join('\n');
+    await writeFile(route, source);
+  }
+  const exec = { agent: { session: { header: { cwd: dirname(root) } } } };
+  const config = resolveBaselineConfig();
+  const opts = { storageHome };
+  return {
+    root, route, source, storageHome,
+    diff: (args = {}, override = config) => runDiff({ root: 'app', ...args }, override, exec, opts),
+    baseline: (args, override = config) => runBaseline({ root: 'app', ...args }, override, exec, opts),
+    status: (args = {}, override = config) => readBaselineStatus({ root: 'app', ...args }, override, exec, opts),
+  };
+}
+
+for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel: 'Laravel', webman: 'webman' })) {
+  test(label + ' 在无 Git 项目中建立静态基线和报告新增', async (t) => {
+    const project = await fixture(t, framework);
+    assert.equal((await project.status()).exists, false);
+    const expected = JSON.parse(await readFile(join(project.root, 'expected.json'), 'utf8'));
+    const first = await project.diff({ includeUncertain: true });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.initialized, true);
+    assert.equal(first.sourceComplete, true);
+    assert.equal(first.complete, false);
+    assert.equal(first.baseline.mode, 'path');
+    assert.equal(first.baseline.synced, expectedCertain[framework]);
+    assert.equal(first.summary.uncertain, expected.endpoints.length - expectedCertain[framework]);
+    const uncertainty = await project.diff({ includeUncertain: true });
+    assert.equal(uncertainty.changes.length, first.summary.uncertain);
+    assert.ok(uncertainty.changes.every(({ kind }) => kind === 'uncertain'));
+    assert.deepEqual(first.changes, []);
+    assert.match(first.warnings.join(' '), /不判断删除/);
+    await writeFile(project.route, project.source + '\n' + examples[framework] + '\n');
+    const added = await project.diff();
+    assert.equal(added.ok, true, JSON.stringify(added));
+    assert.equal(added.summary.added, 1);
+    assert.equal(added.changes[0].kind, 'added');
+    assert.match(added.changes[0].id, /\/extra$/);
+    assert.equal((await project.status()).synced, first.baseline.synced);
+    assert.equal((await project.status({}, resolveBaselineConfig({ projectId: 99 }))).exists, false);
+  });
+}
+
+test('批量忽略失败不写入，修改后自动解除，手动解除后重新提示', async (t) => {
+  const project = await fixture(t, 'laravel');
+  assert.equal((await project.diff()).initialized, true);
+  await writeFile(project.route, project.source + '\n' + examples.laravel);
+  const { changes: [{ id }] } = await project.diff();
+  assert.equal((await project.baseline({ action: 'ignore', endpointIds: [id, 'GET /unknown'] })).code, 'UNKNOWN_ENDPOINT');
+  assert.equal((await project.status()).ignored, 0);
+  assert.equal((await project.baseline({ action: 'ignore', endpointIds: [id, id] })).changed, 1);
+  assert.equal((await project.diff()).summary.total, 0);
+  assert.equal((await project.baseline({ action: 'unignore', endpointIds: [id] })).baseline.pending, 1);
+  assert.equal((await project.diff()).changes[0].id, id);
+  assert.equal((await project.baseline({ action: 'ignore', endpointIds: [id] })).changed, 1);
+  await writeFile(project.route, project.source + '\n' + examples.laravel.replace("'overview'", "'status'"));
+  const modified = await project.diff();
+  assert.equal(modified.ok, true, JSON.stringify(modified));
+  assert.equal(modified.unignored, 1, JSON.stringify(modified));
+  assert.equal(modified.changes.find((change) => change.id === id)?.kind, 'modified');
+  assert.equal(modified.baseline.ignored, 0);
+  assert.ok((await project.diff()).changes.some((change) => change.id === id));
+  assert.equal((await project.baseline({ action: 'reset' })).baseline.exists, false);
+  const rebuilt = await project.diff();
+  assert.equal(rebuilt.initialized, true);
+  assert.deepEqual(rebuilt.changes, []);
+});
+
+test('完整扫描才报告删除，范围变化或源码错误不会清空基线', async (t) => {
+  const project = await fixture(t, 'laravel', { staticOnly: true });
+  const initial = await project.diff();
+  assert.equal(initial.initialized, true, JSON.stringify(initial));
+  assert.equal(initial.complete, true);
+  await writeFile(project.route, project.source.split('\n').filter((line) => !line.includes("Route::get('overview'")).join('\n'));
+  assert.equal((await project.diff()).summary.removed, 1);
+  const scope = await project.diff({}, resolveBaselineConfig({ exclude: ['routes/api.php'] }));
+  assert.equal(scope.summary.removed, 0);
+  assert.match(scope.warnings.join(' '), /扫描范围或框架/);
+  await writeFile(project.route, project.source + '\nfunction broken( {\n');
+  const incomplete = await project.diff();
+  assert.equal(incomplete.sourceComplete, false);
+  assert.equal(incomplete.summary.removed, 0);
+  assert.equal((await project.status()).synced, initial.baseline.synced);
+  await project.baseline({ action: 'reset' });
+  assert.equal((await project.diff()).baseline.exists, false);
+});
+
+test('切换 Git 分支时，初始快照和忽略状态分别保存', async (t) => {
+  const project = await fixture(t, 'laravel');
+  const exec = promisify(execFile);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const git = (...args) => exec('git', args, { cwd: project.root, env, timeout: 10000 });
+  try {
+    await git('--version');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    t.skip('没有可用的 Git 程序');
+    return;
+  }
+  await git('init', '--initial-branch=main');
+  await git('symbolic-ref', 'HEAD', 'refs/heads/main');
+  const main = await project.diff();
+  assert.equal(main.initialized, true, JSON.stringify(main));
+  assert.equal(main.baseline.mode, 'git');
+  assert.equal(main.baseline.branch, 'main');
+  await writeFile(project.route, project.source + '\n' + examples.laravel);
+  const mainChange = await project.diff();
+  const id = mainChange.changes[0].id;
+  const ignored = await project.baseline({ action: 'ignore', endpointIds: [id] });
+  assert.equal(ignored.baseline.ignored, 1);
+
+  // An unborn branch is enough to exercise identity without committing fixture files.
+  await git('symbolic-ref', 'HEAD', 'refs/heads/feature/docs');
+  const feature = await project.diff();
+  assert.equal(feature.initialized, true, JSON.stringify(feature));
+  assert.notEqual(main.baseline.key, feature.baseline.key);
+  assert.equal(feature.baseline.branch, 'feature/docs');
+  assert.equal(feature.baseline.ignored, 0);
+  assert.equal(feature.baseline.synced, main.baseline.synced + 1);
+  await git('symbolic-ref', 'HEAD', 'refs/heads/main');
+  const back = await project.diff();
+  assert.equal(back.baseline.key, main.baseline.key);
+  assert.equal(back.baseline.ignored, 1);
+  assert.equal(back.summary.total, 0);
+});
+
+test('超过摘要限制时导出完整差异，JSON 摘要不超过 4 KiB', async (t) => {
+  const project = await fixture(t, 'laravel');
+  await project.diff();
+  const addedRoutes = Array.from({ length: 60 }, (_, i) => examples.laravel.replace('extra', 'extra-' + i));
+  await writeFile(project.route, project.source + '\n' + addedRoutes.join('\n'));
+  const result = await project.diff();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.summary.added, 60);
+  assert.ok(result.truncated);
+  assert.ok(result.changes.length <= 50);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 4096);
+  assert.equal(JSON.parse(await readFile(result.file, 'utf8')).changes.length, 60);
+});
