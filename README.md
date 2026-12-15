@@ -1,0 +1,75 @@
+# dsh-apifox-docs
+
+[![status](https://img.shields.io/badge/status-design-blue)]()
+[![license](https://img.shields.io/badge/license-MIT-green)](<LICENSE>)
+
+> 检测代码改动，确认后把受影响的接口同步到 [Apifox](https://apifox.com)。
+
+一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：监听项目源码变化，找出受影响的 HTTP 接口，在对话里问你"这些接口要同步到 Apifox 吗"，你勾选确认后，插件把对应接口以 OpenAPI 格式写入 Apifox。
+
+**当前状态：设计阶段，尚未发布。**
+
+---
+
+## 它解决什么
+
+- 改完接口总要手动去 Apifox 补字段，经常忘；
+- 文档和代码对不上，前端按文档对接就报错；
+- 现有工具要么依赖 Git，要么依赖项目能跑起来，要么只支持一种语言。
+
+本插件**不依赖 Git、不依赖运行时**，只读源码。
+
+## 设计要点
+
+| 要点 | 做法 |
+|---|---|
+| 不依赖 Git | 本地基线 + 接口定义指纹，改没改一目了然 |
+| 语言无关 | 核心逻辑通用，首版内置 PHP（ThinkPHP / Laravel）适配器，其他语言按适配器扩展 |
+| 代码判断为主 | "接口定义变没变"由确定性规则判断，可解释、可测试、可离线；AI 只处理静态分析不确定的部分 |
+| 用户确认才上传 | 不做静默同步；上传前显示变更清单与覆盖策略 |
+| 最小破坏 | 默认不删除 Apifox 已有资源，默认 `AUTO_MERGE` 而非整体覆盖 |
+
+## 工作方式
+
+~~~text
+改代码 → 检测变更 → 与基线比对 → 对话中询问 → 确认 → 写入 Apifox → 更新基线
+~~~
+
+只改方法内部实现、日志、格式化时不会打扰你；只有接口定义（路径、参数、校验规则、响应结构、注释）变了才提示。
+
+## 计划中的能力
+
+- `apifox_docs_scan`：扫描项目，列出接口与解析不确定项；
+- `apifox_docs_diff`：对比基线，列出变更（新增 / 修改 / 删除 / 不确定）；
+- `apifox_docs_preview`：生成选中接口的 OpenAPI，可先看不传；
+- `apifox_docs_sync`：确认后上传，返回成功 / 失败统计；
+- `apifox_docs_baseline`：查看 / 重置基线、忽略某项。
+
+## 环境要求
+
+- DSH（支持插件 bundle 的版本）；
+- Apifox 账号与**系统级访问令牌**（Apifox → 账号设置 → API 访问令牌）；
+- 首版解析 PHP 项目，需要项目使用 ThinkPHP 或 Laravel；其他项目安装插件本身不受影响，只是扫描不到接口。
+
+> 不需要本地安装 PHP，不需要 Composer，也不需要项目能启动。
+
+## 限制（v1）
+
+- 动态拼接的路由、运行时组装的响应结构无法完整解析，会标记为"不确定"而不是瞎猜；
+- 不会自动删除 Apifox 中已消失的接口；
+- 只支持 Apifox，不支持 YApi / SwaggerHub 等；
+- 静态解析对复杂框架特性的覆盖有限，解析不出的部分会在结果里说明原因。
+
+## 开发
+
+完整设计、架构、接口规范、里程碑与测试策略见 [DEVELOPMENT.md](<DEVELOPMENT.md>)。
+
+~~~bash
+# 本地开发（规划中）
+dsh plugin --profile web add ./dsh-apifox-docs
+npm test
+~~~
+
+## License
+
+[MIT](<LICENSE>)
