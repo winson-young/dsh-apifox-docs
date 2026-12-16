@@ -41,7 +41,7 @@ function mount({ desktop = true, hidden = false } = {}) {
   const entry = render({ sessionId: 'abc' });
   function view() { index = 0; return entry.type(entry.props); }
   view(); cleanup = effect();
-  return { view, calls, get workspace() { return workspace; }, route, snapshot, document, listeners, get notice() { return notice; },
+  return { api, view, calls, get workspace() { return workspace; }, route, snapshot, document, listeners, get notice() { return notice; },
     get available() { return available; }, get dismissed() { return dismissed; }, get subscribed() { return !!onUpdate; },
     refresh: () => onUpdate(), dispose() { cleanup(); unregister(); } };
 }
@@ -75,6 +75,59 @@ test('桌面提醒仅含摘要，点击走同一入口，会话卸载后忽略�
   ui.dispose(); await ui.notice.onClick();
   assert.equal(ui.calls.length, 2);
   assert.equal(ui.listeners.size, 0); assert.equal(ui.subscribed, false);
+});
+
+test('启动和恢复焦点时后台读取失败不显示打开错误，恢复后重新显示角标', async () => {
+  const ui = mount({ desktop: false });
+  const readStatus = ui.api.noticeStatus;
+  ui.api.noticeStatus = async () => { throw new Error('disconnected'); };
+  await setImmediate();
+  assert.ok(!ui.view().children.some(Boolean));
+  ui.api.noticeStatus = readStatus;
+  ui.listeners.get('focus')(); await setImmediate();
+  assert.equal(ui.view().children[0].children.at(-1), 7);
+  ui.api.noticeStatus = async () => { throw new Error('disconnected'); };
+  ui.listeners.get('focus')(); await setImmediate();
+  assert.ok(!ui.view().children.some(Boolean));
+  assert.equal(ui.calls.length, 0);
+  ui.dispose();
+});
+
+test('仅在点击打开失败时提示，重试成功、换绑或清空待处理后移除提示', async () => {
+  const ui = mount({ desktop: false }); await setImmediate();
+  const click = async () => { ui.view().children[0].props.onClick(); await setImmediate(); };
+  const workspace = ui.api.openWorkspace;
+  ui.api.openWorkspace = () => false;
+  await click();
+  assert.equal(ui.view().children[1].props.role, 'alert');
+  ui.api.openWorkspace = workspace;
+  await click();
+  assert.ok(!ui.view().children[1]);
+  ui.api.noticeOpen = async () => { throw new Error('unavailable'); };
+  await click();
+  assert.equal(ui.view().children[1].props.role, 'alert');
+  ui.snapshot.route = { ...ui.route, revision: 'new' };
+  ui.refresh(); await setImmediate();
+  assert.ok(!ui.view().children[1]);
+  await click();
+  ui.snapshot.pending = 0; ui.refresh(); await setImmediate();
+  assert.ok(!ui.view().children.some(Boolean));
+  ui.dispose();
+});
+
+test('待处理清单变动后，仍将旧通知交给宿主核实，换绑后不再打开', async () => {
+  const ui = mount(); await setImmediate();
+  const notice = ui.notice;
+  ui.snapshot.route = { ...ui.route, signature: 'updated' };
+  ui.refresh(); await setImmediate();
+  await notice.onClick(); await setImmediate();
+  assert.deepEqual(ui.calls.at(-1), ['open', ui.route]);
+  const previous = ui.calls.length;
+  ui.snapshot.route = { ...ui.route, revision: 'new-binding' };
+  ui.refresh(); await setImmediate();
+  await notice.onClick(); await setImmediate();
+  assert.equal(ui.calls.length, previous);
+  ui.dispose();
 });
 
 test('活动会话不明时只显示角标，获得焦点后才接收桌面提醒', async () => {
