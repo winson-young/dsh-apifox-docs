@@ -16,7 +16,7 @@ test('配置默认值、路径和数组副本与文档一致', () => {
   assert.deepEqual(config.include, ['app/**/*.php', 'route/**/*.php', 'routes/**/*.php', 'config/**/*.php']);
   assert.deepEqual(config.exclude, ['vendor/**', 'node_modules/**', 'runtime/**', 'storage/**', 'public/**', 'tests/**', '*.min.php']);
   assert.equal(config.watch, true);
-  assert.equal(config.askOnChange, true);
+  assert.equal(config.askOnChange, false);
   assert.equal(config.overwriteBehavior, 'AUTO_MERGE');
   config.include.push('local/**');
   assert.equal(resolveConfig({}, {}).include.length, 4);

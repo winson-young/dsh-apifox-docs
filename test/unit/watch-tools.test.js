@@ -42,7 +42,7 @@ test('保存合并检测，忽略后保留未发布，失败独立计数，停�
   const exec = execution(projectRoot, 'session-1');
   const storage = { storageHome: home };
   let enabled = true;
-  const readConfig = () => resolveWatchConfig({ projectId: 5451, watch: enabled, watchDebounceMs: 300 });
+  const readConfig = () => resolveWatchConfig({ projectId: 5451, watch: enabled, askOnChange: true, watchDebounceMs: 300 });
   const delivered = [];
   let paused = false;
   const notifier = { available: true, async notify(owner, payload) { delivered.push({ owner, payload }); return true; } };
@@ -180,7 +180,7 @@ test('监听配置忽略超出范围的值且不读取访问令牌', () => {
   });
   assert.equal(config.watchEnabled, true);
   assert.equal(config.watchDebounceMs, 400);
-  assert.equal(config.watchCooldownMs, 600_000);
+  assert.equal(config.watchCooldownMs, 45_000);
   assert.equal(config.watchMaxFiles, 5000);
   assert.equal(Object.hasOwn(config, 'accessToken'), false);
 });

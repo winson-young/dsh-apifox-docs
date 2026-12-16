@@ -29,7 +29,39 @@ const input = (view, name) => find(view, (node) => node.props?.name === name);
 const hasText = (view, text) => Boolean(find(view, (node) => node.children?.includes(text)));
 const submit = (view, data) => find(view, (node) => node.type === 'form').props.onSubmit({ currentTarget: data, preventDefault() {} });
 
-function setup(browserEntry, { overview = missing, refresh = missing, saved = false, writable = true, accept = true, rpc } = {}) {
+function browserNotifications(t, permission) {
+  const requests = [], notices = [];
+  const original = globalThis.Notification;
+  const secure = globalThis.isSecureContext;
+  class Notification {
+    static permission = permission;
+    static async requestPermission() {
+      const request = Promise.withResolvers();
+      requests.push(request);
+      return this.permission = await request.promise;
+    }
+    constructor(title, options) {
+      notices.push(this);
+      this.title = title;
+      this.options = options;
+    }
+    close() { this.closed = true; this.onclose?.(); }
+  }
+  Notification.prototype.onclick = null;
+  globalThis.Notification = Notification;
+  globalThis.isSecureContext = true;
+  t.after(() => {
+    if (secure === undefined) delete globalThis.isSecureContext;
+    else globalThis.isSecureContext = secure;
+    if (original === undefined) delete globalThis.Notification;
+    else globalThis.Notification = original;
+  });
+  return { requests, notices, Notification };
+}
+
+let notificationAdapter;
+function setup(browserEntry, { overview = missing, refresh = missing, saved = false, writable = true, accept = true, rpc,
+  askOnChange = false, badge = true, notifications = notificationAdapter } = {}) {
   let hookIndex;
   let currentHooks;
   function useState(initial) {
@@ -52,12 +84,20 @@ function setup(browserEntry, { overview = missing, refresh = missing, saved = fa
       useEffect, useState, useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
   };
   require.async = async (name) => {
+    if (name === './client.notifications.js') return notifications;
+    if (name === './client.notice-badge.js') return {
+      registerNoticeBadge(_ctx, _React, api, loadChanges) {
+        assert.equal(typeof loadChanges, 'function');
+        api.setNoticeBadgeAvailable(badge);
+        return () => api.setNoticeBadgeAvailable(false);
+      },
+    };
     assert.equal(name, './client.session-picker.js');
     return { registerSessionPicker() {} };
   };
   const plugin = browserEntry.factory(require);
   let snapshot = {
-    status: 'ready', value: { ...previous, ...(saved && { accessToken: 'host-redacted-placeholder' }) },
+    status: 'ready', value: { ...previous, askOnChange, ...(saved && { accessToken: 'host-redacted-placeholder' }) },
     user: saved ? { accessToken: 'host-redacted-placeholder' } : {}, revision: 17, writable,
   };
   const calls = [];
@@ -144,6 +184,9 @@ test('Apifox 设置页', async (t) => {
   });
   globalThis.window = { __ModuleLoader__: { load(entry) { browserEntry = entry; } } };
   t.after(() => { delete globalThis.window; });
+  await import('../../lib/client.notifications.js');
+  assert.equal(browserEntry.chunk, 'client.notifications.js');
+  notificationAdapter = browserEntry.factory();
   await import('../../lib/client.js');
   assert.equal(browserEntry.id, 'dsh-apifox-docs');
 
@@ -308,16 +351,182 @@ test('Apifox 设置页', async (t) => {
     assert.deepEqual(page.calls, [['overview', {}], ['refresh', {}]]);
   });
 
+  const toggle = (page, checked) => input(page.view('reminders'), 'askOnChange').props.onChange({ target: { checked } });
+  async function openReminders(t, options) {
+    const page = setup(browserEntry, options);
+    t.after(() => page.dispose());
+    page.view('reminders');
+    await setImmediate();
+    return page;
+  }
+
+  await t.test('提醒单独保存，只有显式勾选才申请权限，获准前不打开、不重复请求', async (t) => {
+    const { requests } = browserNotifications(t, 'default');
+    const page = await openReminders(t);
+    const adapter = await page.api.loadNotifications();
+    assert.deepEqual(adapter.getCapabilities(), { desktop: false, badge: true, clickRouting: false, permission: 'default' });
+    assert.equal(adapter.publish({}).delivered, 'badge');
+    assert.equal(requests.length, 0);
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.checked, false);
+    const permission = toggle(page, true);
+    await toggle(page, true);
+    assert.equal(requests.length, 1);
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.disabled, true);
+    assert.deepEqual(page.calls, []);
+    requests[0].resolve('granted');
+    await permission;
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.checked, true);
+    await toggle(page, false);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(page.calls, [
+      ['mutate', [{ op: 'set', path: ['askOnChange'], value: true }], 17],
+      ['mutate', [{ op: 'set', path: ['askOnChange'], value: false }], 18],
+    ]);
+  });
+
+  await t.test('拒绝、取消或撤销授权后不假称开启，角标仍按实际入口状态工作', async (t) => {
+    const { requests, Notification } = browserNotifications(t, 'default');
+    const page = await openReminders(t, { askOnChange: true });
+    const adapter = await page.api.loadNotifications();
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.checked, false);
+    const cancelled = toggle(page, true);
+    requests[0].resolve('default');
+    await cancelled;
+    assert.ok(hasText(page.view('reminders'), '尚未允许系统通知，可再次勾选重试。'));
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.checked, false);
+    const denied = toggle(page, true);
+    requests[1].resolve('denied');
+    await denied;
+    assert.deepEqual(page.calls, []);
+    assert.equal(input(page.view('reminders'), 'askOnChange'), undefined);
+    assert.ok(hasText(page.view('reminders'), '系统提醒已关闭。'));
+    assert.ok(hasText(page.view('reminders'), '系统通知未授权，可在系统设置中允许；角标仍会提示。'));
+    assert.equal(adapter.publish({}).delivered, 'badge');
+    page.api.setNoticeBadgeAvailable(false);
+    assert.equal(adapter.publish({}).delivered, 'none');
+    assert.ok(hasText(page.view('reminders'), '当前版本仅支持在面板内查看变更。'));
+    Notification.permission = 'granted';
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.checked, true);
+    assert.equal(requests.length, 2);
+  });
+
+  await t.test('无系统通知能力时仅说明角标，未加载适配器时也能打开设置', async (t) => {
+    const page = await openReminders(t);
+    const adapter = await page.api.loadNotifications();
+    assert.equal(adapter.getCapabilities().permission, 'unsupported');
+    assert.equal(input(page.view('reminders'), 'askOnChange'), undefined);
+    assert.ok(hasText(page.view('reminders'), '在 Apifox 文档入口显示待处理数量。'));
+    assert.ok(hasText(page.view('reminders'), '当前环境不支持系统通知。'));
+    const failed = await openReminders(t, { notifications: Promise.reject(new Error('chunk unavailable')), badge: false });
+    assert.ok(hasText(failed.view('reminders'), '通知组件加载失败，请重新打开设置重试。'));
+    assert.ok(hasText(failed.view('reminders'), '当前版本仅支持在面板内查看变更。'));
+    assert.equal(input(failed.view('reminders'), 'askOnChange'), undefined);
+  });
+
+  await t.test('权限请求异常后保持关闭，角标能力订阅可独立解除', async (t) => {
+    const { requests } = browserNotifications(t, 'default');
+    const page = await openReminders(t);
+    const pending = toggle(page, true);
+    requests[0].reject(new Error('permission API blocked'));
+    await pending;
+    assert.deepEqual(page.calls, []);
+    assert.ok(hasText(page.view('reminders'), '尚未允许系统通知，可再次勾选重试。'));
+    assert.equal(input(page.view('reminders'), 'askOnChange').props.checked, false);
+    const changes = [];
+    const unsubscribe = page.api.subscribeNoticeBadge(() => changes.push(page.api.getNoticeBadgeAvailable()));
+    page.api.setNoticeBadgeAvailable(false);
+    page.api.setNoticeBadgeAvailable(false);
+    page.api.setNoticeBadgeAvailable(true);
+    unsubscribe();
+    page.api.setNoticeBadgeAvailable(false);
+    assert.deepEqual(changes, [false, true]);
+  });
+
+  await t.test('非安全上下文不能申请或发布系统通知', async (t) => {
+    const { requests, notices } = browserNotifications(t, 'granted');
+    globalThis.isSecureContext = false;
+    const page = await openReminders(t, { askOnChange: true });
+    const adapter = await page.api.loadNotifications();
+    assert.equal(input(page.view('reminders'), 'askOnChange'), undefined);
+    assert.equal(await adapter.requestPermission(), false);
+    assert.equal(adapter.publish({}).delivered, 'badge');
+    assert.deepEqual([requests, notices], [[], []]);
+  });
+
+  await t.test('只读、保存失败、授权期间离开设置均不误启用提醒', async (t) => {
+    const { requests, Notification } = browserNotifications(t, 'granted');
+    const readOnly = await openReminders(t, { writable: false });
+    await toggle(readOnly, true);
+    assert.deepEqual(readOnly.calls, []);
+    const rejected = await openReminders(t, { accept: false });
+    await toggle(rejected, true);
+    assert.equal(input(rejected.view('reminders'), 'askOnChange').props.checked, false);
+    assert.ok(hasText(rejected.view('reminders'), '未能保存。请检查输入，或重新载入最新设置后再试。'));
+    assert.equal(requests.length, 0);
+    Notification.permission = 'default';
+    const gone = setup(browserEntry);
+    gone.view('reminders');
+    await setImmediate();
+    const pending = toggle(gone, true);
+    gone.dispose();
+    requests[0].resolve('granted');
+    await pending;
+    assert.deepEqual(gone.calls, []);
+  });
+
+  await t.test('桌面通知点击只定位一次，关闭后不再响应，失败安全降级', async (t) => {
+    const { notices, Notification } = browserNotifications(t, 'granted');
+    const page = setup(browserEntry);
+    const adapter = await page.api.loadNotifications();
+    assert.deepEqual(adapter.getCapabilities(), { desktop: true, badge: true, clickRouting: true, permission: 'granted' });
+    const events = [];
+    window.focus = () => events.push('focus');
+    t.after(() => { delete window.focus; });
+    const event = { title: 'Apifox', body: '3 个接口变化', tag: 'opaque',
+      onClick: () => events.push('click'), onError: () => events.push('error') };
+    assert.equal(adapter.publish(event).delivered, 'desktop');
+    assert.deepEqual(notices[0].options, { body: event.body, tag: event.tag });
+    await notices[0].onclick();
+    await notices[0].onclick();
+    const second = adapter.publish(event);
+    second.dismiss();
+    await notices[1].onclick();
+    adapter.publish(event);
+    await notices[2].onerror();
+    await notices[2].onerror();
+    assert.ok(notices.every((n) => n.closed));
+    assert.deepEqual(events, ['focus', 'click', 'error']);
+    globalThis.Notification = class extends Notification { constructor() { throw new Error('unsupported'); } };
+    assert.equal(adapter.publish(event).delivered, 'badge');
+    page.dispose();
+    assert.equal(adapter.publish(event).delivered, 'none');
+  });
+
+  await t.test('提醒状态、打开和确认只调用对应宿主 RPC', async (t) => {
+    const calls = [];
+    const page = setup(browserEntry, { rpc: { async call(channel, method, args) {
+      calls.push([channel, method, args]);
+      return { ok: true, value: method };
+    } } });
+    t.after(() => page.dispose());
+    const args = { sessionId: 'active' };
+    for (const method of ['noticeStatus', 'noticeOpen', 'noticeAck']) {
+      assert.equal(await page.api[method](args), method);
+      assert.deepEqual(calls.at(-1), ['/apifox-docs', method, args]);
+    }
+    assert.equal(calls.length, 3);
+  });
+
   await t.test('高级选项默认折叠，保存只写高级配置', async (t) => {
     const page = setup(browserEntry, { saved: true });
     t.after(() => page.dispose());
     const advanced = page.view('advanced');
     assert.equal(advanced.type, 'details');
     assert.equal(advanced.props.open, undefined);
-    for (const key of ['enabled', 'adapter', 'include', 'exclude', 'watch', 'askOnChange', 'overwriteBehavior']) {
+    for (const key of ['enabled', 'adapter', 'include', 'exclude', 'watch', 'overwriteBehavior']) {
       assert.ok(input(advanced, key), key);
     }
-    for (const key of ['accessToken', 'projectId', 'branchId', 'moduleId', 'targetEndpointFolderId', 'targetSchemaFolderId']) {
+    for (const key of ['askOnChange', 'accessToken', 'projectId', 'branchId', 'moduleId', 'targetEndpointFolderId', 'targetSchemaFolderId']) {
       assert.equal(input(advanced, key), undefined, key);
     }
     const data = new Map(Object.entries(previous).map(([key, value]) => [key, Array.isArray(value) ? value.join('\n') : String(value)]));

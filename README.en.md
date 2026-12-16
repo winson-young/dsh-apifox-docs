@@ -61,6 +61,12 @@ dsh plugin --profile web add .
 
 See the design and verification process in the [development notes](https://github.com/winson-young/dsh-apifox-docs/blob/master/DEVELOPMENT.md).
 
+## Change notifications
+
+In **Settings → Apifox Docs → Change notifications**, enable **Notify me of new changes** and grant permission. Desktop notifications default to off for new configurations. The Apifox badge in supported session headers remains available if permission is denied. Its count includes unpublished endpoints. The unread dot and desktop alerts cover new daily changes and failed operations.
+
+Sessions sharing a folder and target share one alert, with a default 45-second cooldown. Click the badge or notification to review changes. Opening a notification does not start an AI turn or upload anything. Desktop delivery depends on an active session header, a connected client and system settings. Blank sessions may hide the header.
+
 ## License
 
 [MIT](<LICENSE>)
