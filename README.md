@@ -122,7 +122,7 @@ dsh plugin --profile web add dsh-apifox-docs
 
 ## 开发
 
-完整设计见 [开发文档](https://github.com/winson-young/dsh-apifox-docs/blob/master/DEVELOPMENT.md)。[自动初始化设计](docs/auto-baseline-design.md) 中的阶段 A、B、C 已实现，后续阶段仍在规划中。
+完整设计见 [开发文档](https://github.com/winson-young/dsh-apifox-docs/blob/master/DEVELOPMENT.md)。[自动初始化设计](docs/auto-baseline-design.md) 中的阶段 A、B、C 已实现，后续阶段仍在规划中。日常使用体验的重构方案见 [体验重构开发文档](docs/ux-redesign/README.md)，包含每一项的需求、数据设计、接口、实现步骤和验收标准；这些文档是待实施设计，不代表功能已经上线。
 
 在本仓库根目录安装开发依赖并运行测试。
 
