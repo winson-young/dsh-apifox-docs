@@ -34,7 +34,7 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
       tools: { register(tool) { registered.set(tool.name, tool); } },
       connection: { rpc: { handle(_, fn) { dispatch = fn; return () => {}; } } },
       sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } } };
-    registerHost(ctx, { accessToken: 'fixture-only', askOnChange: true }, { storageHome,
+    registerHost(ctx, { accessToken: 'fixture-only', askOnChange: true, incrementalScan: 'on' }, { storageHome,
       watcherOptions: { minIntervalMs: 25 }, listProjects: async () => ({ projects: [{ id: 1, name: 'Demo' }, { id: 2, name: 'Other' }] }) });
   }
   const call = async (sessionId, method, args = {}, kind = 'owner') => (await dispatch(method, { sessionId, ...args },
@@ -78,10 +78,19 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   assert.equal((await call('a', 'noticeOpen', restored.route, 'guest')).code, 'ACCESS_DENIED');
   const opened = await call('a', 'noticeOpen', restored.route);
   assert.equal(opened.expired, false);
+  const state = await stable('a', 1);
+  assert.equal(state.scopeKey, opened.route.scopeKey);
+  assert.equal(state.projectName, 'Demo');
+  assert.ok(state.scanMetrics.cacheHits > 0);
+  assert.equal((await call('a', 'clearCache', opened.route, 'guest')).code, 'ACCESS_DENIED');
+  assert.equal((await call('a', 'clearCache', { ...opened.route, projectId: 2 })).code, 'BINDING_CHANGED');
+  assert.equal((await call('a', 'clearCache', opened.route)).cleared, true);
+  assert.equal((await call('a', 'clearCache', opened.route)).cleared, false);
   assert.equal(opened.directoryRevision, saved.directoryBinding.revision);
   assert.equal((await poll('a')).unread, false);
   const list = await call('a', 'changeList', { ...opened.route, kind: 'modified' });
   assert.deepEqual(list.items.map((row) => row.id), [id]);
+  assert.equal(list.scopeKey, state.scopeKey);
   const detail = await call('a', 'changeDetail', { ...opened.route, id, version: list.items[0].version });
   assert.ok(detail.details.some((field) => field.path === 'query.notice_test_field'));
   await writeFile(file, source);

@@ -36,7 +36,7 @@ test('只读列表分页搜索覆盖全部状态，日常清单排除已同步�
   assert.equal(second.items.length, 3);
   const rows = [...first.items, ...second.items];
   assert.equal(new Set(rows.map((item) => item.id)).size, 23);
-  assert.ok(rows.every((item) => !item.version && !item.canSync && !item.canDelete));
+  assert.ok(rows.every((item) => item.version === view.byId.get(item.id).version && !item.canSync && !item.canDelete));
   assert.equal(rows.find((item) => item.id === 'GET /synced').kind, 'synced');
   assert.equal(listView(view, { kind: 'catalog', query: '商品 20' }).items[0].kind, 'unpublished');
   const pending = listView(view, { kind: 'pending' });

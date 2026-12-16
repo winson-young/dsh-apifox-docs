@@ -345,6 +345,49 @@ test('发送前锁内校验能识别刚刚忽略的接口', async (t) => {
   assert.equal(calls, 0);
 });
 
+test('后一批记录变化导致整组选项在第一次发送前失效', async (t) => {
+  const storageHome = await tempHome(t);
+  await runDiff({ root }, baselineConfig, execution, { storageHome });
+  const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
+  const fetchImpl = t.mock.fn();
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+    storageHome, identity, expectedBaseline, batchSize: 1, fetchImpl,
+    beforeBatch: () => withBaseline(identity, { storageHome }, ({ baseline, save }) => {
+      baseline.ignores[listId] = { fingerprint: baseline.endpoints[listId].fingerprint, ignoredAt: baseline.createdAt };
+      return save(baseline);
+    }),
+  });
+  assert.equal(result.code, 'PLAN_CHANGED');
+  assert.deepEqual(result.conflicts, [listId]);
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  assert.deepEqual((await baselineOf(storageHome)).baseline.attempts, {});
+});
+
+test('超时后直接工具和混合选择都无法重发，单项核实也要匹配服务端账本', async (t) => {
+  const storageHome = await tempHome(t);
+  const args = { root, endpointIds: [listId], confirm: true };
+  const timeout = t.mock.fn(async () => { throw new Error('timeout'); });
+  const result = await runSync(args, config, execution, { storageHome, fetchImpl: timeout });
+  assert.equal(result.code, 'UNCONFIRMED_BATCH');
+  assert.equal(timeout.mock.callCount(), 1);
+  const { baseline: expectedBaseline } = await baselineOf(storageHome);
+  const fetchImpl = t.mock.fn(async () => respond(200, success()));
+  const direct = await runSync({ ...args, verifiedRemote: true }, config, execution, { storageHome, fetchImpl });
+  assert.equal(direct.code, 'UNCONFIRMED_BATCH');
+  const options = { storageHome, expectedBaseline, fetchImpl, verifiedRemote: true, batchSize: 1 };
+  const batch = await runSync({ ...args, endpointIds: [readId, listId] }, config, execution, options);
+  assert.deepEqual(batch.conflicts, [listId]);
+  const stale = structuredClone(expectedBaseline);
+  stale.attempts[listId].at = '2020-01-01T00:00:00.000Z';
+  const replaced = await runSync(args, config, execution, { ...options, expectedBaseline: stale });
+  assert.equal(replaced.code, 'PLAN_CHANGED');
+  assert.deepEqual(replaced.conflicts, [listId]);
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  assert.equal((await runSync(args, config, execution, options)).ok, true);
+  assert.equal(fetchImpl.mock.callCount(), 1);
+  assert.deepEqual((await baselineOf(storageHome)).baseline.attempts, {});
+});
+
 test('第二批网络中断并取消后，保留第一批确认与第二批未知状态', async (t) => {
   const storageHome = await tempHome(t);
   const controller = new AbortController();
@@ -422,18 +465,18 @@ test('第二批迟到的失败不覆盖未确认状态，也不撤销换绑前�
 });
 
 test('响应含错误计数或错误结构时拒绝确认', async (t) => {
-  const storageHome = await tempHome(t);
   for (const data of [
     { counters: { endpointCreated: 1, endpointFailed: 'x' } },
     { counters: { endpointCreated: 1, schemaFailed: 1 } },
     { counters: { endpointUpdated: 1 }, errors: {} },
   ]) {
+    const storageHome = await tempHome(t);
     const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
       storageHome, fetchImpl: async () => respond(200, { data }),
     });
     assert.equal(result.code, 'UNCONFIRMED_BATCH');
+    assert.deepEqual((await baselineOf(storageHome)).baseline.confirmations, {});
   }
-  assert.deepEqual((await baselineOf(storageHome)).baseline.confirmations, {});
 });
 
 test('冻结目标与实际导入参数不一致时，拒绝跨目标上传', async (t) => {

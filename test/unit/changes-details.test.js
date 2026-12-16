@@ -64,3 +64,22 @@ test('同一状态的多种媒体和排序后移动的组合分支只报告真�
     { area: 'response', path: '200[application/json].oneOf[1].type', operation: 'changed', before: 'boolean', after: 'string' },
   ]);
 });
+
+test('详情补充变化类型与来源，区分没有旧值、零和布尔值，摘要字段不外泄', () => {
+  const schema = (type, required, description, values, minimum) => contract({ requestBody: { required, schema: {
+    type, description, enum: values, minimum,
+  } } });
+  const sourceRef = { file: 'app/Users.php', line: 12 };
+  const changes = fieldChanges(schema('string', false, 'old doc', [1]), schema('number', true, 'new doc', [0], 0), { sourceRef });
+  const byField = new Map(changes.map((change) => [change.path, change]));
+  for (const name of ['required', 'type', 'description', 'enum']) {
+    assert.equal(byField.get('body.' + name).changeType, name);
+  }
+  assert.ok(changes.every((change) => change.sourceRef === sourceRef));
+  assert.equal(byField.get('body.required').before, 'false');
+  assert.equal(byField.get('body.minimum').after, '0');
+  assert.equal(Object.hasOwn(byField.get('body.minimum'), 'before'), false);
+  assert.equal(byField.get('body.type').after, 'number');
+  assert.equal(byField.get('body.description').redacted, true);
+  assert.doesNotMatch(JSON.stringify(changes), /old doc|new doc|[a-f0-9]{32}/);
+});

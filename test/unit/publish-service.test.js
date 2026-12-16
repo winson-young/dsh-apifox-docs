@@ -44,6 +44,7 @@ async function fixture(t, respond, remote) {
   const status = () => call('autoStatus');
   options.syncOptions = { batchSize: 2, fetchImpl: async (_, request) => {
     const count = await respond(++requests, request);
+    if (typeof count !== 'number') return count;
     return { ok: true, status: 200, text: async () => JSON.stringify({ data: { counters: { endpointCreated: count }, errors: [] } }) };
   } };
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote });
@@ -64,8 +65,9 @@ test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
   assert.equal(requests(), 0);
 });
 
-test('部分成功仅重试未确认批次，旧计划不可重复消费', async (t) => {
-  const { call, status, requests } = await fixture(t, (n) => n === 3 ? 1 : 2);
+test('部分成功只重试明确失败批次，旧计划不可重复消费', async (t) => {
+  const { call, status, requests } = await fixture(t, (n) => n === 3
+    ? Response.json({ data: { counters: { endpointFailed: 2 }, errors: [] } }) : 2);
   const { plan } = await call('publishPlan');
   assert.equal(requests(), 0);
   const reply = await call('publishConfirm', { planId: plan.planId });
@@ -81,6 +83,32 @@ test('部分成功仅重试未确认批次，旧计划不可重复消费', async
   await until(status, (s) => s.job?.phase === 'completed' && s.synced === 6);
   assert.equal(requests(), 4);
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
+});
+
+test('计数不完整后全局重试与普通勾选均拒绝，核实远端后只能单项再确认', async (t) => {
+  const { call, status, requests } = await fixture(t, (n) => n >= 3 ? 1 : 2);
+  const { plan } = await call('publishPlan');
+  await call('publishConfirm', { planId: plan.planId });
+  const first = await until(status, (s) => s.job?.phase === 'partial' && s.synced === 4);
+  assert.equal(first.canRetryUpload, false);
+  assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
+  const { revision } = first;
+  const list = await call('changeList', { revision, kind: 'failed' });
+  const selected = list.items.map(({ id, version }) => ({ id, version }));
+  assert.equal(selected.length, 2);
+  assert.ok(list.items.every((row) => row.uncertainResult && !row.canSync && row.canRetryVerified));
+  const context = { revision, scopeKey: list.scopeKey, expectedVersion: list.version };
+  const prepare = (extra) => call('changePrepare', { ...context, action: 'sync', selected, ...extra });
+  assert.equal((await prepare()).code, 'PLAN_CHANGED');
+  assert.equal((await prepare({ verifiedRemote: true })).code, 'INVALID_TARGET');
+  assert.equal((await prepare({ verifiedRemote: true, selected: selected.slice(0, 1), expectedVersion: undefined })).code, 'PLAN_CHANGED');
+  const retry = await prepare({ verifiedRemote: true, selected: selected.slice(0, 1) });
+  assert.equal(retry.plan?.verifiedRemote, true, JSON.stringify(retry));
+  assert.equal(requests(), 3);
+  assert.ok((await call('changeCommit', { ...context, planId: retry.plan.planId })).ok);
+  const after = await until(status, (s) => s.job?.phase === 'completed' && s.synced === 5);
+  assert.equal(after.counts.failed, 1);
+  assert.equal(requests(), 4);
 });
 
 test('首次上传期间新增的接口只进入日常变更', async (t) => {

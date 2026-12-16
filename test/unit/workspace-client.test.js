@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { listView } from '../../lib/changes/view.js';
+
+const source = readFileSync(new URL('../../lib/client.changes.js', import.meta.url), 'utf8');
+function load(overrides = {}) {
+  let module;
+  runInNewContext(source, { window: { __ModuleLoader__: { load(entry) { module = entry.factory(); } } }, ...overrides });
+  return module;
+}
+const { controller, validPlan, showValue } = load();
+const target = { sessionId: 'session', projectId: 3, revision: 'binding', scopeKey: 'scope' };
+const row = (id, kind = 'added') => ({ id, method: 'GET', path: `/${id}`, version: `v${id}`, kind, underlyingKind: kind,
+  canSync: ['added', 'modified', 'unpublished', 'failed'].includes(kind), canIgnore: ['added', 'modified', 'removed'].includes(kind),
+  canDelete: kind === 'removed', canUnignore: kind === 'ignored' });
+function setup(rows, overrides = {}, workspaceState) {
+  const data = { items: rows, scopeKey: target.scopeKey, version: 'first' };
+  const calls = [];
+  let state;
+  const api = {
+    changeList(args) {
+      const catalog = data.items.map((item) => ({ ...item, canSync: false, canIgnore: false, canDelete: false, canUnignore: false }));
+      try { return listView({ ...data, catalog }, args); } catch ({ code }) { return { ok: false, code }; }
+    },
+    changeDetail: ({ id }) => ({ ok: true, ...data.items.find((item) => item.id === id) }),
+    changePrepare: ({ selected, action, verifiedRemote }) => ({ ok: true, plan: { action, verifiedRemote, planId: 'plan',
+      projectId: target.projectId, scopeKey: target.scopeKey, version: data.version, total: selected.length,
+      ids: selected.map(({ id }) => id), items: selected.map(({ id }) => ({ id, kind: data.items.find((item) => id === item.id).kind })),
+      expiresAt: Date.now() + 60000 } }),
+    ...overrides,
+  };
+  const model = controller(Object.fromEntries(Object.entries(api).map(([method, fn]) => [method, (args) => {
+    calls.push({ method, ...args }); return fn(args);
+  }])), target, (view) => { state = view; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]), workspaceState);
+  return { model, data, calls, get view() { return state; } };
+}
+
+test('safe selection comes from the entire projection, respects opt-outs and never silently reselects changed versions', async () => {
+  const rows = Array.from({ length: 43 }, (_, i) => row(String(i).padStart(2, '0'), i % 2 ? 'added' : 'modified'));
+  rows.push(...['unpublished', 'removed', 'failed', 'ignored', 'uncertain', 'synced'].map((kind) => row(kind, kind)));
+  const app = setup(rows);
+  await app.model.onStatus(true);
+  assert.equal(app.view.items.length, 20);
+  assert.equal(app.view.selection.size, 43);
+  app.model.choose([app.view.items[0]], false);
+  await app.model.list({ page: 2 });
+  assert.ok(app.calls.at(-1).cursor);
+  app.model.choose([app.view.items[0]], false);
+  await app.model.list({ query: '42', methods: ['GET'] });
+  assert.equal(app.calls.at(-1).cursor, undefined);
+  assert.equal(app.view.selection.size, 41);
+  app.data.version = 'second';
+  app.data.items[3] = { ...rows[3], version: 'changed' };
+  app.data.items.push(row('new'));
+  await app.model.list({}, true);
+  assert.deepEqual([...app.view.dropped], ['03']);
+  assert.equal(app.view.added, 1);
+  assert.equal(app.view.selection.size, 41);
+  await app.model.list({ query: '' });
+  for (const id of ['00', '20', '03']) assert.ok(!app.view.selection.has(id));
+  assert.ok(app.view.selection.has('new'));
+  assert.ok(app.calls.every(({ method }) => method === 'changeList'));
+  await app.model.submit('sync');
+  const prepared = app.calls.at(-1);
+  assert.equal(prepared.method, 'changePrepare');
+  assert.equal(prepared.expectedVersion, 'second');
+  assert.equal(prepared.scopeKey, 'scope');
+  assert.equal(prepared.selected.length, 41);
+  assert.ok(!prepared.selected.some(({ id }) => ['00', '20', '03'].includes(id)));
+  app.data.version = 'third';
+  await app.model.list({}, true);
+  assert.equal(app.view.plan, null);
+  await app.model.submit('sync', 'plan');
+  assert.ok(!app.calls.some(({ method }) => method === 'changeCommit'));
+});
+
+test('reopen restores lightweight picks after validation, respects cancellations, and never restores the plan', async () => {
+  const memory = {};
+  const rows = [row('a'), row('b'), row('c')];
+  const first = setup(rows, { changeDetail: () => ({ ok: true, ...rows[1], currentContract: { description: 'private' } }) }, memory);
+  await first.model.onStatus(true, 'pending');
+  first.model.choose([rows[0]], false);
+  await first.model.list({ query: 'b', sort: 'path' });
+  await first.model.detail(rows[1]);
+  await first.model.submit('sync');
+  assert.ok(first.view.plan);
+  first.model.dispose();
+  assert.doesNotMatch(JSON.stringify(memory), /private|planId|currentContract/);
+  const next = setup([rows[0], rows[1], { ...rows[2], version: 'new' }], {}, memory);
+  const loading = next.model.onStatus(true, 'pending');
+  assert.equal(next.view.selection.size, 0);
+  await loading;
+  assert.deepEqual([...next.view.selection.keys()], ['b']);
+  assert.deepEqual([...next.view.dropped], ['c']);
+  assert.equal(next.view.query, 'b');
+  assert.equal(next.view.sort, 'path');
+  assert.equal(next.view.plan, null);
+  memory.snapshot.scopeKey = 'changed';
+  const reset = setup(rows, {}, memory);
+  await reset.model.onStatus(true, 'pending');
+  assert.equal(reset.view.selection.size, 3);
+  assert.equal(reset.view.query, '');
+});
+
+test('an obsolete cursor goes back to the first page with the same filters, without mixing rows', async () => {
+  const app = setup(Array.from({ length: 43 }, (_, i) => ({ ...row(`test${i}`), tags: ['tag'], controller: 'Users' })));
+  await app.model.list({ kind: 'catalog', states: ['added'], query: 'test', tag: 'tag', controller: 'Users', sort: 'path' });
+  await app.model.list({ page: 2 });
+  app.data.version = 'refresh';
+  await app.model.list({ page: 3 });
+  assert.equal(app.view.page, 1);
+  assert.equal(app.view.notice, 'pageReset');
+  assert.equal(app.view.items[0].id, 'test0');
+  assert.equal(app.calls.at(-1).tag, 'tag');
+  assert.equal(app.calls.at(-1).controller, 'Users');
+  assert.equal(app.calls.at(-1).query, 'test');
+  assert.equal(app.calls.at(-1).cursor, undefined);
+});
+
+test('catalog actions are explicit and unpublished endpoints must be added from current detail', async () => {
+  const app = setup([row('new', 'unpublished'), row('sent', 'synced')]);
+  await app.model.onStatus(true, 'catalog');
+  assert.equal(app.view.selection.size, 0);
+  const [first, synced] = app.view.items;
+  await app.model.detail(synced);
+  await app.model.include(app.view.detail);
+  assert.equal(app.view.selection.size, 0);
+  await app.model.detail(first);
+  assert.equal(app.calls.at(-1).expectedVersion, 'first');
+  await app.model.include(app.view.detail);
+  assert.equal(app.view.kind, 'unpublished');
+  assert.deepEqual([...app.view.selection.keys()], ['new']);
+  assert.ok(app.calls.every(({ method }) => ['changeList', 'changeDetail'].includes(method)));
+  await app.model.submit('sync');
+  assert.deepEqual([...app.view.plan.ids], ['new']);
+});
+
+test('a slow detail request or a changed revision cannot replace the selected endpoint', async () => {
+  const wait = Promise.withResolvers();
+  const app = setup([row('a'), row('b')], { changeDetail: ({ id }) => id === 'a' ? wait.promise : { ...row('b'), ok: true } });
+  await app.model.list();
+  const pending = app.model.detail(app.view.items[0]);
+  await app.model.detail(app.view.items[1]);
+  wait.resolve({ ok: true, ...row('a') });
+  await pending;
+  assert.equal(app.view.detail.id, 'b');
+  const stale = app.view.detail;
+  app.data.version = 'other';
+  await app.model.list({}, true);
+  await app.model.submit('ignore', undefined, { item: stale });
+  assert.equal(app.calls.at(-1).method, 'changeList');
+});
+
+test('background refresh preserves an off-page detail as a read-only snapshot', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => row(`z${i}`));
+  const app = setup(rows);
+  await app.model.list();
+  await app.model.detail(app.view.items.at(-1));
+  const old = app.view.detail;
+  app.data.version = 'updated';
+  rows.push(row('ahead'));
+  await app.model.list({}, true);
+  assert.equal(app.view.pinned, old);
+  assert.ok(!app.view.items.some((item) => item.id === old.id));
+  await app.model.submit('ignore', undefined, { item: old });
+  assert.equal(app.calls.at(-1).method, 'changeList');
+  await app.model.detail(app.view.items[0]);
+  assert.equal(app.view.pinned, null);
+  assert.equal(app.view.detail.id, 'ahead');
+});
+
+test('unknown result needs a separate remote check before preparing exactly one retry', async () => {
+  const uncertain = { ...row('timeout', 'failed'), uncertainResult: true, canRetryVerified: true, canSync: false };
+  const app = setup([row('safe'), uncertain]);
+  await app.model.list();
+  await app.model.detail(uncertain);
+  const item = app.view.detail;
+  await app.model.submit('sync', undefined, { item });
+  await app.model.submit('sync', undefined, { verifiedRemote: true });
+  assert.equal(app.calls.at(-1).method, 'changeDetail');
+  await app.model.submit('sync', undefined, { item, verifiedRemote: true });
+  const prepare = app.calls.at(-1);
+  assert.equal(prepare.verifiedRemote, true);
+  assert.deepEqual(Array.from(prepare.selected, ({ id }) => id), ['timeout']);
+  assert.deepEqual([...app.view.selection.keys()], ['safe']);
+  assert.equal(app.view.plan.action, 'sync');
+  app.model.dismiss();
+  await app.model.submit('sync', 'plan');
+  assert.ok(!app.calls.some(({ method }) => method === 'changeCommit'));
+});
+
+test('job cancellation is single shot, partial success removes completed and default failed picks', async () => {
+  const job = { jobId: 'job', phase: 'running', succeeded: 0, failed: 0, failures: [], total: 3 };
+  const app = setup([row('a'), row('b'), row('c')], { changeCommit: () => ({ ok: true, job }), publishCancel: () => ({ ok: true }) });
+  await app.model.list();
+  await app.model.submit('sync');
+  await app.model.submit('sync', 'plan');
+  const commit = app.calls.find(({ method }) => method === 'changeCommit');
+  assert.equal(commit.scopeKey, 'scope');
+  assert.equal(commit.expectedVersion, 'first');
+  await Promise.all([app.model.cancel('job'), app.model.cancel('job')]);
+  assert.equal(app.calls.filter(({ method }) => method === 'publishCancel').length, 1);
+  app.data.items = [row('b', 'failed'), row('c')];
+  app.data.version = 'new';
+  await app.model.setJob({ ...job, phase: 'cancelled', succeeded: 1, failed: 1, failures: [{ id: 'b', code: 'TIMEOUT' }] });
+  assert.deepEqual([...app.view.selection.keys()], ['c']);
+  assert.equal(app.view.job.failures[0].id, 'b');
+  assert.equal(app.calls.filter(({ method }) => method === 'changeCommit').length, 1);
+});
+
+test('a prepare conflict preserves unchanged picks, lists conflicts and does not send a commit', async () => {
+  const app = setup([row('a'), row('b')], { changePrepare() {
+    app.data.items[0].version = 'changed'; app.data.version = 'fresh';
+    return { ok: false, code: 'PLAN_CHANGED', conflicts: ['a'] };
+  } });
+  await app.model.list();
+  app.data.items = app.data.items.map((item) => ({ ...item }));
+  await app.model.submit('sync');
+  assert.deepEqual([...app.view.conflicts], ['a']);
+  assert.deepEqual([...app.view.selection.keys()], ['b']);
+  assert.equal(app.view.plan, null);
+  assert.equal(app.view.notice, 'planChanged');
+  assert.equal(app.calls.filter(({ method }) => method === 'changeCommit').length, 0);
+});
+
+test('preview identity, scope, revision, rows and expiry must match', () => {
+  const item = row('a');
+  const selected = new Map([['a', item]]);
+  const plan = { planId: 'p', action: 'sync', projectId: 3, total: 1, ids: ['a'], items: [item], scopeKey: 'scope', version: 'v1' };
+  const matches = (patch) => validPlan({ ...plan, ...patch }, 'sync', 3, selected, plan);
+  assert.ok(matches({}));
+  for (const patch of [{ scopeKey: 'other' }, { version: 'old' }, { expiresAt: Date.now() - 1 }, { items: [row('x')] },
+    { items: [row('a', 'modified')] }, { ids: ['a', 'a'] }]) assert.equal(matches(patch), false);
+});
+
+test('IME composition cancels pending search and debounces the final value for 300ms', () => {
+  const pending = new Map();
+  const { searchInput } = load({ setTimeout(fn, ms) { pending.set(fn, ms); return fn; }, clearTimeout(fn) { pending.delete(fn); } });
+  const sent = [];
+  const search = searchInput((value) => sent.push(value));
+  search.change('q');
+  search.start();
+  search.change('qu');
+  assert.equal(pending.size, 0);
+  search.end('区');
+  search.change('区域');
+  assert.deepEqual([...pending.values()], [300]);
+  pending.keys().next().value();
+  assert.deepEqual(sent, ['区域']);
+  search.stop();
+  assert.equal(pending.size, 0);
+});
+
+test('missing, null, empty, zero and false remain separate in diff text', () => {
+  const text = [undefined, null, '', 0, false].map((value) => showValue(value, 'user.enabled', (key) => key));
+  assert.deepEqual(text, ['missing', 'null', '""', '0', 'false']);
+});

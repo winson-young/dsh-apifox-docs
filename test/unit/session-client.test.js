@@ -798,7 +798,7 @@ test('failed deletions point to the workbench when no upload can be retried', as
     autoStatus: () => ({ ...ready, canRetryUpload: false, counts: { ...ready.counts, total: 7, pending: 4, actionable: 4, unpublished: 0 } }),
   }, 'zh');
   assert.equal(button(panel.view(), '预览上传重试'), undefined);
-  assert.ok(hasText(panel.view(), '请在变更工作台核对删除失败的接口。'));
+  assert.ok(hasText(panel.view(), '请在变更工作台逐项核对远端结果或删除失败的接口。'));
   assert.equal(button(panel.view(), '确认上传'), undefined);
 });
 

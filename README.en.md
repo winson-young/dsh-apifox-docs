@@ -26,9 +26,13 @@ dsh plugin --profile web add dsh-apifox-docs
 
 The panel, workbench and tools use the same counts. Pending includes unpublished endpoints and daily changes (added, modified, removed or failed). Each failure counts once. A removal requires a previous successful upload and a complete scan. Synced, ignored and uncertain endpoints contribute only to the overall total. Filtering and pagination leave these counts unchanged.
 
-Use **Preview initial upload** in the session panel. When daily changes also exist, the main button opens those changes. Use **More actions** for the initial preview, failed uploads, pause, folder settings and diagnostics. Check the target and exclusions before confirming within five minutes. Each batch is recorded separately. Cancellation stops later batches. Verify uncertain results in Apifox before using **Preview failed uploads**. Interrupted jobs never resume automatically.
+Use **Preview initial upload** in the session panel. When daily changes also exist, the main button opens those changes. Use **More actions** for the initial preview, failed uploads, pause, folder settings and diagnostics. Check the target and exclusions before confirming within five minutes. Each batch is recorded separately. Cancellation stops later batches. Use **Preview failed uploads** for known failures. For unknown outcomes, check Apifox first and confirm each retry from the endpoint detail. Interrupted jobs never resume automatically.
 
-The section heading shows the total pending count. **Review changes** covers daily changes only. **View all** or **Open endpoint list** opens a searchable read-only list with pagination. Valid selections remain available when returning to daily changes.
+**Review changes** opens a dedicated sidebar tab or a large dialog on clients without tab support. Added and modified endpoints eligible for sync start selected across all pages. Filters preserve the selection. Use **Sync selected**, check the target and the full list, then **Confirm sync**. Changed versions require a fresh selection.
+
+**View all** or **Open endpoint list** opens the catalog. Filter by method, state, controller or tag. Inspect request and response fields, source and the last confirmation. You can add individual endpoints to the selection from their details.
+
+Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files for projects with at least 100 candidate files. Diagnostic comparison uses the full result. **More actions → Statistics and diagnostics** shows scan time and cache hits. Clearing this folder’s cache preserves baselines, upload confirmations and ignores.
 4. Use `apifox_docs_baseline` with `show`, `ignore`, `unignore`, or `reset` to manage the baseline. Ignored endpoints reappear when their API definitions change.
 
 Scan, preview, and diff run offline. Baselines live under `~/.dsh/apifox-docs/baselines/`. Git is optional. In Git repositories, baselines are scoped by repository, project directory, and branch. Outside Git, the project directory identifies the baseline. Baselines also distinguish the bound Apifox project and target branch.

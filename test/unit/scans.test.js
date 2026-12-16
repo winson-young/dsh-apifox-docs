@@ -121,3 +121,52 @@ test('真实 Laravel 样例返回覆盖情况、标题与项目目录', async ()
   assert.equal(result.sourceComplete, true);
   assert.ok(Object.hasOwn(result, 'branch'));
 });
+
+test('共享池隔离增量模式并阻止失效代次发布缓存', async () => {
+  const { request, invalidate, calls } = harness();
+  const projectRoot = 'one';
+  const active = request({ projectRoot, config: { incrementalScan: true } });
+  const shadow = request({ projectRoot, config: { incrementalScan: 'shadow' } });
+  const full = request({ projectRoot, config: { incrementalScan: false } });
+  await setImmediate();
+  assert.equal(calls[0].options.incremental, true);
+  assert.equal(calls[0].options.canWriteCache(), true);
+  invalidate(projectRoot);
+  assert.equal(calls[0].options.canWriteCache(), false);
+  calls[0].finish({});
+  await active;
+  assert.equal(calls[1].options.incremental, 'shadow');
+  calls[1].finish({});
+  await shadow;
+  assert.equal(calls[2].options.incremental, undefined);
+  calls[2].finish({});
+  await full;
+});
+
+test('共享池在提交缓存之前校验分支身份', async () => {
+  let branch = 'main';
+  let published = false;
+  const { request } = createScanPool({ storageHome: 'local-home', identity: async () => ({ branch }),
+    async scan({ storageHome, verifyScan }) {
+      assert.equal(storageHome, 'local-home');
+      branch = 'dev';
+      await verifyScan();
+      published = true;
+      return {};
+    },
+  });
+  await assert.rejects(request({ projectRoot: 'one', config: { incrementalScan: true } }), /分支/);
+  assert.equal(published, false);
+});
+
+test('缓存提交期间切分支同样禁止发布旧结果', async () => {
+  let branch = 'main';
+  const { request } = createScanPool({ identity: async () => ({ branch }),
+    async scan({ verifyScan }) {
+      await verifyScan();
+      branch = 'dev';
+      return {};
+    },
+  });
+  await assert.rejects(request({ projectRoot: 'one', config: { incrementalScan: true } }), /分支/);
+});

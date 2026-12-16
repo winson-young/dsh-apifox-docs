@@ -29,11 +29,12 @@ function setup(items, methods = {}) {
   return { model, calls, data, get view() { return view; } };
 }
 
-test('ordinary select-page excludes additions, removals, failures and uncertain contracts', async () => {
+test('ordinary select-page includes safe additions and edits only', async () => {
   const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
   const app = setup(rows);
   await app.model.list();
-  assert.deepEqual(pageItems(app.view), [rows[0]]);
+  assert.deepEqual(pageItems(app.view), [rows[0], rows[2]]);
+  assert.deepEqual([...app.view.selection.keys()], ['a', 'c']);
   app.model.choose(rows, true);
   assert.equal(app.view.selection.size, 4);
   await app.model.submit('delete');
@@ -47,7 +48,7 @@ test('只读列表不能改动勾选或提交，回到日常清单保留仍有�
   const app = setup([row('a'), row('b', 'added')]);
   app.data.catalog = app.data.items.map(({ id, kind, summary }) => ({ id, kind, summary }));
   await app.model.onStatus(true, 'pending');
-  app.model.choose([app.view.items[0]], true);
+  app.model.choose([app.view.items[1]], false);
   await app.model.onStatus(false);
   await app.model.onStatus(true, 'catalog');
   assert.equal(app.view.kind, 'catalog');
@@ -62,13 +63,15 @@ test('pending entry keeps explicit selections across filters, status updates and
   const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
   const app = setup(rows);
   await app.model.onStatus(true);
-  assert.equal(app.view.kind, 'all');
+  assert.equal(app.view.kind, 'pending');
+  await app.model.onStatus(true, 'all');
   assert.equal(app.view.total, 5);
   await app.model.onStatus(true, 'pending');
   assert.equal(app.calls.at(-1)[1].kind, 'pending');
   assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
   assert.equal(app.view.total, 4);
-  assert.deepEqual(pageItems(app.view), [rows[0]]);
+  assert.deepEqual(pageItems(app.view), [rows[0], rows[2]]);
+  app.model.choose(pageItems(app.view), false);
   app.model.choose([rows[1]], true);
   await app.model.list({ kind: 'uncertain', query: 'd' });
   await app.model.onStatus(true, 'pending');
@@ -132,8 +135,10 @@ test('offline blocks network previews and commits but allows local ignore and re
 });
 
 test('cross-page selection survives polling and failed uploads, expired versions drop across filters', async () => {
-  const app = setup(Array.from({ length: 21 }, (_, i) => row(String(i))));
+  const app = setup(Array.from({ length: 21 }, (_, i) => row(String(i).padStart(2, '0'))));
   await app.model.list();
+  assert.equal(app.view.selection.size, 21);
+  app.model.choose([...app.view.selection.values()], false);
   app.model.choose([app.view.items[0]], true);
   await app.model.list({ page: 2 });
   app.model.choose(app.view.items, true);
@@ -141,17 +146,18 @@ test('cross-page selection survives polling and failed uploads, expired versions
   assert.equal(app.calls.at(-1)[1].knownVersion, 'v1');
   assert.equal(app.view.items[0].id, '20');
   assert.equal(app.view.selection.size, 2);
-  app.data.items[0] = { ...row('0'), version: 'new' };
+  app.data.items[0] = { ...row('00'), version: 'new' };
   app.data.items[20] = { ...row('20'), kind: 'failed' };
   app.data.version = 'v2';
   await app.model.list({ page: 1, kind: 'modified' });
   assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
-  assert.deepEqual([...app.view.dropped], ['0']);
+  assert.deepEqual([...app.view.dropped], ['00']);
   assert.equal(app.view.selection.get('20').kind, 'failed');
   assert.equal(app.view.selection.get('20').underlyingKind, 'modified');
   await app.model.list({ kind: 'failed' });
   assert.deepEqual(app.view.items, [app.data.items[20]]);
   app.data.scopeKey = 'other';
+  app.data.items = [row('20', 'ignored')];
   await app.model.list({ refresh: true });
   assert.equal(app.view.selection.size, 0);
 });

@@ -523,7 +523,7 @@ test('Apifox 设置页', async (t) => {
     const advanced = page.view('advanced');
     assert.equal(advanced.type, 'details');
     assert.equal(advanced.props.open, undefined);
-    for (const key of ['enabled', 'adapter', 'include', 'exclude', 'watch', 'overwriteBehavior']) {
+    for (const key of ['enabled', 'adapter', 'include', 'exclude', 'watch', 'incrementalScan', 'overwriteBehavior']) {
       assert.ok(input(advanced, key), key);
     }
     for (const key of ['askOnChange', 'accessToken', 'projectId', 'branchId', 'moduleId', 'targetEndpointFolderId', 'targetSchemaFolderId']) {

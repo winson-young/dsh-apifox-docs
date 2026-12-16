@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { scanScope } from '../../lib/auto/initialize.js';
+import { buildView, listView } from '../../lib/changes/view.js';
+import { snapshot } from '../../lib/ledger.js';
+
+const when = '2026-09-10T09:00:00.000Z';
+const route = (path, fields = {}, method = 'GET') => ({
+  id: method + ' ' + path, path, method, name: 'show', confidence: 'certain',
+  source: { file: 'app/用户Controller.php', line: 42 }, ...fields,
+});
+function fixture(endpoints) {
+  const scan = { endpoints, sourceComplete: true, complete: true, adapter: 'php', framework: 'laravel' };
+  const config = { projectId: 1, accessToken: 'private-test-key' };
+  const baseline = { meta: { initialized: true, scanScope: scanScope(scan, config), initialIds: [] },
+    endpoints: {}, confirmations: {}, ignores: {}, attempts: {} };
+  return { scan, config, baseline, identity: { key: 'scope', branch: 'main' } };
+}
+const catalog = (view, args = {}) => listView(view, { kind: 'catalog', ...args });
+
+test('接口库支持条件交集、中文、大小写和控制字符，计数及选择始终按作用域返回', () => {
+  const a = route('/路径/', { tags: ['Demo', '图书'], summary: '用户订单' }, 'POST');
+  const b = route('/b', { controller: 'Books', tags: ['图书'] });
+  const gone = route('/gone');
+  const state = fixture([a, b]);
+  state.baseline.confirmations[gone.id] = snapshot(gone);
+  const view = buildView(state);
+  const options = { methods: ['post'], states: ['added'], controller: '用户controller', tag: 'demo' };
+  for (const query of ['\u0000POst //路径', '用\r户订单', '用户Controller', 'SHOW', '图书', 'app\\用户']) {
+    const result = catalog(view, { ...options, query });
+    assert.equal(result.matchedTotal, 1, query);
+    assert.equal(result.items[0].id, a.id);
+    assert.equal(result.counts.total, 3);
+    assert.equal(result.safeSelection.length, 2);
+    assert.deepEqual(result.filterOptions.tags, ['Demo', '图书']);
+    assert.deepEqual(result.filterOptions.methods, ['GET', 'POST']);
+    assert.deepEqual(result.filterOptions.controllers, ['Books', '用户Controller']);
+    assert.equal(result.filterOptions.states.length, 8);
+  }
+  assert.equal(catalog(view, { query: '[.*]' }).total, 0);
+  assert.equal(catalog(view).total, 2);
+  assert.equal(catalog(view, { view: 'all' }).total, 3);
+  assert.equal(catalog(view, { view: 'pending' }).total, view.counts.changed);
+  assert.equal(catalog(view, { states: ['removed'] }).items[0].id, gone.id);
+  assert.equal(catalog(view, { query: '🐈'.repeat(200) }).total, 0);
+  for (const args of [{ query: 'x'.repeat(201) }, { sort: 'bogus' }, { limit: 0 }, { limit: 51 }, { page: -1 },
+    { cursor: '[' }, { states: ['none'] }, { methods: 'GET' }, { controller: [] }, { tag: {} }]) {
+    assert.throws(() => catalog(view, args), { code: 'INVALID_TARGET' });
+  }
+});
+
+test('300 项按三种排序逐页读取，游标绑定筛选、作用域和版本，跨页选择只保留有效项', () => {
+  const endpoints = Array.from({ length: 300 }, (_, i) => route('/商品/' + (i >> 1), {}, i % 2 ? 'GET' : 'POST'));
+  const state = fixture(endpoints);
+  const [a, b] = endpoints;
+  state.baseline.confirmations[a.id] = { ...snapshot(route(a.path, { summary: '旧值' }, a.method)), confirmedAt: when };
+  const view = buildView(state);
+  for (const sort of ['path', 'state', 'updated']) {
+    let cursor;
+    const ids = [];
+    do {
+      const page = catalog(view, { sort, cursor, limit: 50 });
+      assert.equal(page.items.length, 50);
+      ids.push(...page.items.map((row) => row.id));
+      assert.ok(ids.length <= 300);
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.equal(new Set(ids).size, 300);
+    if (sort === 'path') assert.deepEqual(ids.slice(0, 2), [b.id, a.id]);
+    if (sort === 'updated') assert.equal(ids[0], a.id);
+    if (sort === 'state') assert.equal(ids.at(-1), a.id);
+  }
+  const { nextCursor: cursor, safeSelection } = catalog(view);
+  assert.equal(safeSelection.length, 300);
+  const selected = [safeSelection[0], safeSelection.at(-1)];
+  assert.equal(catalog(view, { cursor, selected }).validSelected.length, 2);
+  for (const args of [{ scopeKey: 'other' }, { expectedRevision: 'stale' }, { cursor, query: 'new' }, { cursor, sort: 'state' }]) {
+    assert.throws(() => catalog(view, args), { code: 'PLAN_CHANGED' });
+  }
+  endpoints.find((item) => item.id === selected[1].id).summary = 'changed';
+  const updated = buildView(state);
+  assert.throws(() => catalog(updated, { cursor }), { code: 'PLAN_CHANGED' });
+  assert.deepEqual(catalog(updated, { selected }).validSelected.map((item) => item.id), [selected[0].id]);
+});
+
+test('接口库列表仅供阅读，首次项可显式选择，未知结果继续计入失败且单独核实', () => {
+  const endpoints = ['first', 'synced', 'unknown', 'ledger', 'ignored', 'new'].map((name) => route('/' + name));
+  const [first, synced, unknown, ledger, ignored, added] = endpoints;
+  const state = fixture(endpoints);
+  const { meta, confirmations, attempts, ignores } = state.baseline;
+  meta.initialIds = [first.id];
+  confirmations[synced.id] = { ...snapshot(synced), confirmedAt: when };
+  attempts[unknown.id] = { code: 'UNCONFIRMED_BATCH', at: when, fingerprint: 'previous' };
+  attempts[ledger.id] = { code: 'LEDGER_WRITE_FAILED', at: when, fingerprint: 'previous' };
+  ignores[ignored.id] = { reason: '暂不纳入', fingerprint: snapshot(ignored).fingerprint };
+  const view = buildView(state);
+  assert.equal(view.byId.size, 6);
+  assert.equal(view.counts.failed, 2);
+  assert.equal(view.items.length, 4);
+  const result = catalog(view);
+  assert.ok(result.items.every((row) => row.version && !row.canSync && !row.canIgnore && !row.canDelete && !row.canUnignore && !row.canRetryVerified));
+  assert.deepEqual(result.safeSelection.map(({ id }) => id), [added.id]);
+  assert.equal(view.details.get('outside'), undefined);
+  assert.ok(view.details.get(first.id).canSync && !view.details.get(first.id).canIgnore);
+  assert.ok(!view.details.get(synced.id).canSync);
+  assert.ok(view.details.get(ignored.id).canUnignore);
+  assert.ok(view.details.get(ignored.id).reasons.includes('暂不纳入'));
+  for (const endpoint of [unknown, ledger]) {
+    const row = view.details.get(endpoint.id);
+    assert.ok(row.uncertainResult && row.canRetryVerified && !row.canSync && !row.canIgnore);
+    assert.deepEqual(row.lastFailure, { code: attempts[endpoint.id].code, at: when, uncertain: true });
+  }
+  const selected = result.items.filter(({ id }) => id === first.id || id === synced.id || id === unknown.id);
+  assert.deepEqual(listView(view, { selected, kind: 'pending' }).validSelected.map(({ id }) => id), [first.id]);
+  for (const { id, kind } of result.items) assert.ok(listView(view, { kind }).items.some((row) => row.id === id));
+});
+
+test('只在详情输出当前契约，保留必填、示例和嵌套类型，清除凭据、源码和历史结构', () => {
+  const id = 'GET /details';
+  const old = route('/details', { description: 'old documentation', requestBody: { schema: { properties: { old: { type: 'integer' } } } } });
+  const latest = route('/details', { rawPath: 'private-raw', raw: 'private-raw', accessToken: 'private-key',
+    summary: '订单 af_private', tags: ['private-test-key'], description: '本地契约；Authorization: Bearer private-key',
+    params: [{ name: 'Authorization', in: 'header', example: 'private-key', schema: { default: 'private-key' } },
+      { name: 'page', in: 'query', required: false, schema: { minimum: 0, example: 0 } }],
+    requestBody: { required: true, schema: { type: 'object', required: ['token', 'age'], properties: {
+      token: { type: 'string', example: 'private-key', enum: ['private-key'] },
+      age: { type: 'integer', enum: [0, 1], example: null, 'x-dsh-raw': 'private-raw' },
+    } } }, responses: [{ status: 200, schema: { type: 'array', items: { type: 'boolean', example: false } },
+      example: { password: 'private-key', nested: [{ api_key: 'private-key', note: 'public' }] } }],
+  });
+  const state = fixture([latest]);
+  state.baseline.confirmations[id] = { ...snapshot(old), confirmedAt: when };
+  const view = buildView(state);
+  const list = catalog(view);
+  const detail = view.details.get(id);
+  assert.doesNotMatch(JSON.stringify(list), /private-|af_private|本地契约|currentContract|responses|requestBody|schema|password/);
+  assert.doesNotMatch(JSON.stringify(detail), /private-|af_private|old documentation|x-dsh-raw/);
+  assert.equal(detail.confirmedContractDigest, snapshot(old).fingerprint);
+  assert.equal(detail.confirmedAt, when);
+  const { params, requestBody, responses } = detail.currentContract;
+  assert.equal(params[1].schema.minimum, 0);
+  assert.deepEqual(requestBody.schema.required, ['token', 'age']);
+  assert.deepEqual(requestBody.schema.properties.age.enum, [0, 1]);
+  assert.equal(requestBody.schema.properties.age.example, null);
+  assert.equal(responses[0].schema.items.example, false);
+  assert.equal(responses[0].example.nested[0].note, 'public');
+  assert.equal(responses[0].example.password, '[redacted]');
+  assert.deepEqual(detail.source, { file: 'app/用户Controller.php', line: 42 });
+  assert.ok(detail.details.some((field) => field.path === 'body.old.type' && field.operation === 'removed'));
+  assert.ok(detail.details.every((field) => field.sourceRef.file === detail.source.file));
+  requestBody.schema.properties.age.example = 99;
+  assert.equal(latest.requestBody.schema.properties.age.example, null);
+});
+
+test('缺失和不合规来源不能打开，删除只返回确认摘要，来源变化使旧选择失效', () => {
+  const old = route('/gone');
+  const current = route('/current');
+  const state = fixture([current]);
+  state.baseline.confirmations[old.id] = { ...snapshot(old), confirmedAt: when };
+  state.baseline.endpoints[old.id] = snapshot(old);
+  const view = buildView(state);
+  const removed = view.details.get(old.id);
+  assert.equal(removed.currentContract, null);
+  assert.equal(removed.confirmedAt, when);
+  assert.equal(removed.source, undefined);
+  assert.equal(view.byId.get(old.id).source, undefined);
+  const selected = [view.byId.get(current.id)];
+  const read = () => buildView(state).details.get(current.id);
+  current.source = { file: 'app\\User.php', line: 1 };
+  assert.equal(read().source.file, 'app/User.php');
+  assert.deepEqual(listView(buildView(state), { selected }).validSelected, []);
+  for (const file of ['C:/outside.php', '\\\\nas\\dir\\file.php', '../outside.php', 'app/../outside.php', '/outside.php', 'a\u0000.php']) {
+    current.source = { file, line: 1 };
+    assert.equal(read().source, undefined, file);
+  }
+  current.source = { file: 'app/Users.php', line: 0 };
+  assert.equal(read().source, undefined);
+});
+
+test('目录不完整或配置范围改变时缺失的路由保持不确定，没有来源、删除操作或移除字段', () => {
+  const missing = route('/missing');
+  const state = fixture([]);
+  state.baseline.endpoints[missing.id] = snapshot(missing);
+  state.baseline.confirmations[missing.id] = { ...snapshot(missing), confirmedAt: when };
+  for (const config of [{ sourceComplete: false }, { sourceComplete: true, complete: false }, { complete: true, adapter: 'new' }]) {
+    Object.assign(state.scan, config);
+    const view = buildView(state);
+    const detail = view.details.get(missing.id);
+    assert.equal(detail.kind, 'uncertain');
+    assert.equal(detail.currentContract, null);
+    assert.equal(detail.source, undefined);
+    assert.ok(!detail.canDelete && !detail.canSync && !detail.canIgnore);
+    assert.deepEqual(detail.details, []);
+    assert.equal(view.counts.removed, 0);
+    assert.equal(catalog(view).total, 1);
+    assert.equal(listView(view, { kind: 'pending' }).total, 0);
+  }
+});
+
+test('大型响应只发送少量摘要，详情按需返回完整字段及变化原因', () => {
+  const fields = Array.from({ length: 500 }, (_, i) => ['field' + i, { type: 'integer' }]);
+  const make = (properties) => route('/large', { responses: [{ status: 200, schema: { type: 'object', properties } }] });
+  const endpoint = make(Object.fromEntries(fields));
+  const state = fixture([endpoint]);
+  state.baseline.confirmations[endpoint.id] = snapshot(make({}));
+  const view = buildView(state);
+  const page = catalog(view);
+  assert.equal(page.items[0].reasons.length, 3);
+  assert.doesNotMatch(JSON.stringify(page), /field499|properties|schema/);
+  const detail = view.details.get(endpoint.id);
+  assert.equal(detail.reasons.length, 500);
+  assert.equal(detail.currentContract.responses[0].schema.properties.field499.type, 'integer');
+  assert.equal(detail.details.length, 500);
+});
