@@ -9,7 +9,7 @@ runInNewContext(readFileSync(new URL('../../lib/client.changes.js', import.meta.
   window: { __ModuleLoader__: { load: (value) => { entry = value; } } },
 });
 assert.equal(entry.chunk, 'client.changes.js');
-const { controller, pageItems, openSource } = entry.factory();
+const { controller, filterOptions, pageItems, openSource } = entry.factory();
 const target = { sessionId: 's', projectId: 2, revision: 'binding' };
 const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], summary: id,
   underlyingKind: kind === 'uncertain' ? 'none' : kind === 'ignored' ? 'modified' : kind,
@@ -41,6 +41,94 @@ test('ordinary select-page excludes additions, removals, failures and uncertain 
   assert.equal(app.calls.length, 1);
   await app.model.list({ kind: 'removed' });
   assert.deepEqual(pageItems(app.view), [rows[1]]);
+});
+
+test('只读列表不能改动勾选或提交，回到日常清单保留仍有效的选择', async () => {
+  const app = setup([row('a'), row('b', 'added')]);
+  app.data.catalog = app.data.items.map(({ id, kind, summary }) => ({ id, kind, summary }));
+  await app.model.onStatus(true, 'pending');
+  app.model.choose([app.view.items[0]], true);
+  await app.model.onStatus(false);
+  await app.model.onStatus(true, 'catalog');
+  assert.equal(app.view.kind, 'catalog');
+  app.model.choose(app.view.items, false);
+  await app.model.submit('sync');
+  assert.ok(app.calls.every(([method]) => method === 'changeList'));
+  await app.model.onStatus(true, 'pending');
+  assert.deepEqual([...app.view.selection.keys()], ['a']);
+});
+
+test('pending entry keeps explicit selections across filters, status updates and new navigation', async () => {
+  const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
+  const app = setup(rows);
+  await app.model.onStatus(true);
+  assert.equal(app.view.kind, 'all');
+  assert.equal(app.view.total, 5);
+  await app.model.onStatus(true, 'pending');
+  assert.equal(app.calls.at(-1)[1].kind, 'pending');
+  assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
+  assert.equal(app.view.total, 4);
+  assert.deepEqual(pageItems(app.view), [rows[0]]);
+  app.model.choose([rows[1]], true);
+  await app.model.list({ kind: 'uncertain', query: 'd' });
+  await app.model.onStatus(true, 'pending');
+  assert.equal(app.view.kind, 'uncertain');
+  assert.equal(app.view.query, 'd');
+  assert.deepEqual(app.view.items, [rows[3]]);
+  await app.model.onStatus(false);
+  await app.model.onStatus(true, 'pending');
+  assert.equal(app.view.kind, 'pending');
+  assert.equal(app.view.query, '');
+  assert.deepEqual([...app.view.selection.keys()], ['b']);
+});
+
+test('pending filter shows daily count and offers existing uncertain and ignored groups when empty', async () => {
+  const app = setup([row('x', 'ignored'), row('y', 'uncertain')]);
+  app.data.counts = { pending: 6, changed: 0, ignored: 1, uncertain: 1 };
+  app.data.allCount = 1;
+  await app.model.onStatus(true, 'pending');
+  const options = () => filterOptions(app.view, (key) => key);
+  assert.equal(options().find(({ key }) => key === 'pending').label, 'dailyPending (0)');
+  const alternatives = () => Array.from(options().filter((option) => option.alternative), (option) => option.key);
+  assert.deepEqual(alternatives(), ['uncertain', 'ignored']);
+  for (const kind of alternatives()) {
+    await app.model.list({ kind, page: 1 });
+    assert.equal(app.view.items[0].kind, kind);
+    assert.deepEqual(alternatives(), []);
+  }
+  await app.model.list({ kind: 'pending', query: 'no-match' });
+  assert.deepEqual(alternatives(), []);
+  app.data.items.pop();
+  app.data.counts.uncertain = 0;
+  app.data.allCount = 0;
+  await app.model.onStatus(true, 'all');
+  assert.deepEqual(alternatives(), ['ignored']);
+});
+
+test('offline blocks network previews and commits but allows local ignore and restore', async () => {
+  for (const [action, kind] of [['sync', 'added'], ['delete', 'removed'], ['ignore', 'modified'], ['unignore', 'ignored']]) {
+    const item = row('a', kind);
+    const network = action === 'sync' || action === 'delete';
+    const app = setup([item], {
+      changePrepare: () => ({ ok: true, plan: { action, planId: 'plan', projectId: 2, total: 1, ids: ['a'],
+        remote: [{ id: 'a', remoteId: 1 }] } }),
+      changeCommit: () => ({ ok: true }),
+    });
+    app.model.setOffline(true);
+    await app.model.list({ kind });
+    app.model.choose([item], true);
+    await app.model.submit(action);
+    if (network) {
+      assert.equal(app.calls.length, 1);
+      app.model.setOffline(false);
+      await app.model.submit(action);
+      app.model.setOffline(true);
+    }
+    assert.equal(app.view.plan.action, action);
+    await app.model.submit(action, 'plan');
+    assert.equal(app.calls.filter(([name]) => name === 'changeCommit').length, network ? 0 : 1);
+    assert.equal(app.view.selection.size, 1);
+  }
 });
 
 test('cross-page selection survives polling and failed uploads, expired versions drop across filters', async () => {

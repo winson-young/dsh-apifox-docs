@@ -24,6 +24,27 @@ function fixture(endpoints, old = []) {
   return { scan, config, baseline, identity: { key: 'scope', branch: 'main' } };
 }
 
+test('只读列表分页搜索覆盖全部状态，日常清单排除已同步和待首次发布', () => {
+  const initial = Array.from({ length: 21 }, (_, i) => route(`/item/${i}`, { summary: `商品 ${i}` }));
+  const state = fixture([...initial, route('/new')], initial);
+  addConfirmation(state);
+  const view = buildView(state);
+  const first = listView(view, { kind: 'catalog' });
+  const second = listView(view, { kind: 'catalog', page: 2 });
+  assert.equal(first.total, 23);
+  assert.equal(first.items.length, 20);
+  assert.equal(second.items.length, 3);
+  const rows = [...first.items, ...second.items];
+  assert.equal(new Set(rows.map((item) => item.id)).size, 23);
+  assert.ok(rows.every((item) => !item.version && !item.canSync && !item.canDelete));
+  assert.equal(rows.find((item) => item.id === 'GET /synced').kind, 'synced');
+  assert.equal(listView(view, { kind: 'catalog', query: '商品 20' }).items[0].kind, 'unpublished');
+  const pending = listView(view, { kind: 'pending' });
+  assert.deepEqual(pending.items.map(({ id }) => id), ['GET /new']);
+  assert.equal(pending.total, first.counts.changed);
+  assert.equal(pending.counts, second.counts);
+});
+
 test('未发布和已同步仅计入顶部，隐藏行的状态更新仍刷新列表版本', () => {
   const initial = [route('/one'), route('/two')];
   const state = fixture(initial, initial);
@@ -40,6 +61,31 @@ test('未发布和已同步仅计入顶部，隐藏行的状态更新仍刷新�
   assert.equal(next.counts.pending, 1);
   assert.equal(next.counts.changed, 0);
   assert.deepEqual(next.items, []);
+});
+
+test('日常待处理按 changed 筛选，首次待发布、已同步、不确定及忽略均不在内', () => {
+  const unpublished = route('/first');
+  const modified = route('/modified', { summary: 'changed' });
+  const removed = route('/removed');
+  const failed = route('/failed');
+  const hidden = route('/ignored');
+  const uncertain = route('/uncertain', { confidence: 'uncertain' });
+  const state = fixture([unpublished, modified, route('/added'), failed, hidden, uncertain], [unpublished, removed]);
+  addConfirmation(state);
+  const { confirmations, attempts, ignores } = state.baseline;
+  confirmations[modified.id] = snapshot(route(modified.path));
+  confirmations[removed.id] = snapshot(removed);
+  attempts[failed.id] = { code: 'SYNC_FAILED', fingerprint: snapshot(failed).fingerprint };
+  ignores[hidden.id] = { fingerprint: snapshot(hidden).fingerprint };
+  const view = buildView(state);
+  const selected = listView(view, { kind: 'ignored' }).items;
+  const result = listView(view, { kind: 'pending', selected });
+  assert.equal(result.counts.pending, 5);
+  assert.equal(result.total, result.counts.changed);
+  assert.deepEqual(result.items.map((item) => item.kind), ['added', 'failed', 'modified', 'removed']);
+  assert.deepEqual(result.validSelected, selected.map(selection));
+  assert.equal(listView(view, { kind: 'pending', query: '/modified' }).total, 1);
+  assert.equal(listView(view).total, 5);
 });
 
 test('识别疑似迁移、删除和不确定接口，范围或完整性变化时不推断删除', () => {

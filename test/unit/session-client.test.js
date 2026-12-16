@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { panelStatus } from '../../lib/auto/panel.js';
 
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
 const section = 'conversation.session.panel.section';
@@ -19,7 +20,8 @@ function find(node, match) {
   if (node && typeof node === 'object') return match(node) ? node : find(node.children, match);
 }
 
-const button = (view, label) => find(view, (node) => node.type === 'button' && node.children[0] === label);
+const button = (view, label) => find(view, (node) => node.type === 'button' && (node.children[0] === label || node.props['aria-label'] === label));
+const hasProject = (view, label) => Boolean(find(view, (node) => node.type === 'strong' && node.props.title === label));
 const hasText = (view, text) => Boolean(find(view, (node) => node.children?.includes(text)));
 const field = (view, type) => find(view, (node) => node.type === type);
 const metric = (view, key) => find(view, (node) => node.type === 'dd' && node.props.key === key + '-value')?.children[0];
@@ -51,21 +53,27 @@ function setup(responses, browser = {}, language = 'en') {
   const calls = [];
   const api = Object.fromEntries(Object.entries(responses).map(([key, fn]) => [key, (args) => {
     calls.push([key, { ...args }]);
-    return Promise.resolve(fn(args));
+    return Promise.resolve(fn(args)).then((result) => ['autoStatus', 'checkNow', 'retry', 'resumeWatch', 'pauseWatch'].includes(key)
+      && result?.phase && !result.statusKey ? panelStatus(result) : result);
   }]));
   if (responses.subscribeStatus) api.subscribeStatus = responses.subscribeStatus;
-  let registration;
+  let registration, counter;
   let dictionaries;
   const t = (key, params) => dictionaries[language][key].replace('{count}', params?.count);
   registerSessionPicker({
     effect: (apply) => apply(),
     locale: { register: (_name, dict) => { dictionaries = dict; }, bind: () => t, getSnapshot: () => ({ active: language }) },
     slots: {
-      inject: (name, apply) => { assert.equal(name, section); return apply(); },
-      register: (options, render) => { registration = { options, render }; },
+      inject: (name, apply) => { assert.ok([section, section + '.actions'].includes(name)); return apply(); },
+      register: (options, render) => {
+        if (options.name === section) registration = { options, render };
+        else counter = { options, render };
+      },
     },
   }, { createElement: h, useEffect, useRef: (value) => useState({ current: value })[0], useState }, api);
   assert.equal(registration.options.name, section);
+  assert.equal(counter.options.name, section + '.actions');
+  assert.equal(counter.options.key, registration.options.id);
   assert.equal(registration.options.label(), language === 'en' ? 'Apifox Docs' : 'Apifox 文档');
   function mount(sessionId, component = registration.render({ sessionId, t })) {
     const mountHooks = [];
@@ -75,8 +83,29 @@ function setup(responses, browser = {}, language = 'en') {
       dispose() { mountHooks.cleanup(); },
     };
   }
-  return { mount, calls };
+  return { mount, calls, counter };
 }
+
+test('折叠标题保留上次计数并标注读取失败，恢复为零后隐藏徽标', async () => {
+  let push, fail = false, pending = 7;
+  const { mount, counter } = setup({
+    subscribeStatus(id, listener) { assert.equal(id, 'folded'); push = listener; return () => { push = null; }; },
+    autoStatus() { if (fail) throw new Error('offline'); return { phase: 'watching', counts: { pending } }; },
+  }, {}, 'zh');
+  const badge = mount('folded', { type: counter.render, props: { key: 'folded', sessionId: 'folded' } });
+  assert.equal(badge.render(), null);
+  await setImmediate();
+  assert.equal(badge.render().children[0], 7);
+  fail = true; await push();
+  assert.equal(badge.render().children[0], 7);
+  assert.match(badge.render().props.title, /过期/);
+  fail = false; pending = 3; await push();
+  assert.doesNotMatch(badge.render().props.title, /过期/);
+  assert.equal(badge.render().children[0], 3);
+  pending = 0; await push();
+  assert.equal(badge.render(), null);
+  badge.dispose(); assert.equal(push, null);
+});
 
 test('session picker searches duplicate names and saves only on explicit action', async () => {
   const { mount, calls } = setup({
@@ -86,6 +115,8 @@ test('session picker searches duplicate names and saves only on explicit action'
   const picker = mount('session-a');
   picker.render();
   await setImmediate();
+  assert.equal(field(picker.render(), 'select'), undefined);
+  button(picker.render(), 'Choose Apifox project').props.onClick();
   let view = picker.render();
   assert.ok(hasText(view, 'Alpha · QA (#11)'));
   assert.ok(hasText(view, 'Alpha · Dev (#22)'));
@@ -134,6 +165,8 @@ test('a stale first binding keeps the draft but requires explicit confirmation o
   const picker = mount('session-c');
   picker.render();
   await setImmediate();
+  assert.equal(field(picker.render(), 'select'), undefined);
+  button(picker.render(), 'Choose Apifox project').props.onClick();
   field(picker.render(), 'input').props.onChange({ target: { value: 'Dev' } });
   field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
   button(picker.render(), 'Link folder').props.onClick();
@@ -164,7 +197,7 @@ test('new sessions inherit the folder with no editor and temporary overrides mus
     inherited.render();
     await setImmediate();
     const view = inherited.render();
-    assert.ok(hasText(view, 'Alpha · QA (#11)'));
+    assert.ok(hasProject(view, 'Alpha · QA (#11)'));
     assert.ok(hasText(view, 'api'));
     assert.equal(field(view, 'input'), undefined);
     assert.equal(field(view, 'select'), undefined);
@@ -180,8 +213,7 @@ test('new sessions inherit the folder with no editor and temporary overrides mus
   await setImmediate();
   const temporary = picker.render();
   assert.ok(hasText(temporary, '临时项目 · 仅本次会话'));
-  assert.ok(hasText(temporary, 'Alpha · QA (#11)'));
-  assert.ok(hasText(temporary, 'Alpha · Dev (#22)'));
+  assert.ok(hasProject(temporary, 'Alpha · Dev (#22)'));
   assert.equal(button(temporary, '更换此目录的项目'), undefined);
   assert.equal(button(temporary, '解除目录绑定'), undefined);
   button(temporary, '恢复使用目录默认绑定').props.onClick();
@@ -208,6 +240,8 @@ test('a lost binding reply keeps the selected project and search until a refresh
   const picker = mount('lost');
   picker.render();
   await setImmediate();
+  assert.equal(field(picker.render(), 'select'), undefined);
+  button(picker.render(), 'Choose Apifox project').props.onClick();
   field(picker.render(), 'input').props.onChange({ target: { value: 'Dev' } });
   field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
   button(picker.render(), 'Link folder').props.onClick();
@@ -240,8 +274,8 @@ test('the session-scoped slot routes reads and writes to its own sessionId', asy
   resolveFirst(snapshot(firstBinding));
   await setImmediate();
   const secondView = second.render();
-  assert.ok(hasText(secondView, 'Second session only (#22)'));
-  assert.equal(hasText(secondView, 'First session only (#11)'), false);
+  assert.ok(hasProject(secondView, 'Second session only (#22)'));
+  assert.equal(hasProject(secondView, 'First session only (#11)'), false);
   button(secondView, 'Remove folder binding').props.onClick();
   button(second.render(), 'Confirm removal').props.onClick();
   await setImmediate();
@@ -284,6 +318,17 @@ async function localPanel(t, responses, language) {
     assert.equal(visibility, undefined);
   });
   return {
+    diagnostics() {
+      const first = local.render();
+      const trigger = button(first, language === 'zh' ? '详细统计与诊断' : 'Statistics and diagnostics');
+      if (!trigger) return null;
+      trigger.props.onClick();
+      const dialog = find(local.render(), (node) => node.type?.name === 'Diagnostics');
+      const child = mount(dialog.props.key, dialog);
+      const result = child.render();
+      dialog.props.close();
+      return result;
+    },
     calls, view: local.render, picker: picker.render, delay: () => timer?.delay,
     async tick() { timer.fn(); await setImmediate(); },
     async intersect(active) { observe(active); await setImmediate(); },
@@ -305,11 +350,12 @@ test('local baseline reads status while visible and watches for changes after in
   await panel.tick();
   const view = panel.view();
   assert.ok(hasText(view, 'Watching'));
-  assert.ok(hasText(view, 'Unpublished'));
-  assert.equal(metric(view, 'total'), 5);
-  assert.equal(metric(view, 'pending'), 5);
-  assert.equal(metric(view, 'synced'), 0);
-  assert.equal(metric(view, 'changed'), 0);
+  assert.ok(hasText(view, '5 endpoints ready for initial upload'));
+  assert.equal(field(view, 'dl'), undefined);
+  assert.equal(metric(panel.diagnostics(), 'total'), 5);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 5);
+  assert.equal(metric(panel.diagnostics(), 'synced'), 0);
+  assert.equal(metric(panel.diagnostics(), 'changed'), 0);
   assert.ok(button(view, 'Preview initial upload (5)'));
   assert.equal(field(view, 'time').props.dateTime, '2026-12-15T02:03:00.000Z');
   assert.equal(panel.delay(), 1000);
@@ -319,8 +365,8 @@ test('local baseline reads status while visible and watches for changes after in
   await panel.intersect(true);
   assert.equal(panel.delay(), undefined);
   await panel.hide(false);
-  assert.equal(metric(panel.view(), 'pending'), 2);
-  assert.equal(metric(panel.view(), 'synced'), 3);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 2);
+  assert.equal(metric(panel.diagnostics(), 'synced'), 3);
   assert.ok(button(panel.view(), 'Preview initial upload (2)'));
 });
 
@@ -328,11 +374,12 @@ test('the last removed endpoint remains pending without an initial upload', asyn
   const counts = { ...initialCounts, total: 1, pending: 1, actionable: 1, changed: 1, unpublished: 0, removed: 1 };
   const panel = await localPanel(t, { autoStatus: () => ({ projectId: 11, phase: 'watching', counts }) }, 'zh');
   const view = panel.view();
-  assert.ok(hasText(view, '本地已移除'));
-  assert.equal(metric(view, 'total'), 1);
-  assert.equal(metric(view, 'removed'), 1);
-  assert.equal(metric(view, 'pending'), 1);
-  assert.equal(metric(view, 'changed'), 1);
+  assert.ok(hasText(view, '本地已移除 1'));
+  assert.ok(button(view, '查看并处理 1 项'));
+  assert.equal(metric(panel.diagnostics(), 'total'), 1);
+  assert.equal(metric(panel.diagnostics(), 'removed'), 1);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 1);
+  assert.equal(metric(panel.diagnostics(), 'changed'), 1);
   assert.equal(button(view, '预览首次上传 (1)'), undefined);
   assert.equal(hasText(view, '没有符合本次上传条件的接口。'), false);
 });
@@ -351,10 +398,11 @@ test('folder choice precedes binding and switching folders never copies the old 
   assert.equal(field(picker.render(), 'select'), undefined);
   button(picker.render(), 'api · Laravel').props.onClick();
   await setImmediate();
-  assert.ok(hasText(picker.render(), 'Alpha · QA (#11)'));
+  assert.ok(hasProject(picker.render(), 'Alpha · QA (#11)'));
   button(picker.render(), '更换本地目录').props.onClick();
   button(picker.render(), 'shop · webman').props.onClick();
   await setImmediate();
+  button(picker.render(), '选择 Apifox 项目').props.onClick();
   assert.equal(field(picker.render(), 'select').props.value, '');
   field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
   button(picker.render(), '确认绑定目录').props.onClick();
@@ -391,8 +439,8 @@ test('binding revision changes reload the folder before showing any new counts, 
     });
     assert.equal(hasText(panel.view(), 999), false);
     assert.equal(reads, 2);
-    if (original) assert.ok(button(panel.picker(), 'Link folder'));
-    else assert.ok(hasText(panel.picker(), 'Alpha · Dev (#22)'));
+    if (original) assert.ok(button(panel.picker(), 'Choose Apifox project'));
+    else assert.ok(hasProject(panel.picker(), 'Alpha · Dev (#22)'));
   }
 });
 
@@ -401,6 +449,8 @@ test('filtering out a previously selected target clears the selection and blocks
   const picker = mount('filter');
   picker.render();
   await setImmediate();
+  assert.equal(field(picker.render(), 'select'), undefined);
+  button(picker.render(), 'Choose Apifox project').props.onClick();
   field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
   assert.equal(button(picker.render(), 'Link folder').props.disabled, false);
   for (const value of ['missing', '']) {
@@ -421,6 +471,8 @@ test('an unlink in another session cannot turn an override draft into a folder b
   field(panel.picker(), 'select').props.onChange({ target: { value: '22' } });
   linked = false;
   await panel.tick();
+  assert.equal(field(panel.picker(), 'input'), undefined);
+  button(panel.picker(), 'Choose Apifox project').props.onClick();
   const view = panel.picker();
   assert.equal(field(view, 'input').props.value, '');
   assert.equal(field(view, 'select').props.value, '');
@@ -443,8 +495,7 @@ test('an override reloads a changed directory default and dismisses the stale re
   await panel.tick();
   const view = panel.picker();
   assert.equal(button(view, 'Confirm restore'), undefined);
-  assert.ok(hasText(view, 'Other (#33)'));
-  assert.ok(hasText(view, 'Alpha · Dev (#22)'));
+  assert.ok(hasProject(view, 'Alpha · Dev (#22)'));
   assert.ok(button(panel.view(), 'Confirm upload'));
   assert.equal(panel.calls.at(-1)[0], 'overview');
 });
@@ -482,7 +533,7 @@ test('rebinding the same ID invalidates previous counts and upload plans', async
   assert.equal(button(panel.view(), 'Confirm upload'), undefined);
   confirm();
   assert.equal(panel.calls.at(-1)[0], 'overview');
-  assert.equal(metric(panel.view(), 'pending'), undefined);
+  assert.equal(metric(panel.diagnostics(), 'pending'), undefined);
 });
 
 test('stale poll cannot overwrite a newer retry or show another project’s counts', async (t) => {
@@ -522,7 +573,7 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   assert.ok(hasText(panel.view(), '正在检测改动…'));
   assert.ok(field(panel.view(), 'progress'));
   assert.ok(hasText(panel.view(), '上次结果可能已过期'));
-  assert.equal(metric(panel.view(), 'pending'), 6);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 6);
   assert.deepEqual(panel.calls.slice(2), [['checkNow', { ...target, revision: 'r1' }]]);
   wait.resolve({ ...state, scan: { phase: 'queued', queueReason: 'scan-limit' } });
   await setImmediate();
@@ -534,15 +585,15 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
     state = { ...state, scan: { phase } };
     await panel.tick();
     assert.ok(button(panel.view(), '检查中…').props.disabled);
-    assert.equal(metric(panel.view(), 'pending'), 6);
+    assert.equal(metric(panel.diagnostics(), 'pending'), 6);
   }
   state = { ...state, scan: { phase: 'idle' }, counts: initialCounts };
   await panel.tick();
   assert.equal(button(panel.view(), '立即检查').props.disabled, false);
   assert.ok(hasText(panel.view(), '刚刚检查'));
-  assert.ok(hasText(panel.view(), '发现 5 个待处理改动'));
+  assert.ok(hasText(panel.view(), '有 5 个接口待首次发布'));
   assert.equal(hasText(panel.view(), '上次结果可能已过期'), false);
-  assert.equal(metric(panel.view(), 'pending'), 5);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 5);
 });
 
 test('failed checks preserve stale counts in ready mode and a changed binding clears them', async (t) => {
@@ -553,12 +604,12 @@ test('failed checks preserve stale counts in ready mode and a changed binding cl
   button(panel.view(), 'Check now').props.onClick();
   await setImmediate();
   await panel.tick();
-  assert.equal(metric(panel.view(), 'pending'), 6);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 6);
   assert.ok(hasText(panel.view(), 'Previous results may be out of date'));
   assert.ok(hasText(panel.view(), 'Check failed. Try again.'));
   button(panel.view(), 'Check now').props.onClick();
   await setImmediate();
-  assert.equal(metric(panel.view(), 'pending'), undefined);
+  assert.equal(metric(panel.diagnostics(), 'pending'), undefined);
   assert.equal(button(panel.view(), 'Check now'), undefined);
   assert.equal(panel.calls.at(-1)[0], 'overview');
 });
@@ -582,7 +633,7 @@ test('status pushes coalesce during a read, stop offscreen and resume on visibil
   wait.resolve(ready);
   await setImmediate();
   assert.equal(count, 3);
-  assert.equal(metric(panel.view(), 'pending'), 5);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 5);
   await panel.intersect(false);
   assert.equal(listeners, 0);
   push();
@@ -608,8 +659,8 @@ test('pausing a session leaves counts, upload progress and cancellation availabl
   pause.props.onClick();
   const paused = panel.view();
   assert.ok(hasText(paused, '监听已暂停'));
-  assert.equal(metric(paused, 'pending'), 6);
-  assert.equal(metric(paused, 'changed'), 4);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 6);
+  assert.equal(metric(panel.diagnostics(), 'changed'), 4);
   assert.ok(hasText(paused, '正在上传'));
   assert.equal(field(paused, 'progress').props.value, 1);
   assert.equal(panel.delay(), 1000);
@@ -649,7 +700,7 @@ test('a failed status read keeps stale counts and retries in one second even wit
   });
   push();
   await setImmediate();
-  assert.equal(metric(panel.view(), 'pending'), 6);
+  assert.equal(metric(panel.diagnostics(), 'pending'), 6);
   assert.ok(hasText(panel.view(), 'Previous results may be out of date'));
   assert.equal(panel.delay(), 1000);
   await panel.tick();
@@ -658,7 +709,7 @@ test('a failed status read keeps stale counts and retries in one second even wit
   push();
   await setImmediate();
   assert.equal(hasText(panel.view(), 'Previous results may be out of date'), false);
-  assert.ok(hasText(panel.view(), '6 pending changes'));
+  assert.ok(button(panel.view(), 'Review 4 changes'));
 });
 
 test('waiting sessions can pause and resume without retrying a busy watcher', async (t) => {
@@ -677,6 +728,18 @@ test('waiting sessions can pause and resume without retrying a busy watcher', as
   button(panel.view(), 'Resume watching').props.onClick();
   await setImmediate();
   assert.ok(hasText(panel.view(), 'Watching'));
+});
+
+test('成功上传只保留一行结果，不重复展示明细或取消入口', async (t) => {
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, revision: 'v1',
+    job: { ...running, phase: 'completed', succeeded: 2, failed: 0 } }) }, 'zh');
+  const view = panel.view();
+  const receipt = find(view, (node) => node.type === 'p' && node.children.includes('上次上传'));
+  assert.equal(receipt.children.join(''), '上次上传 · 上传完成 (2/2)');
+  assert.equal(field(view, 'dl'), undefined);
+  assert.equal(field(view, 'progress'), undefined);
+  assert.equal(button(view, '取消上传'), undefined);
+  assert.ok(button(view, '查看并处理 4 项'));
 });
 
 test('previews destination without publishing, consumes confirmation once and permits cancellation', async (t) => {

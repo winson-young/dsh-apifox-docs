@@ -14,7 +14,7 @@ dsh plugin --profile web add dsh-apifox-docs
 
 1. Open **Settings → Apifox Docs**. Enter the system-level API key (access token) from your Apifox account settings and select **Connect and load projects**. The host's `APIFOX_ACCESS_TOKEN` environment variable takes precedence over the saved key.
 2. Open **Session panel → Apifox Docs** in a main session. Select a local PHP folder if the workspace contains several projects.
-3. Select an Apifox project and choose **Link folder**. Other main sessions using the same local folder inherit this default. After upgrading, link each folder once. The plugin leaves legacy session bindings untouched and ignores them.
+3. Click **Choose Apifox project**, select a project and choose **Link folder**. Other main sessions using the same local folder inherit this default. After upgrading, link each folder once. The plugin leaves legacy session bindings untouched and ignores them.
 
 **Switch for this session only** overrides the default until you restore it, the host releases the session, or the plugin reloads. Changing the folder default invalidates old plans and stops pending uploads for sessions using that default. Check Apifox for requests already sent. An explicit `root` uses the specified folder’s binding without changing the current selection. Folder records under `~/.dsh/apifox-docs/project-bindings/` contain no API keys.
 
@@ -26,7 +26,9 @@ dsh plugin --profile web add dsh-apifox-docs
 
 The panel, workbench and tools use the same counts. Pending includes unpublished endpoints and daily changes (added, modified, removed or failed). Each failure counts once. A removal requires a previous successful upload and a complete scan. Synced, ignored and uncertain endpoints contribute only to the overall total. Filtering and pagination leave these counts unchanged.
 
-Use **Preview initial upload** in the session panel. Check the target and exclusions before confirming within five minutes. Each batch is recorded separately. Cancellation stops later batches. Verify uncertain results in Apifox before using **Preview failed uploads**. Interrupted jobs never resume automatically.
+Use **Preview initial upload** in the session panel. When daily changes also exist, the main button opens those changes. Use **More actions** for the initial preview, failed uploads, pause, folder settings and diagnostics. Check the target and exclusions before confirming within five minutes. Each batch is recorded separately. Cancellation stops later batches. Verify uncertain results in Apifox before using **Preview failed uploads**. Interrupted jobs never resume automatically.
+
+The section heading shows the total pending count. **Review changes** covers daily changes only. **View all** or **Open endpoint list** opens a searchable read-only list with pagination. Valid selections remain available when returning to daily changes.
 4. Use `apifox_docs_baseline` with `show`, `ignore`, `unignore`, or `reset` to manage the baseline. Ignored endpoints reappear when their API definitions change.
 
 Scan, preview, and diff run offline. Baselines live under `~/.dsh/apifox-docs/baselines/`. Git is optional. In Git repositories, baselines are scoped by repository, project directory, and branch. Outside Git, the project directory identifies the baseline. Baselines also distinguish the bound Apifox project and target branch.
