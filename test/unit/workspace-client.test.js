@@ -245,6 +245,25 @@ test('a prepare conflict preserves unchanged picks, lists conflicts and does not
   assert.equal(app.calls.filter(({ method }) => method === 'changeCommit').length, 0);
 });
 
+test('history links require a readable job and disappear after clearing, including stale status updates', async () => {
+  const { recordId } = load();
+  const job = { phase: 'completed', jobId: 'job', historyAvailable: true };
+  assert.equal(recordId({ job: { ...job, historyAvailable: false } }), null);
+  assert.equal(recordId({ job: { ...job, phase: 'running' } }), null);
+  const app = setup([row('a')], { changeCommit: () => ({ ok: true, operationId: 'ignore' }) });
+  await app.model.list();
+  await app.model.setJob(job);
+  assert.equal(recordId(app.view), 'job');
+  await app.model.submit('ignore');
+  await app.model.submit('ignore', 'plan');
+  assert.equal(recordId(app.view), 'ignore');
+  app.model.historyCleared();
+  await app.model.setJob(job);
+  assert.equal(recordId(app.view), null);
+  await app.model.setJob({ ...job, jobId: 'new' });
+  assert.equal(recordId(app.view), 'new');
+});
+
 test('preview identity, scope, revision, rows and expiry must match', () => {
   const item = row('a');
   const selected = new Map([['a', item]]);

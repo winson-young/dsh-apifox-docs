@@ -827,6 +827,12 @@ Content-Type: application/json
 
 ---
 
+### 10.8 apifox_docs_history
+
+`action` 支持 `list`、`detail`、`verify`、`summarize`。列表和汇总支持 `kind`、`status` 数组及 `from`、`to` 时间范围。列表每页默认 20 条，`limit` 取 1–100，下一页传回 `cursor`。详情和核实需要 `operationId`。主会话和生效目录绑定决定查询范围，调用者不能指定任意存储位置。清除历史只在界面二次确认后执行。
+
+发布和直接同步在确认及尝试分区保存可选的 `operationId`。核实时必须同时匹配操作编号和接口指纹。核实结果单独存储，保留原始尝试。项目选择器异步调用 `recommend`，仅使用已有项目列表。详见 [项目推荐](docs/ux-redesign/10-project-auto-matching.md) 和 [同步历史](docs/ux-redesign/11-sync-history.md)。
+
 ## 11. 配置与安全
 
 ### 11.1 配置项

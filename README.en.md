@@ -51,6 +51,14 @@ Select the endpoint IDs you want to upload and confirm using `apifox_docs_sync`.
 
 The example generates and validates the payload offline. Remove `dryRun` after review to upload. The default `AUTO_MERGE` strategy preserves existing folder assignments. Uploads require explicit confirmation. Handle remote removal of endpoints in Apifox. Successful uploads update the corresponding entries in an existing local baseline.
 
+## Project suggestions and sync history
+
+When you bind a folder or change its default project, the picker ranks accessible projects using local Git and Composer metadata, the folder name and your last explicit choice. Check the team and project ID before confirming. A temporary session override leaves the folder preference unchanged.
+
+Open **Sync history** from the session panel’s **More** menu or the workbench. Filter by action or outcome and expand a record to inspect individual endpoints. **Refresh status** checks the local ledger for that operation without resending any request. If the outcome remains uncertain, check Apifox directly.
+
+Neither feature calls a language model. Local history is limited to 90 days, 1,000 operations or 10 MiB per scope, whichever comes first, and 100 MiB overall. Clearing history only removes records for the current session and scope. Remote documents, confirmations and scan caches are preserved.
+
 ## Compatibility and limits
 
 - Requires DSH 0.3.x (`^0.3.0-rc.2`). Restart the host after upgrading so the client and host use the same protocol.

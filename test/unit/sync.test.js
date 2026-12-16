@@ -505,3 +505,29 @@ test('批次开始前校验失败会停止后续发送，已成功的批次保�
   assert.ok(baseline.confirmations[readId]);
   assert.deepEqual(baseline.attempts, {});
 });
+
+test('工具同步按实际批次写历史，预演无记录，断线后只核实不重发', async (t) => {
+  const { createHistory } = await import('../../lib/history/service.js');
+  const storageHome = await tempHome(t);
+  const sessionId = 'tool';
+  const history = createHistory({ storageHome });
+  let calls = 0;
+  const options = { storageHome, sessionId, history, batchSize: 1, fetchImpl: async () => {
+    if (++calls > 1) throw new Error('offline');
+    return respond(200, success());
+  } };
+  const args = { root, endpointIds: [listId, readId], confirm: true };
+  await runSync({ ...args, dryRun: true }, config, execution, options);
+  const result = await runSync(args, config, execution, options);
+  const { identity, baseline } = await baselineOf(storageHome);
+  const { operationId } = result;
+  assert.ok(operationId);
+  assert.equal(baseline.confirmations[listId].operationId, operationId);
+  assert.equal(baseline.attempts[readId].operationId, operationId);
+  const list = await history.query('historyList', { sessionId }, identity);
+  assert.equal(list.total, 1);
+  assert.deepEqual(list.rows[0].summary, { selected: 2, succeeded: 1, failed: 0, skipped: 0, uncertain: 1 });
+  const verified = await history.query('historyVerify', { sessionId, operationId }, identity);
+  assert.equal(verified.verification.status, 'still-unknown');
+  assert.equal(calls, 2);
+});

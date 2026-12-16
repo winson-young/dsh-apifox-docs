@@ -58,7 +58,7 @@ test('运行状态读取当前配置，但未绑定会话不会使用旧全局�
 test('七项工具可注册，未配置时拒绝同步，且要求确认', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
-  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
+  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'history', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
   const sync = tools.get('apifox_docs_sync');
   const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
   assert.equal(result.ok, false);

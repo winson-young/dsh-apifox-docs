@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHost } from '../../lib/index.js';
+import { createJournal } from '../../lib/publish/journal.js';
+import { createPublisher } from '../../lib/publish/service.js';
+import { createHistory } from '../../lib/history/service.js';
 
 
 
@@ -52,7 +55,13 @@ async function fixture(t, respond, remote) {
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote });
   assert.equal((await call('bind', { mode: 'directory', revision: null, projectId: 7, previousProjectId: null })).bindingSaved, true);
   await until(status, (s) => s.phase === 'ready');
-  return { call, status, cwd, requests: () => requests };
+  return { call, status, home, cwd, requests: () => requests };
+}
+
+async function detail(call, { revision, scopeKey, job }) {
+  const result = await call('historyDetail', { revision, scopeKey, operationId: job.jobId });
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.operation;
 }
 
 test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
@@ -77,12 +86,23 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
   const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 4);
   assert.equal(first.job.failed, 2);
+  const partial = await detail(call, first);
+  assert.equal(partial.kind, 'first-publish');
+  assert.equal(partial.status, 'partial');
+  assert.deepEqual(partial.summary, { selected: 6, succeeded: 4, failed: 2, skipped: 0, uncertain: 0 });
+  assert.equal(partial.target.projectId, 7);
+  assert.equal(partial.target.projectName, 'test');
+  assert.ok(partial.items.every((item) => item.action === 'create' && item.fingerprintAfter));
   assert.equal(first.canRetryUpload, true);
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
   const retry = await call('publishPlan', { retry: true });
   assert.equal(retry.plan.total, 2);
   assert.ok((await call('publishConfirm', { planId: retry.plan.planId })).ok);
-  await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 6);
+  const done = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 6);
+  const retried = await detail(call, done);
+  assert.equal(retried.kind, 'retry');
+  assert.notEqual(retried.operationId, partial.operationId);
+  assert.deepEqual(retried.items.map((item) => item.endpointId), partial.items.filter((item) => item.result === 'failed').map((item) => item.endpointId));
   assert.equal(requests(), 4);
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
 });
@@ -93,6 +113,10 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   await call('publishConfirm', { planId: plan.planId });
   const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 4);
   assert.equal(first.canRetryUpload, false);
+  const unknown = await detail(call, first);
+  assert.equal(unknown.status, 'uncertain');
+  assert.equal(unknown.summary.uncertain, 2);
+  assert.equal(unknown.summary.failed, 0);
   assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
   const { revision } = first;
   const list = await call('changeList', { revision, scopeKey: first.scopeKey, kind: 'failed' });
@@ -110,6 +134,7 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   assert.ok((await call('changeCommit', { ...context, planId: retry.plan.planId })).ok);
   const after = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 5);
   assert.equal(after.counts.failed, 1);
+  assert.equal((await detail(call, after)).kind, 'retry');
   assert.equal(requests(), 4);
 });
 
@@ -190,7 +215,10 @@ Route::get('/${path}', [AssetController::class, 'index']);
   const result = await confirm(stale.plan.planId);
   assert.ok(result.ok, JSON.stringify(result));
   assert.equal((await confirm(stale.plan.planId)).code, 'PLAN_CHANGED');
-  await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 7);
+  const done = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 7);
+  const sync = await detail(call, done);
+  assert.equal(sync.kind, 'sync');
+  assert.deepEqual(sync.items.map((item) => item.endpointId), ['GET /first']);
   assert.equal(requests(), 4);
   const remaining = await request('changeList', { kind: 'added' });
   assert.deepEqual(remaining.items.map((x) => x.id), ['GET /second']);
@@ -271,6 +299,75 @@ test('取消不再发送后续批次', { timeout: 10000 }, async (t) => {
   const { job } = await call('publishConfirm', { planId: plan.planId });
   await first.promise;
   assert.ok((await call('publishCancel', { jobId: job.jobId })).ok);
-  await until(status, (s) => s.job?.phase === 'cancelled');
+  const record = await detail(call, await until(status, (s) => s.job?.phase === 'cancelled'));
+  assert.equal(record.error.code, 'CANCELLED');
+  assert.equal(record.summary.skipped, 4);
+  assert.equal(record.summary.uncertain, 2);
   assert.equal(requests(), 1);
+});
+
+test('历史存储不可用时继续结算，恢复后补录原任务且不重复发送', async (t) => {
+  const { call, status, home, requests } = await fixture(t, () => 2);
+  const blocked = join(home, '.dsh', 'apifox-docs', 'history');
+  await writeFile(blocked, 'blocked', { flag: 'wx' });
+  await publishInitial(call, status);
+  const state = await status();
+  assert.equal(state.job.historyWarning, true);
+  const journal = createJournal({ storageHome: home });
+  assert.deepEqual(await journal.pendingIds(state.scopeKey), [state.job.jobId]);
+  const record = await journal.readPending(state.scopeKey, state.job.jobId);
+  assert.doesNotMatch(JSON.stringify(record), /fixture-only|sessionId"|requestBody|contract/);
+  await rm(blocked);
+  const history = createHistory({ storageHome: home });
+  const publisher = createPublisher({ history, storageHome: home });
+  assert.equal(await publisher.recover(state.scopeKey), true);
+  assert.deepEqual(await journal.pendingIds(state.scopeKey), []);
+  const first = await detail(call, state);
+  assert.equal(first.status, 'success');
+  assert.equal(first.finishedAt, record.finishedAt);
+  assert.equal(first.operationId, record.operationId);
+  assert.equal(requests(), 3);
+});
+
+test('从发送中断的操作日志恢复时，只将已发未结算批次列为待核实', async (t) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { call, status, home } = await fixture(t, async (n) => {
+    if (n === 2) { entered.resolve(); await release.promise; }
+    return 2;
+  });
+  const { scopeKey } = await status();
+  const { plan } = await call('publishPlan');
+  const { job } = await call('publishConfirm', { planId: plan.planId });
+  const journal = createJournal({ storageHome: home });
+  const storageHome = await mkdtemp(join(tmpdir(), 'recovered-publish-'));
+  t.after(() => rm(storageHome, { recursive: true, force: true, maxRetries: 3 }));
+  const restored = createJournal({ storageHome });
+  try {
+    await entered.promise;
+    await restored.writePending(await journal.readPending(scopeKey, job.jobId));
+  } finally { release.resolve(); }
+  await until(status, (s) => s.job?.phase === 'completed');
+  assert.deepEqual(await journal.pendingIds(scopeKey), []);
+  const history = createHistory({ storageHome });
+  const publisher = createPublisher({ storageHome, history });
+  assert.deepEqual(await Promise.all([publisher.recover(scopeKey), publisher.recover(scopeKey)]), [true, true]);
+  assert.deepEqual(await restored.pendingIds(scopeKey), []);
+  const { operation } = await history.query('historyDetail', { sessionId: 'one', operationId: job.jobId }, { key: scopeKey, projectId: 7 });
+  assert.equal(operation.status, 'uncertain');
+  assert.equal(operation.finishedAt, undefined);
+  assert.equal(operation.error.code, 'INTERRUPTED');
+  assert.deepEqual(operation.summary, { selected: 6, succeeded: 2, failed: 0, uncertain: 2, skipped: 2 });
+});
+
+test('本次记录快捷入口限发起会话且在清除后消失', async (t) => {
+  const { call, status } = await fixture(t, () => 2);
+  await publishInitial(call, status);
+  const { job, scopeKey, revision } = await status();
+  assert.equal(job.historyAvailable, true);
+  const other = await until(() => call('autoStatus', { sessionId: 'two' }), (s) => s.phase === 'ready');
+  assert.equal(other.job.jobId, job.jobId);
+  assert.ok(!other.job.historyAvailable);
+  assert.equal((await call('historyClear', { scopeKey, revision, confirm: true })).ok, true);
+  assert.ok(!(await status()).job.historyAvailable);
 });

@@ -134,6 +134,156 @@ test('session picker searches duplicate names and saves only on explicit action'
   assert.ok(hasText(picker.render(), 'Folder default saved.'));
 });
 
+const suggested = (projectId, confidence = 'high') => ({
+  projectId, confidence, score: { high: 0.9, medium: 0.7, low: 0.5 }[confidence], reasonCodes: ['history', 'git-remote'],
+});
+const recommendation = (extra = {}) => ({ ok: true, candidateId: 'one', candidates: [suggested(22)],
+  selectedDefault: 22, ambiguity: false, ...extra });
+
+async function openPicker(responses, language = 'en') {
+  const { mount, calls } = setup({ overview: () => snapshot(null), ...responses }, {}, language);
+  const picker = mount('recommend');
+  picker.render();
+  await setImmediate();
+  button(picker.render(), language === 'en' ? 'Choose Apifox project' : '选择 Apifox 项目').props.onClick();
+  return { picker, calls };
+}
+
+test('unique recommendation highlights the catalog project and only binds on explicit confirmation', async () => {
+  const { picker, calls } = await openPicker({
+    recommend: () => recommendation({ candidates: [{ ...suggested(22), name: 'Old name' }] }),
+    bind: () => snapshot(projects[1]),
+  }, 'zh');
+  const view = picker.render();
+  assert.deepEqual(calls, [['overview', { sessionId: 'recommend' }], ['recommend', { sessionId: 'recommend', candidateId: 'one' }]]);
+  assert.ok(hasText(view, '上次使用 · Git 仓库名匹配'));
+  assert.equal(field(view, 'select').props.value, '22');
+  assert.ok(find(view, (node) => node.props['aria-pressed'] && hasText(node, 'Alpha · Dev (#22)')));
+  const confirm = button(view, '确认绑定目录');
+  assert.ok(hasText(confirm, ' · Alpha · Dev (#22)'));
+  confirm.props.onClick();
+  await setImmediate();
+  assert.deepEqual(calls[2], ['bind', { sessionId: 'recommend', projectId: 22, previousProjectId: null,
+    mode: 'directory', candidateId: 'one', revision: null }]);
+  assert.ok(hasProject(picker.render(), 'Alpha · Dev (#22)'));
+});
+
+test('similar matches and duplicate names require a choice before confirmation', async () => {
+  const { picker, calls } = await openPicker({ recommend: () => recommendation({
+    candidates: [suggested(22), suggested(11)], ambiguity: true, selectedDefault: undefined,
+  }) });
+  const view = picker.render();
+  assert.ok(hasText(view, 'Similar projects found. Check the team and project ID.'));
+  assert.equal(field(view, 'select').props.value, '');
+  assert.equal(button(view, 'Link folder').props.disabled, true);
+  const cards = find(view, (node) => node.props['aria-label'] === 'Suggested projects');
+  assert.ok(hasText(cards, 'Alpha · Dev (#22)'));
+  find(cards, (node) => node.type === 'button' && hasText(node, 'Alpha · QA (#11)')).props.onClick();
+  assert.equal(field(picker.render(), 'select').props.value, '11');
+  assert.equal(button(picker.render(), 'Link folder').props.disabled, false);
+  button(picker.render(), 'Cancel').props.onClick();
+  assert.equal(calls.some(([method]) => method === 'bind'), false);
+});
+
+test('medium matches explain the ranking, low matches only sort the catalog', async () => {
+  for (const confidence of ['low', 'medium']) {
+    const { picker } = await openPicker({ recommend: () => recommendation({
+      candidates: [{ ...suggested(22, confidence), reasonCodes: ['composer-name', 'directory-name'] }], selectedDefault: undefined,
+    }) });
+    const view = picker.render();
+    assert.equal(hasText(view, 'Suggested projects'), confidence === 'medium');
+    assert.equal(hasText(view, 'Composer package name matches · Folder name matches'), confidence === 'medium');
+    assert.equal(field(view, 'select').children[1].props.value, '22');
+    assert.equal(field(view, 'select').props.value, '');
+  }
+});
+
+test('search, explicit selection and clearing a draft win over a late recommendation', async () => {
+  for (const value of [null, '11', '']) {
+    let resolve;
+    const { picker } = await openPicker({ recommend: () => new Promise((done) => { resolve = done; }) });
+    if (value === null) field(picker.render(), 'input').props.onChange({ target: { value: 'Alpha' } });
+    else field(picker.render(), 'select').props.onChange({ target: { value } });
+    resolve(recommendation());
+    await setImmediate();
+    assert.equal(field(picker.render(), 'input').props.value, value === null ? 'Alpha' : '');
+    assert.equal(field(picker.render(), 'select').props.value, value ?? '');
+    assert.equal(button(picker.render(), 'Link folder').props.disabled, !value);
+  }
+});
+
+test('opening the native selector freezes its order while recommendation is pending', async () => {
+  let resolve;
+  const { picker } = await openPicker({ recommend: () => new Promise((done) => { resolve = done; }) });
+  field(picker.render(), 'select').props.onFocus();
+  resolve(recommendation());
+  await setImmediate();
+  const select = field(picker.render(), 'select');
+  assert.equal(select.props.value, '');
+  assert.equal(select.children[1].props.value, '11');
+});
+
+test('three visible suggestions retain history, suppress unknown reasons and keep the full list searchable', async () => {
+  const list = [1, 2, 3, 4, 5, 6].map((id) => ({ id, name: `Project ${id}` }));
+  const ranked = list.map(({ id }) => ({ ...suggested(id), reasonCodes: id === 5 ? ['history'] : ['git-remote', 'unknown'] }));
+  const { picker } = await openPicker({
+    overview: () => snapshot(null, { projects: list }),
+    recommend: () => recommendation({ candidates: ranked, ambiguity: true, selectedDefault: undefined }),
+  });
+  const cards = find(picker.render(), (node) => node.props['aria-label'] === 'Suggested projects');
+  assert.equal(cards.children.filter((node) => node.type === 'button').length, 3);
+  assert.ok(hasText(cards, 'Previously used'));
+  assert.ok(hasText(cards, 'Git repository name matches'));
+  field(picker.render(), 'input').props.onChange({ target: { value: '#6' } });
+  assert.equal(hasText(picker.render(), 'Suggested projects'), false);
+  assert.equal(field(picker.render(), 'select').children[1].props.value, '6');
+});
+
+test('refresh discards stale requests and search cannot revive a suggested default', async () => {
+  const pending = [];
+  const { picker } = await openPicker({ recommend: () => new Promise((done) => pending.push(done)), refresh: () => snapshot(null) });
+  button(picker.render(), 'Refresh projects').props.onClick();
+  await setImmediate();
+  pending[1](recommendation({ candidates: [suggested(11)], selectedDefault: 11 }));
+  await setImmediate();
+  pending[0](recommendation());
+  await setImmediate();
+  assert.equal(field(picker.render(), 'select').props.value, '11');
+  for (const value of ['Dev', '']) {
+    field(picker.render(), 'input').props.onChange({ target: { value } });
+    assert.equal(field(picker.render(), 'select').props.value, '');
+  }
+});
+
+test('failed, empty, stale and out-of-catalog recommendations leave ordinary manual selection available', async () => {
+  for (const recommend of [() => { throw new Error('timeout'); }, () => ({ ok: false, code: 'FORBIDDEN' }),
+    () => recommendation({ candidateId: 'two' }), () => recommendation({ candidates: [] }),
+    () => recommendation({ candidates: [suggested(99)], selectedDefault: 99 })]) {
+    const { picker } = await openPicker({ recommend });
+    const view = picker.render();
+    assert.equal(hasText(view, 'Suggested projects'), false);
+    assert.equal(field(view, 'select').props.value, '');
+    field(view, 'select').props.onChange({ target: { value: '11' } });
+    assert.equal(button(picker.render(), 'Link folder').props.disabled, false);
+  }
+});
+
+test('existing bindings only offer alternatives on explicit change and never preselect a replacement', async () => {
+  const { mount, calls } = setup({ overview: () => snapshot(projects[0]), recommend: () => recommendation() });
+  const picker = mount('linked');
+  picker.render();
+  await setImmediate();
+  button(picker.render(), 'Switch for this session only').props.onClick();
+  button(picker.render(), 'Cancel').props.onClick();
+  assert.equal(calls.length, 1);
+  button(picker.render(), 'Change folder default').props.onClick();
+  await setImmediate();
+  assert.ok(hasText(picker.render(), 'Suggested projects'));
+  assert.equal(field(picker.render(), 'select').props.value, '');
+  assert.equal(button(picker.render(), 'Confirm default change').props.disabled, true);
+  assert.deepEqual(calls.map(([method]) => method), ['overview', 'recommend']);
+});
+
 test('a disconnected session can explicitly remove a folder binding after confirmation', async () => {
   const disconnected = { ok: false, connected: false, projects: [], code: 'TOKEN_MISSING' };
   const { mount, calls } = setup({
