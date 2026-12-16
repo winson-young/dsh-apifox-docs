@@ -46,30 +46,16 @@
 服务端接口：
 
 ~~~text
-endpoints.list({
-  sessionId, scopeKey,
-  query?: string,
-  methods?: string[],
-  states?: string[],
-  controller?: string,
-  view?: "active" | "all" | "pending",
-  sort?: "path" | "updated" | "state",
-  cursor?, limit?: 20 | 50
-}) -> { rows, nextCursor, total, counts, revision }
+changeList({
+  sessionId, projectId, revision, scopeKey, kind: "catalog",
+  query?, methods?, states?, controller?, tag?, sort?, cursor?, limit?
+}) -> { items, nextCursor, total, counts, version, filterOptions }
 
-endpoints.detail({
-  sessionId, scopeKey, endpointId, expectedRevision
-}) -> {
-  identity, state, underlyingKind, fingerprint,
-  currentContract, confirmedContractDigest, confirmedAt,
-  sourceRef, remoteRefSummary, lastFailure?, allowedActions, relatedChanges
-}
-
-endpoints.filterOptions({ sessionId, scopeKey })
-  -> methods, states, controllers（可从扫描索引聚合，不加载全文）
+changeDetail({ sessionId, projectId, revision, scopeKey, id, version, expectedVersion })
+  -> { currentContract, confirmedContractDigest, confirmedAt, source, lastFailure, details, ... }
 ~~~
 
-query 规范化：方法大写、路径统一，匹配不区分英文大小写但保留中文；搜索词长度限制 200，去控制字符。过滤不影响 counts 的全局定义；返回 matchedTotal 与全局 counts 两套字段，避免顶部数字随搜索变化让用户误以为总数改变。
+query 规范化：方法大写、路径统一，匹配不区分英文大小写但保留中文；搜索词长度限制 200，去控制字符。过滤不影响 counts 的全局定义；返回筛选结果 total 与全局 counts 两套字段，避免顶部数字随搜索变化让用户误以为总数改变。
 
 排序在每个作用域内稳定，默认 path + method；大列表游标包含排序 key 和接口 ID，不能只用 offset。扫描 revision 更新期间，翻页检测不一致时提示列表已刷新并从当前筛选首页重取，不混入两个版本的行。
 
@@ -98,7 +84,7 @@ query 规范化：方法大写、路径统一，匹配不区分英文大小写�
 
 - list 只返回摘要和必要的 action flags，不返回完整 schema；detail 才取当前 contract。服务端按 scope 缓存扫描投影，筛选走内存或持久索引，不能每输入一字就启动新扫描。
 - 单次返回不超过 50 行，字符串长度有上限；契约树在 UI 中对超深节点惰性展开，但测试不能依赖截断丢失必填字段。
-- 只允许当前用户、当前会话可访问的 scopeKey；endpoints.detail 必须检查 endpointId 属于该 scope，不能只按 endpointId 全局查。
+- 只允许当前用户、当前会话可访问的 scopeKey；changeDetail 必须检查 id 属于该 scope，不能只按 id 全局查。
 - 源文件路径仅返回项目根相对路径；绝对路径只留在服务端，除非用户点开系统文件需要宿主受控操作。
 - 已忽略项和不确定项可见但明确标识，不能因为“浏览接口”就将它们默认变成可同步项。
 - 如果本地已删除接口只在远端确认记录中存在，detail 只能显示历史确认摘要，不能读不存在的源码；状态 removed 要直说本地已无此接口。

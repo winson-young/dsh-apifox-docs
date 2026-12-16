@@ -61,10 +61,11 @@ function setup(responses, browser = {}, language = 'en') {
   let dictionaries;
   const t = (key, params) => dictionaries[language][key].replace('{count}', params?.count);
   registerSessionPicker({
+    sidebarRightTabs: { register() {} },
     effect: (apply) => apply(),
     locale: { register: (_name, dict) => { dictionaries = dict; }, bind: () => t, getSnapshot: () => ({ active: language }) },
     slots: {
-      inject: (name, apply) => { assert.ok([section, section + '.actions'].includes(name)); return apply(); },
+      inject: (name, apply) => { if (name !== 'sidebar.right.pane.tab') return apply(); },
       register: (options, render) => {
         if (options.name === section) registration = { options, render };
         else counter = { options, render };

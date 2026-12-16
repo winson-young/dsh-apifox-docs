@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { listView } from '../../lib/changes/view.js';
+import { listView, selectSafe, filterOptions as options } from '../../lib/changes/catalog.js';
 
 let entry;
 runInNewContext(readFileSync(new URL('../../lib/client.changes.js', import.meta.url), 'utf8'), {
@@ -10,21 +10,28 @@ runInNewContext(readFileSync(new URL('../../lib/client.changes.js', import.meta.
 });
 assert.equal(entry.chunk, 'client.changes.js');
 const { controller, filterOptions, pageItems, openSource } = entry.factory();
-const target = { sessionId: 's', projectId: 2, revision: 'binding' };
+const target = { sessionId: 's', projectId: 2, revision: 'binding', scopeKey: 'scope' };
 const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], summary: id,
   underlyingKind: kind === 'uncertain' ? 'none' : kind === 'ignored' ? 'modified' : kind,
   canSync: ['modified', 'added'].includes(kind), canIgnore: kind !== 'ignored' && kind !== 'uncertain',
   canUnignore: kind === 'ignored', canDelete: kind === 'removed' });
 
 function setup(items, methods = {}) {
-  const data = { scopeKey: 'scope', version: 'v1', items };
+  const data = { scopeKey: 'scope', version: 'v1', items,
+    get byId() { return new Map(this.items.map((item) => [item.id, item])); },
+    get safeSelection() { return selectSafe(this.items); },
+    get filterOptions() { return options(this.items); },
+  };
   const calls = [];
   const api = { changeList: (args) => listView(data, args), ...methods };
   let view;
   const model = controller(Object.fromEntries(Object.entries(api).map(([name, fn]) => [name, (args) => {
     calls.push([name, args]);
     for (const [key, value] of Object.entries(target)) assert.equal(args[key], value);
-    return fn(args, data);
+    const result = fn(args, data);
+    if (name === 'changePrepare' && result.ok) Object.assign(result.plan, { scopeKey: data.scopeKey, version: data.version,
+      expiresAt: Date.now() + 60000, items: result.plan.ids.map((id) => data.byId.get(id)) });
+    return result;
   }])), target, (next) => { view = next; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]));
   return { model, calls, data, get view() { return view; } };
 }
@@ -46,7 +53,6 @@ test('ordinary select-page includes safe additions and edits only', async () => 
 
 test('只读列表不能改动勾选或提交，回到日常清单保留仍有效的选择', async () => {
   const app = setup([row('a'), row('b', 'added')]);
-  app.data.catalog = app.data.items.map(({ id, kind, summary }) => ({ id, kind, summary }));
   await app.model.onStatus(true, 'pending');
   app.model.choose([app.view.items[1]], false);
   await app.model.onStatus(false);
@@ -135,7 +141,9 @@ test('offline blocks network previews and commits but allows local ignore and re
 });
 
 test('cross-page selection survives polling and failed uploads, expired versions drop across filters', async () => {
-  const app = setup(Array.from({ length: 21 }, (_, i) => row(String(i).padStart(2, '0'))));
+  const app = setup(Array.from({ length: 21 }, (_, i) => row(String(i).padStart(2, '0'))), {
+    changeList: (args, data) => args.refresh ? { ok: true, scopeKey: 'other' } : listView(data, args),
+  });
   await app.model.list();
   assert.equal(app.view.selection.size, 21);
   app.model.choose([...app.view.selection.values()], false);
@@ -156,9 +164,8 @@ test('cross-page selection survives polling and failed uploads, expired versions
   assert.equal(app.view.selection.get('20').underlyingKind, 'modified');
   await app.model.list({ kind: 'failed' });
   assert.deepEqual(app.view.items, [app.data.items[20]]);
-  app.data.scopeKey = 'other';
-  app.data.items = [row('20', 'ignored')];
   await app.model.list({ refresh: true });
+  assert.equal(app.view.failure, 'projectChanged');
   assert.equal(app.view.selection.size, 0);
 });
 

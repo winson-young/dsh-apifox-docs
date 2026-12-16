@@ -11,7 +11,7 @@ const digest = '1b'.repeat(32);
 
 function sample(project = identity) {
   return {
-    version: 1,
+    version: 2,
     projectRoot: project.projectRoot,
     projectKey: project.key,
     lastEventAt: time,
@@ -22,7 +22,8 @@ function sample(project = identity) {
       added: ['GET /书籍'],
       modified: ['PATCH /book/{id}'],
       removed: ['DELETE /book/{id}'],
-      summary: { added: 1, modified: 1, removed: 1, uncertain: 2, total: 5 },
+      failed: [],
+      summary: { added: 1, modified: 1, removed: 1, failed: 0, changed: 3 },
       detectedAt: time,
     },
     cooldownUntil: time,
@@ -48,7 +49,7 @@ test('持久化监听状态并恢复冷却，读取缺失状态不创建目录',
   assert.deepEqual(await readWatchState(identity, options), { state });
   if (process.platform !== 'win32') assert.equal((await stat(options.file)).mode & 0o777, 0o600);
 
-  const next = { version: 1, projectRoot: identity.projectRoot, projectKey: identity.key, pending: null };
+  const next = { version: 2, projectRoot: identity.projectRoot, projectKey: identity.key, pending: null };
   assert.deepEqual(await writeWatchState(identity, next, options), {});
   assert.deepEqual(await readWatchState(identity, options), { state: next });
   assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
@@ -64,6 +65,7 @@ test('日常变更保留失败分组，失败 ID 与其他分组共用 50 条上
   state.pending.summary.failed = -1;
   assert.match((await writeWatchState(identity, state, options)).warning, /结构/);
   state.pending.summary.failed = 48;
+  state.pending.summary.changed = 51;
   state.pending.failed = Array(48).fill('GET /failed');
   assert.match((await writeWatchState(identity, state, options)).warning, /结构/);
 });
@@ -90,8 +92,8 @@ test('损坏、旧版、无效 UTF-8 和超限内容均返回静态警告', asyn
   const cases = [
     ['private unfinished JSON', /损坏/],
     [Buffer.from([0xff]), /损坏/],
-    [JSON.stringify({ ...sample(), version: 0 }), /版本/],
-    [JSON.stringify({ ...sample(), version: 2 }), /版本/],
+    [JSON.stringify({ ...sample(), version: 1, pending: null }), /版本/],
+    [JSON.stringify({ ...sample(), version: 3 }), /版本/],
     [' '.repeat(64 * 1024 + 1), /大小上限/],
   ];
   for (const [data, pattern] of cases) {
@@ -110,6 +112,8 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
   const options = await fixture(t);
   const accepted = sample();
   accepted.pending.added = Array.from({ length: 48 }, (_, i) => 'GET /item/' + i);
+  accepted.pending.summary.added = 100;
+  accepted.pending.summary.changed = 102;
   assert.deepEqual(await writeWatchState(identity, accepted, options), {});
   assert.deepEqual(await readWatchState(identity, options), { state: accepted });
   const previous = await readFile(options.file);
@@ -117,6 +121,13 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
     (value) => { value.config = { token: 'secret-token' }; },
     (value) => { value.pending.source = 'raw-source'; },
     (value) => { value.pending.summary.extra = 1; },
+    (value) => { delete value.pending.failed; },
+    (value) => { value.pending.summary.changed = 4; },
+    (value) => { value.pending.summary.modified = 0; value.pending.summary.changed = 2; },
+    (value) => {
+      delete value.pending.failed;
+      value.pending.summary = { added: 1, modified: 1, removed: 1, uncertain: 2, total: 5 };
+    },
     (value) => { value.lastEventAt = '2026-02-30T00:00:00.000Z'; },
     (value) => { value.lastScanAt = 1786700069000; },
     (value) => { value.cooldownUntil = 'tomorrow'; },
@@ -128,8 +139,8 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
     (value) => { value.pending.modified = ['']; },
     (value) => { value.pending.modified = [1]; },
     (value) => { value.pending.modified = Array(1); },
-    (value) => { value.pending.summary.uncertain = -1; },
-    (value) => { value.pending.summary.total = Number.MAX_SAFE_INTEGER + 1; },
+    (value) => { value.pending.summary.added = -1; },
+    (value) => { value.pending.summary.changed = Number.MAX_SAFE_INTEGER + 1; },
     (value) => { value.lastError = '大'.repeat(23_000); },
     (value) => { value.lastError = '\u0001'.repeat(11_000); },
   ];
@@ -142,13 +153,13 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
     assert.deepEqual(await readFile(options.file), previous);
   }
   assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
-  for (const mutate of invalid.slice(0, 3)) {
+  for (const mutate of invalid) {
     const candidate = sample();
     mutate(candidate);
     await writeFile(options.file, JSON.stringify(candidate));
     const result = await readWatchState(identity, options);
     assert.equal(result.state, null);
-    assert.match(result.warning, /结构/);
+    assert.match(result.warning, /结构|大小上限/);
   }
 });
 

@@ -93,6 +93,8 @@ test('真实 RPC 回执读取当前目录与连接缓存，轮询不拉取项目
   let dispatch, requests = 0;
   const ctx = { effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
     tools: { register() {} }, connection: { rpc: { handle(_, fn) { dispatch = fn; return () => {}; } } },
+    sessions: { get: () => undefined, list: () => [] },
+    sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } } };
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { storageHome, async listProjects() {
     if (++requests === 2) throw Object.assign(new Error(), { code: 'NETWORK' });
@@ -103,7 +105,7 @@ test('真实 RPC 回执读取当前目录与连接缓存，轮询不拉取项目
   const poll = () => call('autoStatus');
   assert.equal((await poll()).statusKey, 'unbound');
   assert.equal(requests, 0);
-  const saved = await call('bind', { projectId: 1, previousProjectId: null });
+  const saved = await call('bind', { mode: 'directory', revision: null, projectId: 1, previousProjectId: null });
   assert.ok(saved.bindingSaved);
   let ready;
   for (let i = 0; i < 200; i++) {
@@ -116,7 +118,7 @@ test('真实 RPC 回执读取当前目录与连接缓存，轮询不拉取项目
   assert.deepEqual(ready.project, project);
   assert.equal(ready.bindingRevision, saved.binding.revision);
   assert.equal(ready.directoryRevision, saved.directoryBinding.revision);
-  assert.equal(ready.counts.pending, ready.pending);
+  assert.equal(Object.hasOwn(ready, 'pending'), false);
   assert.doesNotMatch(JSON.stringify(ready), /fixture-only|Other|workspaceRoot|canonicalRoot|rootKey/);
   const args = { projectId: 1, revision: ready.revision };
   assert.equal((await call('checkNow', args)).statusKey, 'checking');

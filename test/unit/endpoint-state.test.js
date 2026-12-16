@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { project } from '../../lib/endpoint-state/projector.js';
 import { fingerprintEndpoint } from '../../lib/fingerprint.js';
-import { describeCounts, summarize } from '../../lib/ledger.js';
+import { summarize } from '../../lib/ledger.js';
 
 const endpoint = (path, type = 'string') => ({
   id: `GET ${path}`, method: 'GET', path, confidence: 'certain',
@@ -22,12 +22,6 @@ function checkCounts(counts, expected, context) {
   const pending = groups.unpublished + changed;
   const metrics = { ...groups, total: expected.length, pending, changed, actionable: pending, safe: groups.added + groups.modified };
   assert.deepEqual(counts, metrics, context);
-  const flat = describeCounts(counts);
-  assert.deepEqual(flat.counts, metrics, context);
-  assert.equal(flat.endpoints, expected.length, context);
-  assert.equal(flat.observed, groups.unpublished, context);
-  assert.equal(flat.publishable, groups.unpublished, context);
-  assert.equal(flat.pending, pending, context);
 }
 
 function checkProjection(input, expected, context) {

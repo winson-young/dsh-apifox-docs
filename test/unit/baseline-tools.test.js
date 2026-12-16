@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { readBaseline, withBaseline } from '../../lib/baseline.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
 import { inspectWatchDiff, readBaselineStatus, runBaseline, runDiff } from '../../lib/baseline-tools.js';
-import { resolveBaselineConfig } from '../../lib/config.js';
+import { resolvePreviewConfig } from '../../lib/config.js';
 import { scanProject } from '../../lib/scan.js';
 
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
@@ -35,7 +35,7 @@ async function fixture(t, framework, { staticOnly = false } = {}) {
     await writeFile(route, source);
   }
   const exec = { agent: { session: { header: { cwd: dirname(root) } } } };
-  const config = resolveBaselineConfig();
+  const config = resolvePreviewConfig();
   const opts = { storageHome };
   return {
     root, route, source, storageHome,
@@ -65,8 +65,8 @@ for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel:
     assert.equal(first.sourceComplete, true);
     assert.equal(first.complete, false);
     assert.equal(first.baseline.mode, 'path');
-    assert.equal(first.baseline.observed, expectedCertain[framework]);
-    assert.equal(first.baseline.synced, 0);
+    assert.equal(first.baseline.counts.unpublished, expectedCertain[framework]);
+    assert.equal(first.baseline.counts.synced, 0);
     assert.equal(first.summary.uncertain, expected.endpoints.length - expectedCertain[framework]);
     const uncertainty = await project.diff({ includeUncertain: true });
     assert.equal(uncertainty.changes.length, first.summary.uncertain);
@@ -82,7 +82,7 @@ for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel:
     assert.equal(added.changes[0].kind, 'added');
     assert.match(added.changes[0].id, /\/extra$/);
     assert.deepEqual((await project.status()).counts, added.counts);
-    assert.equal((await project.status({}, resolveBaselineConfig({ projectId: 99 }))).exists, false);
+    assert.equal((await project.status({}, { ...resolvePreviewConfig(), projectId: 99 })).exists, false);
   });
 }
 
@@ -105,8 +105,8 @@ test('重复路由按一个待确认接口展示，列出冲突的控制器方�
 
 test('手动差异与监听投影复用快照，按项目分别计算忽略和新增', async (t) => {
   const p = await fixture(t, 'laravel');
-  const a = resolveBaselineConfig({ projectId: 31 });
-  const b = resolveBaselineConfig({ projectId: 32 });
+  const a = { ...resolvePreviewConfig(), projectId: 31 };
+  const b = { ...resolvePreviewConfig(), projectId: 32 };
   const opts = { storageHome: p.storageHome };
   await p.diff({}, a);
   await p.diff({}, b);
@@ -137,10 +137,10 @@ test('批量忽略失败不写入，修改后自动解除，手动解除后重�
   await writeFile(project.route, project.source + '\n' + examples.laravel);
   const { changes: [{ id }] } = await project.diff();
   assert.equal((await project.baseline({ action: 'ignore', endpointIds: [id, 'GET /unknown'] })).code, 'UNKNOWN_ENDPOINT');
-  assert.equal((await project.status()).ignored, 0);
+  assert.equal((await project.status()).counts.ignored, 0);
   assert.equal((await project.baseline({ action: 'ignore', endpointIds: [id, id] })).changed, 1);
   assert.equal((await project.diff()).summary.total, 0);
-  assert.equal((await project.baseline({ action: 'unignore', endpointIds: [id] })).baseline.pending, 1);
+  assert.equal((await project.baseline({ action: 'unignore', endpointIds: [id] })).baseline.counts.pending, 1);
   assert.equal((await project.diff()).changes[0].id, id);
   assert.equal((await project.baseline({ action: 'ignore', endpointIds: [id] })).changed, 1);
   await writeFile(project.route, project.source + '\n' + examples.laravel.replace("'overview'", "'status'"));
@@ -148,7 +148,7 @@ test('批量忽略失败不写入，修改后自动解除，手动解除后重�
   assert.equal(modified.ok, true, JSON.stringify(modified));
   assert.equal(modified.unignored, 1, JSON.stringify(modified));
   assert.equal(modified.changes.find((change) => change.id === id)?.kind, 'added');
-  assert.equal(modified.baseline.ignored, 0);
+  assert.equal(modified.baseline.counts.ignored, 0);
   assert.ok((await project.diff()).changes.some((change) => change.id === id));
   assert.equal((await project.baseline({ action: 'reset' })).baseline.exists, false);
   const rebuilt = await project.diff();
@@ -169,10 +169,10 @@ test('完整扫描才报告删除，范围变化或源码错误不会清空基�
   assert.deepEqual((await project.status()).counts, removed.counts);
   assert.deepEqual((await project.baseline({ action: 'show' })).baseline.counts, removed.counts);
   const endpointIds = [removed.changes[0].id];
-  assert.equal((await project.baseline({ action: 'ignore', endpointIds })).baseline.ignored, 1);
+  assert.equal((await project.baseline({ action: 'ignore', endpointIds })).baseline.counts.ignored, 1);
   assert.equal((await project.diff()).counts.pending, 0);
-  assert.equal((await project.baseline({ action: 'unignore', endpointIds })).baseline.removed, 1);
-  const scope = await project.diff({}, resolveBaselineConfig({ exclude: ['routes/api.php'] }));
+  assert.equal((await project.baseline({ action: 'unignore', endpointIds })).baseline.counts.removed, 1);
+  const scope = await project.diff({}, resolvePreviewConfig({ exclude: ['routes/api.php'] }));
   assert.equal(scope.summary.removed, 0);
   assert.match(scope.warnings.join(' '), /扫描范围或框架/);
   await writeFile(project.route, project.source + '\nfunction broken( {\n');
@@ -208,7 +208,7 @@ test('切换 Git 分支时，初始快照和忽略状态分别保存', async (t)
   const mainChange = await project.diff();
   const id = mainChange.changes[0].id;
   const ignored = await project.baseline({ action: 'ignore', endpointIds: [id] });
-  assert.equal(ignored.baseline.ignored, 1);
+  assert.equal(ignored.baseline.counts.ignored, 1);
 
   // An unborn branch is enough to exercise identity without committing fixture files.
   await git('symbolic-ref', 'HEAD', 'refs/heads/feature/docs');
@@ -216,12 +216,12 @@ test('切换 Git 分支时，初始快照和忽略状态分别保存', async (t)
   assert.equal(feature.initialized, true, JSON.stringify(feature));
   assert.notEqual(main.baseline.key, feature.baseline.key);
   assert.equal(feature.baseline.branch, 'feature/docs');
-  assert.equal(feature.baseline.ignored, 0);
-  assert.equal(feature.baseline.observed, main.baseline.observed + 1);
+  assert.equal(feature.baseline.counts.ignored, 0);
+  assert.equal(feature.baseline.counts.unpublished, main.baseline.counts.unpublished + 1);
   await git('symbolic-ref', 'HEAD', 'refs/heads/main');
   const back = await project.diff();
   assert.equal(back.baseline.key, main.baseline.key);
-  assert.equal(back.baseline.ignored, 1);
+  assert.equal(back.baseline.counts.ignored, 1);
   assert.equal(back.summary.total, 0);
 });
 
@@ -242,11 +242,11 @@ test('超过摘要限制时导出完整差异，JSON 摘要不超过 4 KiB', asy
 
 test('重建观测保留确认与失败，已确认接口发生变化只走日常差异', async (t) => {
   const project = await fixture(t, 'laravel', { staticOnly: true });
-  const config = resolveBaselineConfig();
+  const config = resolvePreviewConfig();
   const identity = await resolveBaselineIdentity(project.root, config);
   const opts = { storageHome: project.storageHome };
   const first = await project.diff();
-  assert.equal(first.baseline.publishable, 9);
+  assert.equal(first.baseline.counts.unpublished, 9);
   const ids = await withBaseline(identity, opts, async ({ baseline, save }) => {
     const keys = Object.keys(baseline.endpoints);
     const confirmed = keys.find((id) => id.endsWith('/overview'));
@@ -270,11 +270,11 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
   await writeFile(project.route, project.source.replace("'overview']);", "'status']);"));
   const rebuilt = await project.diff();
   assert.equal(rebuilt.initialized, true);
-  assert.equal(rebuilt.baseline.synced, 1);
-  assert.equal(rebuilt.baseline.failed, 1);
-  assert.equal(rebuilt.baseline.ignored, 1);
-  assert.equal(rebuilt.baseline.pending, 7);
-  assert.equal(rebuilt.baseline.publishable, 5);
+  assert.equal(rebuilt.baseline.counts.synced, 1);
+  assert.equal(rebuilt.baseline.counts.failed, 1);
+  assert.equal(rebuilt.baseline.counts.ignored, 1);
+  assert.equal(rebuilt.baseline.counts.pending, 7);
+  assert.equal(rebuilt.baseline.counts.unpublished, 5);
   assert.deepEqual(rebuilt.changes.map(({ id }) => id), [ids.confirmed, ids.failed].sort());
   await writeFile(project.route, project.source + '\n' + examples.laravel);
   const watched = await inspectWatchDiff(project.root, config, opts);

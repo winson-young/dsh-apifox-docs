@@ -44,19 +44,15 @@
 
 ## 4. 接口与计划约束
 
-复用 E6 的 workspace.prepare/commit，不新增绕过确认的后端动作。可增加便捷的 intent 参数：
+服务端返回 `safeSelection`，界面据此默认勾选新增和修改项。预览请求显式携带最终选择，绑定版本和清单版本分别校验。
 
 ~~~text
-workspace.prepare({
-  sessionId, scopeKey,
-  expectedRevision,
-  intent: "sync-safe" | "sync-selected" | "delete-selected" | "first-publish",
-  selection?: [{ endpointId, fingerprint }]
-})
--> { planId, expiresAt, target, items, summary, excludedReason }
+changePrepare({ sessionId, projectId, revision, scopeKey, expectedVersion,
+  action: "sync", selected: [{ id, version }] }) -> { plan }
+changeCommit({ sessionId, projectId, revision, scopeKey, expectedVersion, planId })
 ~~~
 
-- sync-safe 由服务端依据当前 projection 选择 safe 项；仍返回完整 items，让用户确认，不能在 prepare 里直接上传。
+- 预览核对当前清单版本。提交核对计划版本、目标和所选接口状态。未选项的新增或修改不会改变发送范围。
 - plan 绑定会话、作用域、目标、revision 和每项 fingerprint，expiresAt 保持短时有效；同一 plan 只能 commit 一次。
 - commit 在账本锁内重新核对。若任一项 fingerprint 变化，返回 conflict 并逐个标识，不静默删除该项后继续。
 - 请求中断、超时、连接重置后若不能确认远端是否成功，项标为 uncertain 并进入“刷新远端核实”；禁止自动重发 POST/创建接口，避免重复文档。
@@ -93,7 +89,7 @@ workspace.prepare({
 
 自动化测试：
 
-- 1 新增 + 1 修改 + 1 删除 + 1 失败 + 1 忽略：默认只选前两项；删除不进 sync-safe；确认摘要显示各排除数量。
+- 1 新增 + 1 修改 + 1 删除 + 1 失败 + 1 忽略：默认只选前两项；删除不进入默认选择；确认摘要显示各排除数量。
 - 用户取消一个新增后 prepare 只包含剩余选择；刷新 fingerprint 改变时取消该项并返回冲突，不静默继续。
 - 两个相同 planId 并发 commit 只执行一次；过期 plan、换绑后的 plan、来自其他会话的 plan 被拒绝。
 - 第 2 项失败时第 3 项按定义继续或停止，最终成功项被确认，失败项不标记 synced，重算 counts 一致。

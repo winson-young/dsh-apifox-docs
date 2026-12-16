@@ -9,11 +9,11 @@
 
 ## 实现与验证记录
 
-工作台由会话主按钮、全部接口和通知共用。`sidebarRightTabs` 提供独立页签，宿主未挂载当前会话或没有对应能力时使用大弹窗。工作台独立订阅状态，避免右栏展开卸载原面板后丢失进度。
+会话面板、接口列表和通知共用 DSH 右栏的 `sidebarRightTabs` 页签。打开前检查当前会话。右栏未就绪时提示重试。工作台独立订阅状态，原面板卸载后仍可查看进度。
 
 `changeList`、`changeDetail`、`changeSource` 读取，`changePrepare` 和 `changeCommit` 处理操作。客户端仅在内存中保存最近 24 个会话的筛选、选择和定位。恢复时核对会话、项目、绑定版本、作用域及每项版本，不恢复确认计划。
 
-已用宿主模拟测试覆盖页签、弹窗、旧绑定失效和通知路由。真实桌面键盘与视口验收待执行。
+已用宿主模拟测试覆盖页签、会话切换、旧绑定失效和通知路由。真实桌面键盘与视口验收待执行。
 
 ## 1. 当前问题
 
@@ -23,7 +23,7 @@
 
 ## 2. 容器选择与打开方式
 
-优先使用 DSH 宿主支持的独立资源页或可调整宽度的右侧工作区插口，以真实可用的客户端插槽为准。不得通过注入全局 DOM、伪造宿主路由或依赖内部 CSS 选择器实现。若当前宿主版本没有合适工作区插槽，第一版使用插件内全屏语义的 modal/drawer：打开后占据视口主要区域，有清晰标题、关闭和返回入口，在 1280 像素宽度下列表与详情并排；窄屏退化为列表→详情两页，不保持三栏挤压。
+在 DSH 0.3.x 使用原生右栏页签。宽屏并排显示列表和详情，窄屏可从详情返回列表。
 
 打开入口统一由一个客户端命令 openChangeWorkspace({ sessionId, scopeKey, focusId?, filter?, source: panel|notification|tool }) 触发。面板、通知和工具只负责调用命令，不各自拼 URL 或复制控件。关闭后回到原会话和原滚动位置；E5 面板不因此卸载。
 
@@ -73,19 +73,15 @@ source file 相对项目根路径与行号
 
 ## 6. 服务接口与数据
 
-建议在现有 changeList/changeDetail/changePrepare/changeCommit 上升级而非另起并行业务：
+工作台读取与写入使用同一条 RPC 通道。`revision` 表示绑定版本，`scopeKey` 表示当前目标，`expectedVersion` 来自清单的 `version`，行版本来自各自的 `item.version`。
 
 ~~~text
-workspace.get({ sessionId, scopeKey, revision? })
-  -> project, target, counts, revision, activeJob
-workspace.list({ scopeKey, filter, search, cursor, limit })
-  -> rows, nextCursor, counts
-workspace.detail({ scopeKey, endpointId, expectedRevision })
-  -> identity, state, kind, diffFields, fullContract, sourceRef, allowedActions
-workspace.prepare({ sessionId, scopeKey, selection, expectedRevision, intent })
-  -> planId, expiresAt, items, exclusions, targetSummary
-workspace.commit({ sessionId, scopeKey, planId, expectedRevision })
-  -> results per item, updatedProjection, revision
+target = { sessionId, projectId, revision, scopeKey }
+changeList({ ...target, kind, query, cursor, limit }) -> { items, version, nextCursor, counts, safeSelection }
+changeDetail({ ...target, id, version, expectedVersion })
+changeSource({ ...target, id, version, expectedVersion })
+changePrepare({ ...target, action, selected, expectedVersion }) -> { plan }
+changeCommit({ ...target, planId, expectedVersion })
 ~~~
 
 服务端职责：
@@ -99,7 +95,7 @@ workspace.commit({ sessionId, scopeKey, planId, expectedRevision })
 
 ## 7. 实现步骤
 
-1. 先确认 DSH 可用的资源页/面板插槽，做一个只渲染标题与关闭按钮的容器验证；不可用才采用全屏 modal 方案，并在文档记录实际能力。
+1. 注册独立页签，验证打开、关闭以及会话切换后的路由校验。
 2. 实现 workspace.get/list 的分页与 view model；用 E4 projection 校验 counts 与筛选数不对不上时直接报错而不是猜。
 3. 拆分现有 ChangeSection 中的列表、项详情、选择集和为发布计划准备动作，禁止保留一份旧内联列表写另一套状态。
 4. 实现双栏布局和窄屏单栏导航；把操作栏做容器内 sticky，并用真实视口验证滚动、焦点和溢出。

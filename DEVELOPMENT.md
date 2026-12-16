@@ -120,7 +120,7 @@
 | PHP adapter | `lib/adapters/php/*.js` | 框架探测、路由解析、控制器解析、校验规则解析、响应结构解析 |
 | 扫描器 | `lib/scan.js` | 调用 adapter、合并结果、产出 `EndpointDescriptor[]` 与诊断信息 |
 | 指纹 | `lib/fingerprint.js` | 规范化 JSON → sha256 → 短哈希 |
-| 基线 | `lib/baseline.js` | 读写基线文件、原子写、版本迁移、按项目隔离 |
+| 基线 | `lib/baseline.js` | 读写基线文件、原子写、版本校验、按项目隔离 |
 | 差异 | `lib/diff.js` | 当前扫描结果 vs 基线 → `ChangeItem[]` |
 | 触发 | `lib/triggers/*.js` | 会话事件、turn 结束、文件监听、手动触发 |
 | 询问 | `lib/ask.js` | 生成询问文案、合并批次、记录忽略 |
@@ -584,7 +584,7 @@ fingerprint = sha256(canonical).slice(0, 8)
 
 用户确认时，插件必须已经知道：
 
-- 目标 `projectId`（配置里的，不在每次询问时传）；
+- 目标 `projectId`（由有效的目录绑定或本会话覆盖提供）；
 - 选中的 endpoint ids；
 - 覆盖策略（设置里的默认值，询问时可改）；
 - 影响预估：这些 id 在 Apifox 中是否已存在（若启用 export 预检则显示"将覆盖 N 个"）。
@@ -834,21 +834,19 @@ Content-Type: application/json
 | 键 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `enabled` | boolean | true | 总开关 |
-| `projectId` | number | — | Apifox 项目 ID |
+| `incrementalScan` | string | `auto` | auto / on / off / shadow |
 | `accessToken` | string | — | 仅设置页可写；优先读环境变量 |
 | `adapter` | string | `auto` | auto / php |
 | `include` | string[] | 见 §6.4 | 扫描范围 |
 | `exclude` | string[] | 见 §6.4 | 排除 |
 | `watch` | boolean | true | 是否启用 fs.watch |
-| `askOnChange` | boolean | true | 宿主提示开关，待确认状态始终可查询 |
-| `watchDebounceMs` | number | 1500 | 防抖，支持 300–10000 毫秒 |
-| `watchCooldownMs` | number | 600000 | 已送达提示的冷却时间，支持 60000–3600000 毫秒 |
+| `askOnChange` | boolean | false | 宿主提示开关，待确认状态始终可查询 |
+| `watchDebounceMs` | number | 400 | 防抖，支持 300–10000 毫秒 |
+| `watchCooldownMs` | number | 45000 | 已送达提示的冷却时间，支持 45000–3600000 毫秒 |
 | `watchMaxFiles` | number | 5000 | 符合规则的 PHP 文件监听预算，支持 1–5000 |
 | `overwriteBehavior` | string | `AUTO_MERGE` | 覆盖策略 |
-| `targetEndpointFolderId` | number | — | 目标目录 |
-| `targetSchemaFolderId` | number | — | 模型目录 |
-| `branchId` | number | — | 目标分支 |
-| `moduleId` | number | — | 目标模块 |
+
+项目 ID 取自有效绑定。`targetEndpointFolderId`、`targetSchemaFolderId`、`branchId`、`moduleId` 均由绑定记录中的 `target` 提供。未设置的字段使用 Apifox 默认目标。
 
 ### 11.2 Token 存储
 
@@ -891,17 +889,17 @@ Content-Type: application/json
   "files": ["lib/", "cordis.patch.yml", "README.md"],
   "keywords": ["dsh-plugin", "dsh", "deepseek-harness", "apifox", "openapi", "api-doc", "php"],
   "license": "MIT",
-  "engines": { "dsh": "^0.2.0-rc.1 || ^0.2.1-0 || ^0.2.2-0 || ^0.2.3-0 || >=0.3.0-0 <=0.3.0" },
+  "engines": { "dsh": "^0.3.0-rc.2" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "manifestVersion": 1,
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-plugin-manager"]
+      "inject": ["@deepseek-ai/dsh-client-connection","@deepseek-ai/dsh-client-locale","@deepseek-ai/dsh-client-ui-session-panel","@deepseek-ai/dsh-client-ui-sidebar-right","@deepseek-ai/dsh-client-ui-settings"]
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.2.0-rc.1 || ^0.2.1-0 || ^0.2.2-0 || ^0.2.3-0 || >=0.3.0-0 <=0.3.0",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
     "@deepseek-ai/schemastery": ">=3.18.4 <3.21.0"
   }
 }
@@ -1005,7 +1003,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。浏览
 | **M6 UI（可选）** | 侧边栏清单、勾选、确认 | 交互可用，无 iframe | 3–5 天 |
 | **M7 发布** | README 双语、npm 发布、awesome PR | npm 可安装；awesome 收录 | 1 天 |
 
-M0–M5 已实现。M4 已在 Apifox 测试项目验证 API 导入。M5 已在五个兼容宿主版本验证文件保存、待确认项查询和停止监听。
+M0–M5 已实现。M4 已在 Apifox 测试项目验证 API 导入。当前支持范围以 `engines.dsh` 为准，开发期只面向 DSH 0.3.x。
 
 ---
 

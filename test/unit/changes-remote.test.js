@@ -81,18 +81,18 @@ async function workbench(t, remove) {
   const service = createWorkbench({
     auto: () => ({ scopeFor: () => scope, snapshotFor: () => scan, refresh() {},
       autoStatus: () => ({ phase: 'ready', revision: 1 }) }),
-    projects: { getBinding: () => ({ workspaceRoot: workspace, revision: 1 }) },
+    projects: { getBinding: () => ({ workspaceRoot: workspace, revision: 1, id: config.projectId, localRoot: scope.root }) },
     publisher: { busy: () => false, context: () => ({ workspace, scope, ...scope, config: target }) },
     localConfig: () => target, scans: { request: () => structuredClone(scan), invalidate() {} }, storageHome: workspace,
     remote: { resolveRemote: () => [{ id: route.id, remoteId: 9, version: 'fixed' }], deleteRemote: remove },
   });
-  const call = (method, args) => service.request(method, { sessionId: 'test', projectId: config.projectId, revision: 1, ...args }, workspace);
+  const call = (method, args) => service.request(method, { sessionId: 'test', projectId: config.projectId, revision: 1, scopeKey: scope.key, ...args }, workspace);
   const read = async () => (await readBaseline(identity, { storageHome: workspace })).baseline;
   const list = () => call('changeList', { refresh: true });
-  const commit = async ({ id, version }) => {
-    const preview = await call('changePrepare', { action: 'delete', selected: [{ id, version }] });
+  const commit = async ({ items: [{ id, version }], version: expectedVersion }) => {
+    const preview = await call('changePrepare', { expectedVersion, action: 'delete', selected: [{ id, version }] });
     assert.ok(preview.ok, JSON.stringify(preview));
-    return call('changeCommit', { planId: preview.plan.planId });
+    return call('changeCommit', { expectedVersion, planId: preview.plan.planId });
   };
   return { list, commit, read, route, scan };
 }
@@ -104,7 +104,7 @@ test('删除最后一个接口失败保留确认，仅能显式重试删除，�
   assert.equal(before.counts.total, 1);
   assert.equal(before.counts.pending, 1);
   assert.equal(before.counts.removed, 1);
-  assert.equal((await commit(before.items[0])).code, 'DELETE_FAILED');
+  assert.equal((await commit(before)).code, 'DELETE_FAILED');
   const failure = await read();
   assert.equal(failure.attempts[route.id].fingerprint, `removed:${failure.confirmations[route.id].fingerprint}`);
   const retry = await list();
@@ -116,7 +116,7 @@ test('删除最后一个接口失败保留确认，仅能显式重试删除，�
   assert.equal(item.kind, 'failed');
   assert.equal(item.underlyingKind, 'removed');
   assert.ok(item.canDelete && item.canIgnore && !item.canSync);
-  assert.deepEqual((await commit(item)).deleted, ids);
+  assert.deepEqual((await commit(retry)).deleted, ids);
   const done = await read();
   assert.equal(done.meta.hasPublished, true);
   assert.deepEqual(done.meta.initialIds, []);
@@ -131,7 +131,7 @@ test('删除时远端身份不匹配转为不确定，保留确认并阻止进�
   const { commit, list, read, route } = await workbench(t, () => {
     throw Object.assign(new Error(), { code: 'REMOTE_MISMATCH' });
   });
-  assert.equal((await commit((await list()).items[0])).code, 'REMOTE_MISMATCH');
+  assert.equal((await commit(await list())).code, 'REMOTE_MISMATCH');
   const { items, counts } = await list();
   assert.equal(counts.uncertain, 1);
   assert.equal(counts.pending, 0);

@@ -20,7 +20,7 @@ function register(sidebar, tabs) {
   const api = {};
   const dispose = load('client.session-picker.js').registerSessionPicker({
     effect: (fn) => fn(), locale: { register() {}, bind: () => (key) => key },
-    get: (key) => ({ sidebarRight: sidebar, sidebarRightTabs: tabs })[key],
+    sidebarRight: sidebar, sidebarRightTabs: tabs,
     slots: { inject: (_, fn) => fn(), register(options, body) {
       if (options.name === 'sidebar.right.pane.tab') pane = { key: options.key, body };
     } },
@@ -66,14 +66,12 @@ test('workbench uses a single native tab, with isolated state per session, bindi
   assert.equal(api.openWorkspace, undefined);
 });
 
-test('missing and unavailable sidebar services keep the modal entry usable', () => {
-  for (const [sidebar, tabs] of [[undefined, undefined], [{ mounted: { getSnapshot: () => 'a' },
-    openContent() { throw new Error('unmounted'); } }, { register() {} }]]) {
-    const { api, dispose } = register(sidebar, tabs);
-    assert.equal(api.openWorkspace({ route }), false);
-    assert.equal(typeof api.NoticeView, 'function');
-    dispose();
-  }
+test('unmounted sidebar cannot open another session or fall back to a second workbench', () => {
+  const { api, dispose } = register({ mounted: { getSnapshot: () => 'a' },
+    openContent() { throw new Error('unmounted'); } }, { register() {} });
+  assert.equal(api.openWorkspace({ route }), false);
+  assert.equal(api.NoticeView, undefined);
+  dispose();
 });
 
 test('large response schemas render in groups and preserve required and falsy values', () => {

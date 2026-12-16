@@ -25,8 +25,13 @@ function execution(cwd, id, metadata = {}) {
   return { agent: { session: { header: { cwd, id, ...metadata } } } };
 }
 
+function boundWatchConfig(projectId, config) {
+  return { ...resolveWatchConfig(config), projectId };
+}
+
 function upload(exec, storage, projectId, id, failed = false) {
-  return runSync({ endpointIds: [id], confirm: true }, resolveSyncConfig({ projectId, accessToken: 'test-watch-token' }, {}), exec, {
+  const config = { ...resolveSyncConfig({ accessToken: 'test-watch-token' }, {}), projectId };
+  return runSync({ endpointIds: [id], confirm: true }, config, exec, {
     ...storage,
     fetchImpl: async () => ({
       ok: true, status: 200,
@@ -42,7 +47,7 @@ test('保存合并检测，忽略后保留未发布，失败独立计数，停�
   const exec = execution(projectRoot, 'session-1');
   const storage = { storageHome: home };
   let enabled = true;
-  const readConfig = () => resolveWatchConfig({ projectId: 5451, watch: enabled, askOnChange: true, watchDebounceMs: 300 });
+  const readConfig = () => boundWatchConfig(5451, { watch: enabled, askOnChange: true, watchDebounceMs: 300 });
   const delivered = [];
   let paused = false;
   const notifier = { available: true, async notify(owner, payload) { delivered.push({ owner, payload }); return true; } };
@@ -155,7 +160,7 @@ test('唯一已确认接口本地删除后监测到一项日常变更', async (t
   await writeFile(route, header + "Route::get('/only', [AssetController::class, 'index']);\n");
   const exec = execution(cwd, 'session');
   const storage = { storageHome: home };
-  const config = resolveWatchConfig({ projectId: 35 });
+  const config = boundWatchConfig(35);
   const watcher = createWatchTools({}, () => config, storage);
   t.after(async () => { watcher.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
   assert.equal((await runDiff({}, config, exec, storage)).initialized, true);
@@ -190,7 +195,7 @@ test('自动监听首轮补扫初始化窗口中的修改，不调用模型、�
   const root = '业务目录';
   const project = join(workspace, root);
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), project, { recursive: true });
-  const config = resolveWatchConfig({ projectId: 31, watchDebounceMs: 300 });
+  const config = boundWatchConfig(31, { watchDebounceMs: 300 });
   const sessionId = 'auto-1';
   const exec = execution(workspace, sessionId);
   const storage = { storageHome: workspace };
@@ -248,7 +253,7 @@ test('自动监听支持取消、换绑、分支变化和停用，不遗留旧�
   const head = join(workspace, '.git', 'HEAD');
   await writeFile(head, 'ref: refs/heads/main\n');
   let enabled = true;
-  const watcher = createWatchTools({}, () => resolveWatchConfig({ projectId: 99, watch: enabled }), {
+  const watcher = createWatchTools({}, () => boundWatchConfig(99, { watch: enabled }), {
     storageHome: workspace, watcherOptions: { minIntervalMs: 10 },
   });
   t.after(async () => {
@@ -282,7 +287,7 @@ test('同一目录三会话共享一次保存扫描，手动进度隔离，暂�
   const home = await mkdtemp(join(tmpdir(), 'apifox-pool-'));
   const project = join(home, 'api');
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), project, { recursive: true });
-  const configs = new Map(['a', 'b'].map((owner, i) => [owner, resolveWatchConfig({ projectId: i + 1, watchDebounceMs: 300 })]));
+  const configs = new Map(['a', 'b'].map((owner, i) => [owner, boundWatchConfig(i + 1, { watchDebounceMs: 300 })]));
   configs.set('c', configs.get('b'));
   const a = execution(project, 'a');
   const b = execution(project, 'b');
@@ -356,7 +361,7 @@ test('不同目录独立运行，队列按目录 FIFO 接续并跳过已解绑�
   const home = await mkdtemp(join(tmpdir(), 'apifox-watch-wait-'));
   for (const root of ['one', 'two', 'skip', 'three', 'four']) await mkdir(join(home, root));
   const active = [];
-  const watcher = createWatchTools({}, () => resolveWatchConfig({ projectId: 1 }), {
+  const watcher = createWatchTools({}, () => boundWatchConfig(1), {
     storageHome: home, maxActiveRoots: 2,
     watcherOptions: { minIntervalMs: 10 },
   });

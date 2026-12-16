@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { initialize } from '../../lib/auto/initialize.js';
 import { runDiff } from '../../lib/baseline-tools.js';
-import { resolveBaselineConfig, resolveStoragePaths } from '../../lib/config.js';
+import { resolvePreviewConfig, resolveStoragePaths } from '../../lib/config.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
 import { scanProject } from '../../lib/scan.js';
 
@@ -20,7 +20,7 @@ async function fixture(t) {
   const source = join(workspace, root);
   await mkdir(storageHome);
   await cp(fileURLToPath(new URL('../fixtures/laravel-basic', import.meta.url)), source, { recursive: true });
-  const config = resolveBaselineConfig({ projectId: 42 });
+  const config = { ...resolvePreviewConfig(), projectId: 42 };
   const { key } = await resolveBaselineIdentity(source, config);
   const directory = resolveStoragePaths(storageHome).baselinesDir;
   const exec = { agent: { session: { header: { cwd: workspace } } } };
@@ -43,7 +43,7 @@ test('共享快照用于首次初始化，已建基准不再请求解析，错�
     assert.equal(config, p.config);
     return scan;
   });
-  assert.equal((await p.init({ scanShared })).observed, 9);
+  assert.equal((await p.init({ scanShared })).counts.unpublished, 9);
   assert.equal((await p.init({ scanShared })).initialized, false);
   assert.equal(scanShared.mock.callCount(), 1);
 });
@@ -64,9 +64,9 @@ test('自动建库和手动差异并发时只提交一次，重开不刷新文�
   await writeFile(p.route, '<?php function broken( {');
   const reused = await p.init();
   assert.equal(reused.initialized, false);
-  assert.equal(reused.observed, 9);
-  assert.equal(reused.synced, 0);
-  assert.equal(reused.pending, 9);
+  assert.equal(reused.counts.unpublished, 9);
+  assert.equal(reused.counts.synced, 0);
+  assert.equal(reused.counts.pending, 9);
   assert.deepEqual(await readFile(p.file), bytes);
   assert.equal((await stat(p.file)).mtimeMs, mtime);
   assert.equal(fetch.mock.callCount(), 0);
@@ -101,6 +101,6 @@ test('提交前绑定已失效时移除暂存文件和锁，重试可重新建�
   assert.deepEqual(await readdir(p.directory), []);
   const initial = await p.init();
   assert.equal(initial.initialized, true);
-  assert.equal(initial.observed, 9);
-  assert.equal(initial.synced, 0);
+  assert.equal(initial.counts.unpublished, 9);
+  assert.equal(initial.counts.synced, 0);
 });

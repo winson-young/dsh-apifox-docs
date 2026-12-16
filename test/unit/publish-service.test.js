@@ -34,6 +34,8 @@ async function fixture(t, respond, remote) {
     on(name, fn) { events.set(name, fn); },
     tools: { register(tool) { registered.set(tool.name, tool); } },
     connection: { rpc: { handle(path, fn) { dispatch = fn; return () => {}; } } },
+    sessions: { get: () => undefined, list: () => [] },
+    sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
   };
   const unload = () => { for (const fn of cleanups.splice(0).reverse()) fn(); };
@@ -48,7 +50,7 @@ async function fixture(t, respond, remote) {
     return { ok: true, status: 200, text: async () => JSON.stringify({ data: { counters: { endpointCreated: count }, errors: [] } }) };
   } };
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote });
-  assert.equal((await call('bind', { projectId: 7, previousProjectId: null })).bindingSaved, true);
+  assert.equal((await call('bind', { mode: 'directory', revision: null, projectId: 7, previousProjectId: null })).bindingSaved, true);
   await until(status, (s) => s.phase === 'ready');
   return { call, status, cwd, requests: () => requests };
 }
@@ -60,7 +62,7 @@ test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
   await appendFile(join(cwd, 'api/config/route.php'), "\nRoute::get('/extra', [AssetController::class, 'index']);\n");
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
   const second = await call('publishPlan');
-  assert.ok((await call('bind', { projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved);
+  assert.ok((await call('bind', { mode: 'directory', projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved);
   assert.equal((await call('publishConfirm', { planId: second.plan.planId })).code, 'PLAN_CHANGED');
   assert.equal(requests(), 0);
 });
@@ -73,14 +75,14 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   const reply = await call('publishConfirm', { planId: plan.planId });
   assert.ok(reply.ok, JSON.stringify(reply));
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
-  const first = await until(status, (s) => s.job?.phase === 'partial' && s.synced === 4);
+  const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 4);
   assert.equal(first.job.failed, 2);
   assert.equal(first.canRetryUpload, true);
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
   const retry = await call('publishPlan', { retry: true });
   assert.equal(retry.plan.total, 2);
   assert.ok((await call('publishConfirm', { planId: retry.plan.planId })).ok);
-  await until(status, (s) => s.job?.phase === 'completed' && s.synced === 6);
+  await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 6);
   assert.equal(requests(), 4);
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
 });
@@ -89,11 +91,11 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   const { call, status, requests } = await fixture(t, (n) => n >= 3 ? 1 : 2);
   const { plan } = await call('publishPlan');
   await call('publishConfirm', { planId: plan.planId });
-  const first = await until(status, (s) => s.job?.phase === 'partial' && s.synced === 4);
+  const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 4);
   assert.equal(first.canRetryUpload, false);
   assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
   const { revision } = first;
-  const list = await call('changeList', { revision, kind: 'failed' });
+  const list = await call('changeList', { revision, scopeKey: first.scopeKey, kind: 'failed' });
   const selected = list.items.map(({ id, version }) => ({ id, version }));
   assert.equal(selected.length, 2);
   assert.ok(list.items.every((row) => row.uncertainResult && !row.canSync && row.canRetryVerified));
@@ -106,7 +108,7 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   assert.equal(retry.plan?.verifiedRemote, true, JSON.stringify(retry));
   assert.equal(requests(), 3);
   assert.ok((await call('changeCommit', { ...context, planId: retry.plan.planId })).ok);
-  const after = await until(status, (s) => s.job?.phase === 'completed' && s.synced === 5);
+  const after = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 5);
   assert.equal(after.counts.failed, 1);
   assert.equal(requests(), 4);
 });
@@ -119,11 +121,11 @@ test('首次上传期间新增的接口只进入日常变更', async (t) => {
   const { plan } = await api.call('publishPlan');
   assert.ok((await api.call('publishConfirm', { planId: plan.planId })).ok);
   const result = await until(api.status, (s) => s.job?.phase === 'completed' && s.counts?.added === 1);
-  assert.equal(result.synced, 6);
+  assert.equal(result.counts.synced, 6);
   assert.equal(result.counts.unpublished, 0);
   assert.equal(result.counts.pending, 1);
   assert.equal((await api.call('publishPlan')).code, 'NO_ENDPOINTS');
-  const list = await api.call('changeList', { revision: result.revision, kind: 'added' });
+  const list = await api.call('changeList', { revision: result.revision, scopeKey: result.scopeKey, kind: 'added' });
   assert.deepEqual(list.counts, result.counts);
   assert.deepEqual(list.items.map((item) => item.id), ['GET /extra']);
   assert.equal(api.requests(), 3);
@@ -156,20 +158,23 @@ async function publishInitial(call, status) {
   assert.equal(plan.total, 6);
   assert.deepEqual(plan.counts, (await status()).counts);
   assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
-  await until(status, (s) => s.job?.phase === 'completed' && s.synced === 6);
+  await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 6);
 }
 
 test('工作台只发布勾选项，未选变化不影响确认，已选变化、重复提交和旧绑定均拒绝', async (t) => {
   const { call, status, cwd, requests } = await fixture(t, (n) => n <= 3 ? 2 : 1);
   await publishInitial(call, status);
-  const { revision } = await status();
-  const request = (name, args = {}) => call(name, { revision, ...args });
+  const { revision, scopeKey } = await status();
+  let expectedVersion;
+  const request = (name, args = {}) => call(name, { revision, scopeKey,
+    ...(name !== 'changeList' && { expectedVersion }), ...args });
   const add = (path) => appendFile(join(cwd, 'api/config/route.php'), `
 Route::get('/${path}', [AssetController::class, 'index']);
 `);
   await add('first');
   const list = await request('changeList', { refresh: true, kind: 'added' });
   assert.ok(list.ok, JSON.stringify(list));
+  expectedVersion = list.version;
   const item = list.items.find((row) => row.id === 'GET /first');
   assert.ok(item?.canSync);
   const selected = [{ id: item.id, version: item.version }];
@@ -185,31 +190,32 @@ Route::get('/${path}', [AssetController::class, 'index']);
   const result = await confirm(stale.plan.planId);
   assert.ok(result.ok, JSON.stringify(result));
   assert.equal((await confirm(stale.plan.planId)).code, 'PLAN_CHANGED');
-  await until(status, (s) => s.job?.phase === 'completed' && s.synced === 7);
+  await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 7);
   assert.equal(requests(), 4);
   const remaining = await request('changeList', { kind: 'added' });
   assert.deepEqual(remaining.items.map((x) => x.id), ['GET /second']);
+  expectedVersion = remaining.version;
   selected[0] = { id: remaining.items[0].id, version: remaining.items[0].version };
   const next = await prepare();
   const route = join(cwd, 'api/config/route.php');
   await writeFile(route, (await readFile(route, 'utf8')).replace('/second', '/third'));
   assert.equal((await confirm(next.plan.planId)).code, 'PLAN_CHANGED');
   assert.equal(requests(), 4);
-  assert.ok((await call('bind', { projectId: null, previousProjectId: 7, revision })).bindingSaved);
+  assert.ok((await call('bind', { mode: 'directory', projectId: null, previousProjectId: 7, revision })).bindingSaved);
   assert.equal((await request('changeList')).ok, false);
 });
 
 test('工作台批量忽略与解除不上传', async (t) => {
   const { call, cwd, status, requests } = await fixture(t, () => 2);
   await publishInitial(call, status);
-  const { revision } = await status();
+  const { revision, scopeKey } = await status();
   await appendFile(join(cwd, 'api/config/route.php'), "\nRoute::get('/sample', [AssetController::class, 'index']);\n");
   for (const [kind, action] of [['added', 'ignore'], ['ignored', 'unignore']]) {
-    const { items } = await call('changeList', { revision, kind, refresh: true });
+    const { items, version: expectedVersion } = await call('changeList', { revision, scopeKey, kind, refresh: true });
     assert.equal(items.length, 1);
     const { id, version } = items[0];
-    const { plan } = await call('changePrepare', { revision, action, selected: [{ id, version }] });
-    const result = await call('changeCommit', { revision, planId: plan.planId });
+    const { plan } = await call('changePrepare', { revision, scopeKey, expectedVersion, action, selected: [{ id, version }] });
+    const result = await call('changeCommit', { revision, scopeKey, expectedVersion, planId: plan.planId });
     assert.ok(result.ok, JSON.stringify(result));
     await until(status, (s) => s.phase === 'ready');
   }
@@ -223,7 +229,7 @@ test('工作台精确删除仅结算已确认的远端 ID', async (t) => {
     async deleteRemote(config, item) { calls.push(item.remoteId); return calls.length === 1; },
   };
   const { call, cwd, status } = await fixture(t, () => 2, remote);
-  const { revision } = await status();
+  const { revision, scopeKey } = await status();
   const route = join(cwd, 'api/config/route.php');
   const source = (await readFile(route, 'utf8')).split('Route::get(getenv')[0];
   await writeFile(route, source + ["Route::get('/first', [AssetController::class, 'index']);",
@@ -231,21 +237,21 @@ test('工作台精确删除仅结算已确认的远端 ID', async (t) => {
   const initial = await call('publishPlan');
   assert.equal(initial.plan.total, 8);
   assert.ok((await call('publishConfirm', { planId: initial.plan.planId })).ok);
-  await until(status, (s) => s.job?.phase === 'completed' && s.synced === 8);
+  await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 8);
   await writeFile(route, source);
-  const list = await call('changeList', { revision, refresh: true, kind: 'removed' });
+  const list = await call('changeList', { revision, scopeKey, refresh: true, kind: 'removed' });
   assert.ok(list.items.every((row) => row.canDelete));
   assert.equal(list.total, 2, JSON.stringify(list));
   assert.deepEqual((await status()).counts, list.counts);
   const selected = list.items.map(({ id, version }) => ({ id, version }));
-  const { plan } = await call('changePrepare', { revision, action: 'delete', selected });
+  const { plan } = await call('changePrepare', { revision, scopeKey, expectedVersion: list.version, action: 'delete', selected });
   assert.deepEqual(calls, []);
-  const outcome = await call('changeCommit', { revision, planId: plan.planId });
+  const outcome = await call('changeCommit', { revision, scopeKey, expectedVersion: list.version, planId: plan.planId });
   assert.deepEqual(calls, [100, 101]);
   assert.deepEqual(outcome.deleted, [selected[0].id]);
   assert.deepEqual(outcome.remaining, [selected[1].id]);
   await until(status, (s) => s.phase === 'ready');
-  const remaining = await call('changeList', { revision, kind: 'failed' });
+  const remaining = await call('changeList', { revision, scopeKey, kind: 'failed' });
   assert.equal(remaining.counts.removed, 0);
   assert.equal(remaining.counts.failed, 1);
   assert.equal((await status()).canRetryUpload, false);

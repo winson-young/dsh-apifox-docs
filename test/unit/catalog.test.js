@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { scanScope } from '../../lib/auto/initialize.js';
-import { buildView, listView } from '../../lib/changes/view.js';
+import { listView } from '../../lib/changes/catalog.js';
+import { buildView } from '../../lib/changes/view.js';
 import { snapshot } from '../../lib/ledger.js';
 
 const when = '2026-09-10T09:00:00.000Z';
@@ -28,7 +29,7 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   const options = { methods: ['post'], states: ['added'], controller: '用户controller', tag: 'demo' };
   for (const query of ['\u0000POst //路径', '用\r户订单', '用户Controller', 'SHOW', '图书', 'app\\用户']) {
     const result = catalog(view, { ...options, query });
-    assert.equal(result.matchedTotal, 1, query);
+    assert.equal(result.total, 1, query);
     assert.equal(result.items[0].id, a.id);
     assert.equal(result.counts.total, 3);
     assert.equal(result.safeSelection.length, 2);
@@ -39,11 +40,10 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   }
   assert.equal(catalog(view, { query: '[.*]' }).total, 0);
   assert.equal(catalog(view).total, 2);
-  assert.equal(catalog(view, { view: 'all' }).total, 3);
-  assert.equal(catalog(view, { view: 'pending' }).total, view.counts.changed);
   assert.equal(catalog(view, { states: ['removed'] }).items[0].id, gone.id);
   assert.equal(catalog(view, { query: '🐈'.repeat(200) }).total, 0);
-  for (const args of [{ query: 'x'.repeat(201) }, { sort: 'bogus' }, { limit: 0 }, { limit: 51 }, { page: -1 },
+  for (const args of [{ page: 2 }, { expectedRevision: 'stale' }, { view: 'all' },
+    { query: 'x'.repeat(201) }, { sort: 'bogus' }, { limit: 0 }, { limit: 51 },
     { cursor: '[' }, { states: ['none'] }, { methods: 'GET' }, { controller: [] }, { tag: {} }]) {
     assert.throws(() => catalog(view, args), { code: 'INVALID_TARGET' });
   }
@@ -74,7 +74,7 @@ test('300 项按三种排序逐页读取，游标绑定筛选、作用域和版�
   assert.equal(safeSelection.length, 300);
   const selected = [safeSelection[0], safeSelection.at(-1)];
   assert.equal(catalog(view, { cursor, selected }).validSelected.length, 2);
-  for (const args of [{ scopeKey: 'other' }, { expectedRevision: 'stale' }, { cursor, query: 'new' }, { cursor, sort: 'state' }]) {
+  for (const args of [{ scopeKey: 'other' }, { cursor, query: 'new' }, { cursor, sort: 'state' }]) {
     assert.throws(() => catalog(view, args), { code: 'PLAN_CHANGED' });
   }
   endpoints.find((item) => item.id === selected[1].id).summary = 'changed';

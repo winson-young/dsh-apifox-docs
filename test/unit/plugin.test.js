@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { apply, Config } from '../../lib/index.js';
-import { describeConfig, resolveConfig, resolveStoragePaths } from '../../lib/config.js';
+import { describeConfig, resolveConfig, resolvePreviewConfig, resolveStoragePaths, resolveSyncConfig, resolveWatchConfig } from '../../lib/config.js';
+import { TARGET_FIELDS } from '../../lib/project-identity.js';
 import { createLogger } from '../../lib/log.js';
 
 const host = () => {
@@ -23,12 +24,18 @@ test('配置默认值、路径和数组副本与文档一致', () => {
   assert.equal(resolveStoragePaths('example').previewDir, join('example', '.dsh', 'apifox-docs', 'preview'));
 });
 
-test('配置校验字段类型及 ID，并按宿主环境变量优先读取令牌', () => {
-  assert.throws(() => resolveConfig({ projectId: '2' }, {}), /projectId/);
-  assert.throws(() => resolveConfig({ projectId: 0 }, {}), /projectId/);
-  assert.throws(() => resolveConfig({ projectId: 1.5 }, {}), /projectId/);
+test('全局配置仅投影已声明字段，目录目标字段不会被读取', () => {
+  const raw = Object.fromEntries(TARGET_FIELDS.map((key) => [key, { get() { assert.fail(key); } }]));
+  const settings = [resolveConfig(raw, {}), resolvePreviewConfig(raw), resolveSyncConfig(raw, {}), resolveWatchConfig(raw)];
+  for (const key of TARGET_FIELDS) {
+    assert.equal(Object.hasOwn(Config.dict, key), false);
+    for (const value of settings) assert.equal(Object.hasOwn(value, key), false);
+  }
+});
+
+test('配置校验字段类型并按宿主环境变量优先读取令牌', () => {
   assert.throws(() => resolveConfig({ adapter: 'java' }, {}), /adapter/);
-  const raw = { projectId: 2, accessToken: 'local-test-token' };
+  const raw = { accessToken: 'local-test-token' };
   assert.equal(resolveConfig(raw, { APIFOX_ACCESS_TOKEN: ' env-test-token ' }).accessToken, 'env-test-token');
   assert.equal(resolveConfig(raw, { APIFOX_ACCESS_TOKEN: '   ' }).accessToken, 'local-test-token');
   assert.equal(Config.dict.accessToken.meta.role, 'secret');
@@ -58,7 +65,7 @@ test('七项工具可注册，未配置时拒绝同步，且要求确认', async
   assert.equal(result.code, 'CONFIG_MISSING');
   const baseline = await tools.get('apifox_docs_baseline').execute({ action: 'show' });
   assert.equal(baseline.ok, true);
-  assert.equal(typeof baseline.baseline.endpoints, 'number');
+  assert.equal(typeof baseline.baseline.counts.total, 'number');
   await assert.rejects(sync.execute({ endpointIds: ['GET /test'] }), /confirm/);
   await assert.rejects(sync.execute({ endpointIds: ['GET /test'], confirm: false }), /confirm/);
   assert.equal((await sync.execute({ endpointIds: [], confirm: true })).code, 'INVALID_ENDPOINT_IDS');

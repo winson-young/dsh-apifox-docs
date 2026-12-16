@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { scanScope } from '../../lib/auto/initialize.js';
-import { buildView, listView } from '../../lib/changes/view.js';
+import { listView } from '../../lib/changes/catalog.js';
+import { buildView } from '../../lib/changes/view.js';
 import { snapshot } from '../../lib/ledger.js';
 
 const route = (path, fields = {}) => ({
@@ -30,7 +31,7 @@ test('只读列表分页搜索覆盖全部状态，日常清单排除已同步�
   addConfirmation(state);
   const view = buildView(state);
   const first = listView(view, { kind: 'catalog' });
-  const second = listView(view, { kind: 'catalog', page: 2 });
+  const second = listView(view, { kind: 'catalog', cursor: first.nextCursor });
   assert.equal(first.total, 23);
   assert.equal(first.items.length, 20);
   assert.equal(second.items.length, 3);
@@ -151,7 +152,7 @@ test('跨页搜索和选择去重，版本相同不重发列表，不透传原�
   const view = buildView(state);
   const first = listView(view);
   assert.equal(first.items.length, 20);
-  assert.equal(listView(view, { page: 2 }).items.length, 3);
+  assert.equal(listView(view, { cursor: first.nextCursor }).items.length, 3);
   assert.equal(listView(view, { query: ' GET /API/0 ' }).total, 10);
   assert.equal(listView(view, { query: 'users.php' }).total, 23);
   const selected = [first.items[0], first.items[0], view.items[22]];
@@ -161,7 +162,7 @@ test('跨页搜索和选择去重，版本相同不重发列表，不透传原�
   assert.equal(result.counts.total, 24);
   assert.equal(result.counts.added, 23);
   assert.equal(result.allCount, 23);
-  assert.equal(listView(view, { kind: 'removed', page: 2 }).counts, first.counts);
+  assert.equal(listView(view, { kind: 'removed' }).counts, first.counts);
   assert.deepEqual(result.validSelected, [selection(first.items[0]), selection(view.items[22])]);
   assert.doesNotMatch(JSON.stringify(result), /private-|framework|endpoint/);
   const same = listView(view, { selected, knownVersion: result.version });

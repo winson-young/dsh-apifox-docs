@@ -35,6 +35,8 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
     on(name, fn) { events.set(name, fn); },
     tools: { register(tool) { registered.set(tool.name, tool); } },
     connection: { rpc: { handle(path, fn) { dispatch = fn; return () => {}; } } },
+    sessions: { get: () => undefined, list: () => [] },
+    sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
   };
   const unload = () => { for (const fn of cleanups.splice(0).reverse()) fn(); };
@@ -43,7 +45,7 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', ...args }, undefined, { principal: { kind: 'owner' } })).value;
   const status = () => call('autoStatus');
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, options);
-  assert.equal((await call('bind', { projectId: 7, previousProjectId: null })).bindingSaved, true);
+  assert.equal((await call('bind', { mode: 'directory', revision: null, projectId: 7, previousProjectId: null })).bindingSaved, true);
   const { baselinesDir } = resolveStoragePaths(home);
   const file = await until(() => readdir(baselinesDir).catch(() => []), (files) => files.some((s) => s.endsWith('.json')));
   const snapshot = join(baselinesDir, file.find((s) => s.endsWith('.json')));
@@ -51,11 +53,11 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const state = await until(status, (s) => s.phase === 'ready');
   assert.equal(state.code, 'WATCH_DISABLED');
   assert.equal(state.root, 'api');
-  assert.equal(state.unpublished, 9);
-  assert.equal(state.pending, 9);
-  assert.equal(state.changed, 0);
-  assert.equal(state.counts.pending, state.pending);
-  assert.equal(state.synced, 0);
+  assert.equal(state.counts.unpublished, 9);
+  assert.equal(state.counts.pending, 9);
+  assert.equal(state.counts.changed, 0);
+  assert.equal(Object.hasOwn(state, 'pending'), false);
+  assert.equal(state.counts.synced, 0);
   const scan = await registered.get('apifox_docs_scan').execute({}, { agent: { session: { header: { id: 'one', cwd } } } });
   assert.equal(scan.framework, 'laravel');
   unload();
@@ -73,7 +75,7 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   await until(status, (s) => s.phase === 'watching');
   events.get('session/created')({ header: { id: 'one', cwd } });
   await until(status, (s) => s.phase === 'watching');
-  assert.equal((await call('bind', { projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved, true);
+  assert.equal((await call('bind', { mode: 'directory', projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved, true);
   assert.equal((await status()).phase, 'unbound');
 });
 
@@ -89,6 +91,8 @@ test('通过主会话 RPC 主动检查，合并连续请求，失败保留结果
     effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
     tools: { register(tool) { tools.set(tool.name, tool); } },
     connection: { rpc: { handle(_, handler) { dispatch = handler; return () => {}; } } },
+    sessions: { get: () => undefined, list: () => [] },
+    sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
   };
   t.after(async () => {
@@ -107,7 +111,7 @@ test('通过主会话 RPC 主动检查，合并连续请求，失败保留结果
   const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args },
     AbortSignal.timeout(5000), { principal: { kind: 'owner' } })).value;
   const status = () => call('autoStatus');
-  await call('bind', { previousProjectId: null });
+  await call('bind', { mode: 'directory', revision: null, previousProjectId: null });
   const initial = await until(status, (state) => state.phase === 'ready');
   const { revision } = initial;
   const check = () => call('checkNow', { revision });
@@ -156,6 +160,8 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
     effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
     tools: { register(tool) { tools.set(tool.name, tool); } },
     connection: { rpc: { handle(_, fn) { dispatch = fn; return () => {}; } } },
+    sessions: { get: () => undefined, list: () => [] },
+    sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
   };
   const unload = async () => { for (const fn of effects.splice(0).reverse()) await fn(); };
@@ -169,7 +175,7 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   const call = async (id, method = 'autoStatus', args = {}) => (await dispatch(method,
     { sessionId: String(id), projectId: id, ...args }, new AbortController().signal, { principal: { kind: 'owner' } })).value;
   const both = (check) => Promise.all([1, 2].map((id) => until(() => call(id), check)));
-  const saved = await call(1, 'bind', { previousProjectId: null });
+  const saved = await call(1, 'bind', { mode: 'directory', revision: null, previousProjectId: null });
   const override = await call(2, 'bind', { mode: 'session-override', previousProjectId: 1, revision: saved.binding.revision });
   assert.equal(override.binding.id, 2);
   // 初始化也会设置 lastCheckedAt。等两次订阅都完成初扫，再单独测量一次保存。
@@ -178,23 +184,23 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   const add = (n) => appendFile(route, `\nRoute::get('/extra${n}', [AssetController::class, 'index']);\n`);
   const before = scans;
   await add(1);
-  const [updated] = await both((s) => s.pending === a.pending + 1);
-  assert.equal(updated.counts.unpublished, updated.pending);
-  assert.equal(updated.changed, 0);
+  const [updated] = await both((s) => s.counts?.pending === a.counts.pending + 1);
+  assert.equal(updated.counts.unpublished, updated.counts.pending);
+  assert.equal(updated.counts.changed, 0);
   assert.equal(scans - before, 1);
   const paused = await call(1, 'pauseWatch', { revision: a.revision });
   assert.equal(paused.phase, 'paused');
   await add(2);
-  await until(() => call(2), (s) => s.pending === a.pending + 2);
-  assert.equal((await call(1)).pending, updated.pending);
+  await until(() => call(2), (s) => s.counts?.pending === a.counts.pending + 2);
+  assert.equal((await call(1)).counts.pending, updated.counts.pending);
   await unload(); load();
   await until(() => call(1), (s) => s.phase === 'paused');
-  await until(() => call(2), (s) => s.pending === a.pending + 2 && s.projectId === 1);
+  await until(() => call(2), (s) => s.counts?.pending === a.counts.pending + 2 && s.projectId === 1);
   const exec = { agent: { session: { header: { id: '1', cwd } } } };
   assert.equal((await tools.get('apifox_docs_watch').execute({ action: 'start' }, exec)).ok, false);
   assert.equal((await call(1, 'resumeWatch', { revision: a.revision })).code, 'BINDING_CHANGED');
   await call(1, 'resumeWatch', { revision: paused.revision });
-  await both((s) => s.phase === 'watching' && s.pending === a.pending + 2);
+  await both((s) => s.phase === 'watching' && s.counts?.pending === a.counts.pending + 2);
 });
 
 test('初始化、复用和刷新只保存内存原始扫描，监听替换引用，过期回调无效', async (t) => {
@@ -223,7 +229,7 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
     assert.equal(service.snapshotFor('a'), scans.at(-1));
     assert.equal(service.autoStatus('a').scan, undefined);
     assert.equal(service.autoStatus('a').counts.pending, 9);
-    assert.equal(service.autoStatus('a').pending, 9);
+  assert.equal(Object.hasOwn(service.autoStatus('a'), 'pending'), false);
   }
   const state = { counts: service.autoStatus('a').counts, watching: true };
   config.watchEnabled = true;
@@ -235,7 +241,7 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
   publish(state, scans[0]);
   assert.equal(service.snapshotFor('a'), scans[0]);
   publish({ waiting: true, pending: 0 });
-  assert.equal(service.autoStatus('a').pending, 9, '排队事件不能用其他字段覆盖统一计数');
+  assert.equal(service.autoStatus('a').counts.pending, 9, '排队事件不能用其他字段覆盖统一计数');
   publish(state, scans[1]);
   assert.equal(service.snapshotFor('a'), scans[1]);
   service.afterTool('a', '.', 'reset');

@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
-import { resolveBaselineConfig, resolveWatchConfig } from '../../lib/config.js';
 
 const exec = promisify(execFile);
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
@@ -42,7 +41,7 @@ function withoutGit(root, options) {
   return resolveBaselineIdentity(root, { ...options, git: join(root, 'missing-baseline-git') });
 }
 
-test('模块与两类目录参与身份隔离，配置投影保留实际目标', async (t) => {
+test('模块与两类目录参与实际目标身份隔离', async (t) => {
   const root = await workspace(t);
   const defaults = { projectId: 11, branchId: 22 };
   const keys = new Set([(await withoutGit(root, defaults)).key]);
@@ -51,9 +50,6 @@ test('模块与两类目录参与身份隔离，配置投影保留实际目标',
     const target = await withoutGit(root, config);
     assert.equal(target[field], 42);
     keys.add(target.key);
-    for (const project of [resolveBaselineConfig(config), resolveWatchConfig(config)]) {
-      assert.deepEqual(await withoutGit(root, project), target);
-    }
   }
   assert.equal(keys.size, 4);
 });

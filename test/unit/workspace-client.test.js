@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { listView } from '../../lib/changes/view.js';
+import { listView, selectSafe, filterOptions as options } from '../../lib/changes/catalog.js';
 
 const source = readFileSync(new URL('../../lib/client.changes.js', import.meta.url), 'utf8');
 function load(overrides = {}) {
@@ -16,13 +16,16 @@ const row = (id, kind = 'added') => ({ id, method: 'GET', path: `/${id}`, versio
   canSync: ['added', 'modified', 'unpublished', 'failed'].includes(kind), canIgnore: ['added', 'modified', 'removed'].includes(kind),
   canDelete: kind === 'removed', canUnignore: kind === 'ignored' });
 function setup(rows, overrides = {}, workspaceState) {
-  const data = { items: rows, scopeKey: target.scopeKey, version: 'first' };
+  const data = { items: rows, scopeKey: target.scopeKey, version: 'first',
+    get byId() { return new Map(this.items.map((item) => [item.id, item])); },
+    get safeSelection() { return selectSafe(this.items); },
+    get filterOptions() { return options(this.items); },
+  };
   const calls = [];
   let state;
   const api = {
     changeList(args) {
-      const catalog = data.items.map((item) => ({ ...item, canSync: false, canIgnore: false, canDelete: false, canUnignore: false }));
-      try { return listView({ ...data, catalog }, args); } catch ({ code }) { return { ok: false, code }; }
+      try { return listView(data, args); } catch ({ code }) { return { ok: false, code }; }
     },
     changeDetail: ({ id }) => ({ ok: true, ...data.items.find((item) => item.id === id) }),
     changePrepare: ({ selected, action, verifiedRemote }) => ({ ok: true, plan: { action, verifiedRemote, planId: 'plan',
@@ -102,6 +105,23 @@ test('reopen restores lightweight picks after validation, respects cancellations
   await reset.model.onStatus(true, 'pending');
   assert.equal(reset.view.selection.size, 3);
   assert.equal(reset.view.query, '');
+});
+
+test('reopening a later page restores its cursor and never sends an offset', async () => {
+  const memory = {};
+  const rows = Array.from({ length: 45 }, (_, i) => row(String(i).padStart(2, '0')));
+  const first = setup(rows, {}, memory);
+  await first.model.onStatus(true);
+  await first.model.list({ page: 2 });
+  await first.model.list({ page: 3 });
+  first.model.dispose();
+  const next = setup(rows, {}, memory);
+  await next.model.onStatus(true);
+  assert.equal(next.view.page, 3);
+  assert.equal(next.view.items[0].id, '40');
+  await next.model.list({ page: 2 });
+  assert.equal(next.view.items[0].id, '20');
+  assert.ok(next.calls.every((call) => call.cursor && !('page' in call)));
 });
 
 test('an obsolete cursor goes back to the first page with the same filters, without mixing rows', async () => {
@@ -228,10 +248,11 @@ test('a prepare conflict preserves unchanged picks, lists conflicts and does not
 test('preview identity, scope, revision, rows and expiry must match', () => {
   const item = row('a');
   const selected = new Map([['a', item]]);
-  const plan = { planId: 'p', action: 'sync', projectId: 3, total: 1, ids: ['a'], items: [item], scopeKey: 'scope', version: 'v1' };
+  const plan = { planId: 'p', action: 'sync', projectId: 3, total: 1, ids: ['a'], items: [item], scopeKey: 'scope', version: 'v1', expiresAt: Date.now() + 60000 };
   const matches = (patch) => validPlan({ ...plan, ...patch }, 'sync', 3, selected, plan);
   assert.ok(matches({}));
-  for (const patch of [{ scopeKey: 'other' }, { version: 'old' }, { expiresAt: Date.now() - 1 }, { items: [row('x')] },
+  for (const patch of [{ scopeKey: undefined }, { version: undefined }, { expiresAt: undefined }, { items: undefined },
+    { scopeKey: 'other' }, { version: 'old' }, { expiresAt: Date.now() - 1 }, { items: [row('x')] },
     { items: [row('a', 'modified')] }, { ids: ['a', 'a'] }]) assert.equal(matches(patch), false);
 });
 

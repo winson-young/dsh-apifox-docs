@@ -80,12 +80,12 @@ for (const success of [true, false]) {
       remote: { deleteRemote, resolveRemote: (_, selected) => selected.map((id, i) => ({ id, remoteId: i + 1 })) },
     });
     const call = (method, args) => workbench.request(method, {
-      sessionId: 'session', projectId: config.projectId, revision: 1, ...args,
+      sessionId: 'session', projectId: config.projectId, revision: 1, scopeKey: scopeFor().key, ...args,
     }, workspace);
-    const { items } = await call('changeList', { kind: 'removed' });
+    const { items, version: expectedVersion } = await call('changeList', { kind: 'removed' });
     const selected = items.map(({ id, version }) => ({ id, version }));
-    const { plan } = await call('changePrepare', { action: 'delete', selected });
-    const result = await call('changeCommit', { planId: plan.planId });
+    const { plan } = await call('changePrepare', { expectedVersion, action: 'delete', selected });
+    const result = await call('changeCommit', { expectedVersion, planId: plan.planId });
     assert.deepEqual(result, { ok: false, code: 'PLAN_CHANGED', deleted: [], remaining: plan.ids });
     assert.equal(deleteRemote.mock.callCount(), 1);
     assert.equal(refresh.mock.callCount(), 0);

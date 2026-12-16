@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { registerProjectRpc, sessionWorkspace } from '../../lib/project-rpc.js';
 import { createSessionProjects } from '../../lib/session-projects.js';
+import { resolveConfig } from '../../lib/config.js';
 
 const first = { id: 10, name: '订单' };
 const second = { id: 20, name: '库存' };
@@ -28,62 +28,61 @@ async function fixture(t) {
 test('目录绑定离线恢复，登录账号发生变化后发送前重新检查目录权限', async (t) => {
   const { workspace, connect, catalog, setToken } = await fixture(t);
   const service = connect();
-  const saved = await service.bind('a', 10, null, workspace, { target: { moduleId: 4 } });
+  const target = { moduleId: 4, targetEndpointFolderId: 17, targetSchemaFolderId: 91, overwriteBehavior: 'OVERWRITE_EXISTING' };
+  const saved = await service.bind('a', 10, null, workspace, { mode: 'directory', revision: null, target });
   assert.equal(saved.binding.source, 'directory');
   assert.equal(catalog.mock.callCount(), 1);
   service.dispose();
   const next = connect();
   await next.prepare('b', { workspace });
   assert.equal(catalog.mock.callCount(), 1);
-  const routed = next.routeConfig({ projectId: 20, branchId: 33 }, 'b');
+  const settings = resolveConfig({ projectId: 10, branchId: 33 }, {});
+  const routed = next.routeConfig(settings, 'b');
   assert.equal(routed.projectId, 10);
-  assert.equal(routed.moduleId, 4);
+  for (const [field, value] of Object.entries(target)) assert.equal(routed[field], value);
   assert.equal(routed.branchId, undefined);
-  assert.equal(next.routeConfig({ projectId: 20 }, 'other').projectId, undefined);
+  assert.equal(next.routeConfig({ projectId: 10, branchId: 33 }, 'b').branchId, undefined);
+  assert.equal(next.routeConfig(settings, 'other').projectId, undefined);
   setToken('another-account');
   await next.prepare('b', { verify: true });
   assert.equal(next.routeConfig({}, 'b', { verify: true }).projectId, undefined);
   assert.equal((await next.overview('b', false, workspace)).binding.available, false);
   setToken(undefined);
-  const result = await next.bind('b', null, 10, workspace, { revision: saved.binding.revision });
+  const result = await next.bind('b', null, 10, workspace, { mode: 'directory', revision: saved.binding.revision });
   assert.ok(result.bindingSaved);
   assert.equal(result.binding, null);
 });
 
-test('旧会话文件不读取、不迁移，损坏的目录记录不能自动替换', async (t) => {
+test('损坏的目录记录不能自动替换', async (t) => {
   const { workspace, storageHome, connect } = await fixture(t);
   const dir = join(storageHome, '.dsh', 'apifox-docs');
-  const digest = (s) => createHash('sha256').update(s).digest('hex') + '.json';
-  const legacy = join(dir, 'session-projects', digest('main'));
-  await mkdir(join(dir, 'session-projects'), { recursive: true });
-  const old = JSON.stringify({ version: 1, sessionId: 'main', ...first });
-  await writeFile(legacy, old);
   const service = connect();
   assert.equal((await service.overview('main', false, workspace)).binding, null);
-  await service.bind('main', 20, null, workspace);
+  await service.bind('main', 20, null, workspace, { mode: 'directory', revision: null });
   const key = (await service.getBinding('main')).rootKey;
   const file = join(dir, 'project-bindings', key + '.json');
   await writeFile(file, '{');
   const broken = await service.overview('main', false, workspace);
   assert.equal(broken.code, 'BINDING_CORRUPT');
   assert.equal(broken.binding, null);
-  assert.equal((await service.bind('main', 10, null, workspace)).code, 'BINDING_CORRUPT');
+  assert.equal((await service.bind('main', 10, null, workspace, { mode: 'directory', revision: null })).code, 'BINDING_CORRUPT');
   assert.equal(await readFile(file, 'utf8'), '{');
-  assert.equal(await readFile(legacy, 'utf8'), old);
 });
 
 test('其他会话改绑时保留临时目标，恢复后沿用最新目录默认项目', async (t) => {
   const { workspace, connect } = await fixture(t);
   const service = connect();
-  const saved = await service.bind('a', 10, null, workspace);
+  const saved = await service.bind('a', 10, null, workspace, { mode: 'directory', revision: null, target: { branchId: 15 } });
   const revision = saved.binding.revision;
   const temporary = await service.bind('a', 20, 10, workspace, { mode: 'session-override', revision });
   const oldScope = await service.toolConfig({}, 'a', workspace, '.', false);
-  const unlinked = await service.bind('b', null, 10, workspace, { revision });
+  assert.equal(oldScope.branchId, undefined);
+  assert.equal(oldScope.projectId, 20);
+  const unlinked = await service.bind('b', null, 10, workspace, { mode: 'directory', revision });
   assert.ok(unlinked.bindingSaved);
   assert.equal(service.directoryRevision('a'), null);
   assert.equal((await service.getBinding('a')).id, 20);
-  const rebound = await service.bind('b', 10, null, workspace);
+  const rebound = await service.bind('b', 10, null, workspace, { mode: 'directory', revision: null });
   assert.equal(service.directoryRevision('a'), rebound.directoryBinding.revision);
   assert.equal(oldScope.bindingSignal.aborted, false);
   const result = await service.bind('a', null, 20, workspace, { mode: 'restore', revision: temporary.binding.revision });
@@ -94,7 +93,7 @@ test('其他会话改绑时保留临时目标，恢复后沿用最新目录默�
 test('暂停仅属于该会话，重启不失效，过期版本不能恢复监听', async (t) => {
   const { workspace, connect } = await fixture(t);
   const service = connect();
-  const { binding } = await service.bind('main', 10, null, workspace);
+  const { binding } = await service.bind('main', 10, null, workspace, { mode: 'directory', revision: null });
   assert.deepEqual(await Promise.all([
     service.setPaused('main', 10, binding.revision, true),
     service.setPaused('main', 10, binding.revision, false),
@@ -106,7 +105,7 @@ test('暂停仅属于该会话，重启不失效，过期版本不能恢复监�
   await next.prepare('other', { workspace });
   assert.deepEqual(await next.getBinding('main'), paused);
   assert.equal((await next.getBinding('other')).paused, false);
-  const changed = await next.bind('other', 20, 10, workspace, { revision: binding.revision });
+  const changed = await next.bind('other', 20, 10, workspace, { mode: 'directory', revision: binding.revision });
   assert.ok(changed.bindingSaved);
   const fresh = await next.getBinding('main');
   assert.equal(fresh.id, 20);
@@ -140,7 +139,7 @@ test('project RPC is owner-only and limits writes to existing main sessions', as
     bind: (...args) => { transitions.push(args); return { bindingSaved: true }; },
   });
   const attempt = (sessionId, kind = 'owner', projectId = 10) => dispatch('bind',
-    { sessionId, projectId, previousProjectId: null }, undefined, { principal: { kind } });
+    { sessionId, projectId, previousProjectId: null, mode: 'directory', revision: null }, undefined, { principal: { kind } });
   assert.equal((await attempt('main', 'guest')).value.code, 'ACCESS_DENIED');
   assert.equal((await attempt('main', 'owner', 0)).value.code, 'INVALID_TARGET');
   assert.equal((await attempt('child')).value.code, 'SESSION_UNAVAILABLE');
@@ -172,9 +171,11 @@ test('auto RPC accepts scoped IDs only and derives the workspace from the sessio
   assert.equal((await invoke('autoStatus', args)).value.phase, 'waiting');
   await invoke('retry', args);
   await invoke('selectRoot', args);
-  await invoke('bind', { ...args, previousProjectId: null, workspaceRoot: '/bogus' });
+  assert.equal((await invoke('bind', { ...args, previousProjectId: null, revision: null })).value.code, 'INVALID_TARGET');
+  assert.equal((await invoke('bind', { ...args, previousProjectId: null, mode: 'directory' })).value.code, 'INVALID_TARGET');
+  await invoke('bind', { ...args, previousProjectId: null, mode: 'directory', revision: null, workspaceRoot: '/bogus' });
   assert.deepEqual(calls, [['autoStatus', 'main'], ['retry', 'main', 10], ['overview', 'main', false, tmpdir(), args.candidateId],
-    ['bind', 'main', 10, null, tmpdir(), { candidateId: args.candidateId, revision: undefined, mode: undefined, target: undefined }]]);
+    ['bind', 'main', 10, null, tmpdir(), { candidateId: args.candidateId, revision: null, mode: 'directory', target: undefined }]]);
   assert.deepEqual(released, ['missing-cwd', 'delegated', 'main', 'main', 'main', 'main']);
   const revision = '11223344-5566-4789-8123-123456789abc';
   assert.equal((await invoke('resumeWatch', args)).value.code, 'INVALID_TARGET');

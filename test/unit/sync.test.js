@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readBaseline, withBaseline } from '../../lib/baseline.js';
 import { runDiff } from '../../lib/baseline-tools.js';
-import { resolveBaselineConfig, resolveSyncConfig } from '../../lib/config.js';
+import { resolvePreviewConfig, resolveSyncConfig } from '../../lib/config.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
 import { fingerprintEndpoint } from '../../lib/fingerprint.js';
 import { runScan } from '../../lib/scan.js';
@@ -14,8 +14,8 @@ import { runSync } from '../../lib/sync.js';
 
 const workspace = fileURLToPath(new URL('../fixtures/', import.meta.url));
 const execution = { agent: { session: { header: { cwd: workspace } } } };
-const config = resolveSyncConfig({ enabled: true, projectId: 424242, accessToken: 'sync-token' });
-const baselineConfig = resolveBaselineConfig({ enabled: true, projectId: 424242 });
+const config = { ...resolveSyncConfig({ accessToken: 'sync-token' }, {}), projectId: 424242 };
+const baselineConfig = { ...resolvePreviewConfig(), projectId: 424242 };
 const root = 'webman-basic';
 const readId = 'GET /v2/assets/{id}';
 const listId = 'GET /v2/assets';
@@ -84,8 +84,8 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
   const home = await tempHome(t);
   const initial = await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   assert.equal(initial.ok, true, JSON.stringify(initial));
-  assert.equal(initial.baseline.synced, 0);
-  assert.ok(initial.baseline.observed > 2);
+  assert.equal(initial.baseline.counts.synced, 0);
+  assert.ok(initial.baseline.counts.unpublished > 2);
   const calls = [];
   const result = await runSync(
     { root, endpointIds: [readId, listId], confirm: true },
@@ -113,7 +113,7 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
     assert.equal(JSON.parse(payload.input).openapi, '3.0.3');
   }
   const { baseline } = await baselineOf(home);
-  assert.equal(Object.keys(baseline.endpoints).length, initial.baseline.observed);
+  assert.equal(Object.keys(baseline.endpoints).length, initial.baseline.counts.unpublished);
   for (const id of [readId, listId]) {
     assert.equal(baseline.confirmations[id].fingerprint, baseline.endpoints[id].fingerprint);
     assert.ok(baseline.confirmations[id].confirmedAt);
@@ -181,7 +181,7 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
   assert.equal(result.failedCount, 1);
   assert.equal(result.counts.failed, 1);
   assert.equal(result.counts.unpublished, 4);
-  assert.equal(result.baseline.pending, 5);
+  assert.equal(result.counts.pending, 5);
   assert.deepEqual(result.counts, diff.counts);
 });
 

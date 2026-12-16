@@ -13,7 +13,7 @@
 
 首次成功上传冻结 `meta.initialIds`，`meta.hasPublished` 在最后一个已确认接口删除后仍保留。旧 v2 缺少这些字段时，使用已有观测 ID 与实际确认记录。开发版 v1 按空处理，仅成功建库后替换，不迁移旧 `synced`。
 
-工具兼容字段 `endpoints` 对应 `counts.total`，`observed` 和 `publishable` 均对应 `counts.unpublished`，不能再与 `pending` 相加。监听工具通过 `dailyChanges` 返回有限的日常变更 ID，`pendingCount` 包含待首次发布。同步工具用 `failedCount` 表示本次失败数，`counts.pending` 表示整个项目的待处理数。
+工具和会话状态统一读取 `counts.total`、`counts.unpublished`、`counts.pending` 等计数。基线摘要使用 `baseline.counts`。监听工具通过 `dailyChanges` 返回有限的日常变更 ID。同步工具的 `failedCount` 仅表示本次失败数。
 
 PHP 适配器沿用规范化方法和路径作为对外 ID。重复注册同一方法和路径时，按一个有歧义的目标展示，禁止提交。源码位置和普通代码注释不影响契约指纹，进入 OpenAPI 的摘要和字段说明仍参与比较。
 

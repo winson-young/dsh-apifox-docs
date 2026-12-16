@@ -130,22 +130,25 @@ test('监听过滤按 PHP 路径、祖先目录排除和 Laravel 引导文件判
 test('持续事件由最大等待截断，扫描间隔仍为硬下限', () => {
   let now = 0;
   const schedule = createWatchSchedule({ now: () => now, minIntervalMs: 60, maxWaitMs: 25 });
-  assert.equal(schedule.dueIn(10), undefined);
-  schedule.request();
+  const config = { watchDebounceMs: 10 };
+  assert.throws(() => schedule.request(true), /来源无效/);
+  assert.equal(schedule.dueIn(), undefined);
+  schedule.request('file', config);
+  assert.equal(schedule.dueIn(), 10);
   now = 9;
-  schedule.request();
+  schedule.request('file', config);
   now = 18;
-  schedule.request();
-  assert.equal(schedule.dueIn(10), 7);
+  schedule.request('file', config);
+  assert.equal(schedule.dueIn(), 7);
   now = 25;
   schedule.take();
   now = 26;
-  schedule.request(true);
-  assert.equal(schedule.dueIn(10), 59);
+  schedule.request('rescan', config);
+  assert.equal(schedule.dueIn(), 59);
   now = 85;
-  assert.equal(schedule.dueIn(10), 0);
+  assert.equal(schedule.dueIn(), 0);
   schedule.clear();
-  assert.equal(schedule.dueIn(10), undefined);
+  assert.equal(schedule.dueIn(), undefined);
 });
 
 test('默认时限从扫描开始计算，冷却期间不重置已结束的防抖', () => {

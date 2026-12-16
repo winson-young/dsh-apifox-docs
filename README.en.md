@@ -14,7 +14,7 @@ dsh plugin --profile web add dsh-apifox-docs
 
 1. Open **Settings → Apifox Docs**. Enter the system-level API key (access token) from your Apifox account settings and select **Connect and load projects**. The host's `APIFOX_ACCESS_TOKEN` environment variable takes precedence over the saved key.
 2. Open **Session panel → Apifox Docs** in a main session. Select a local PHP folder if the workspace contains several projects.
-3. Click **Choose Apifox project**, select a project and choose **Link folder**. Other main sessions using the same local folder inherit this default. After upgrading, link each folder once. The plugin leaves legacy session bindings untouched and ignores them.
+3. Click **Choose Apifox project**, select a project and choose **Link folder**. Other main sessions using the same local folder inherit this default. Existing folder bindings remain valid. If you used global targets or session-only bindings, link your folder and verify the destination before uploading.
 
 **Switch for this session only** overrides the default until you restore it, the host releases the session, or the plugin reloads. Changing the folder default invalidates old plans and stops pending uploads for sessions using that default. Check Apifox for requests already sent. An explicit `root` uses the specified folder’s binding without changing the current selection. Folder records under `~/.dsh/apifox-docs/project-bindings/` contain no API keys.
 
@@ -28,7 +28,7 @@ The panel, workbench and tools use the same counts. Pending includes unpublished
 
 Use **Preview initial upload** in the session panel. When daily changes also exist, the main button opens those changes. Use **More actions** for the initial preview, failed uploads, pause, folder settings and diagnostics. Check the target and exclusions before confirming within five minutes. Each batch is recorded separately. Cancellation stops later batches. Use **Preview failed uploads** for known failures. For unknown outcomes, check Apifox first and confirm each retry from the endpoint detail. Interrupted jobs never resume automatically.
 
-**Review changes** opens a dedicated sidebar tab or a large dialog on clients without tab support. Added and modified endpoints eligible for sync start selected across all pages. Filters preserve the selection. Use **Sync selected**, check the target and the full list, then **Confirm sync**. Changed versions require a fresh selection.
+**Review changes** opens a dedicated tab in the current session’s right sidebar. Added and modified endpoints eligible for sync start selected across all pages. Filters preserve the selection. Use **Sync selected**, check the target and the full list, then **Confirm sync**. Changed versions require a fresh selection.
 
 **View all** or **Open endpoint list** opens the catalog. Filter by method, state, controller or tag. Inspect request and response fields, source and the last confirmation. You can add individual endpoints to the selection from their details.
 
@@ -53,7 +53,7 @@ The example generates and validates the payload offline. Remove `dryRun` after r
 
 ## Compatibility and limits
 
-- The package declares compatibility with DSH 0.2.0 through 0.3.0, including prerelease ranges starting at 0.2.0-rc.1.
+- Requires DSH 0.3.x (`^0.3.0-rc.2`). Restart the host after upgrading so the client and host use the same protocol.
 - Static scanning can miss dynamic routes and runtime-generated response shapes. Review the scan diagnostics before syncing.
 - In the session panel, open **Apifox Docs → Review changes** to filter changes, inspect field details and confirm selected uploads or local ignores. Remote deletion requires a separate preview with unique IDs and complete scan coverage. Verify uncertain outcomes in Apifox before retrying.
 

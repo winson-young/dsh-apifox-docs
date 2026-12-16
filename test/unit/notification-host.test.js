@@ -19,7 +19,7 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   async function unload() { for (const dispose of effects.splice(0).reverse()) await dispose?.(); }
   t.after(async () => { await unload(); await rm(storageHome, { recursive: true, force: true, maxRetries: 3 }); });
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), cwd, { recursive: true });
-  const config = resolveWatchConfig({ projectId: 1, askOnChange: true });
+  const config = { ...resolveWatchConfig({ askOnChange: true }), projectId: 1 };
   await initialize({ workspace: cwd, storageHome, config });
   const identity = await resolveBaselineIdentity(cwd, config);
   const id = 'GET /v2/assets';
@@ -33,6 +33,8 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
     const ctx = { effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
       tools: { register(tool) { registered.set(tool.name, tool); } },
       connection: { rpc: { handle(_, fn) { dispatch = fn; return () => {}; } } },
+      sessions: { get: () => undefined, list: () => [] },
+      sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
       sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } } };
     registerHost(ctx, { accessToken: 'fixture-only', askOnChange: true, incrementalScan: 'on' }, { storageHome,
       watcherOptions: { minIntervalMs: 25 }, listProjects: async () => ({ projects: [{ id: 1, name: 'Demo' }, { id: 2, name: 'Other' }] }) });
@@ -49,11 +51,11 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
     assert.fail('等待稳定扫描超时');
   }
   load();
-  const saved = await call('a', 'bind', { projectId: 1, previousProjectId: null });
+  const saved = await call('a', 'bind', { mode: 'directory', revision: null, projectId: 1, previousProjectId: null });
   assert.ok(saved.bindingSaved);
   const initial = await Promise.all(['a', 'b'].map((s) => stable(s, 0)));
   const first = await poll('a');
-  assert.equal(first.pending, initial[0].pending);
+  assert.equal(first.pending, initial[0].counts.pending);
   assert.equal(first.claim, undefined);
   const file = join(cwd, 'app/controller/AssetController.php');
   const source = await readFile(file, 'utf8');
@@ -91,11 +93,11 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   const list = await call('a', 'changeList', { ...opened.route, kind: 'modified' });
   assert.deepEqual(list.items.map((row) => row.id), [id]);
   assert.equal(list.scopeKey, state.scopeKey);
-  const detail = await call('a', 'changeDetail', { ...opened.route, id, version: list.items[0].version });
+  const detail = await call('a', 'changeDetail', { ...opened.route, expectedVersion: list.version, id, version: list.items[0].version });
   assert.ok(detail.details.some((field) => field.path === 'query.notice_test_field'));
   await writeFile(file, source);
   await stable('a', 0);
   assert.equal((await call('a', 'noticeOpen', restored.route)).expired, true);
-  assert.ok((await call('a', 'bind', { projectId: 2, previousProjectId: 1, revision: opened.route.revision })).bindingSaved);
+  assert.ok((await call('a', 'bind', { mode: 'directory', projectId: 2, previousProjectId: 1, revision: opened.route.revision })).bindingSaved);
   assert.equal((await call('a', 'noticeOpen', restored.route)).code, 'NOTICE_EXPIRED');
 });

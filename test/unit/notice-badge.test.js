@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 function mount({ desktop = true, hidden = false } = {}) {
-  let module, render, effect, notice, onUpdate, cleanup, available, dismissed = 0;
+  let module, render, effect, notice, workspace, onUpdate, cleanup, available, dismissed = 0;
   const calls = [], listeners = new Map();
   const events = { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: (name) => listeners.delete(name) };
   const document = { hidden, ...events };
@@ -15,7 +15,7 @@ function mount({ desktop = true, hidden = false } = {}) {
   const snapshot = { ok: true, route, pending: 7, unread: true, summary: { added: 1, failed: 1 } };
   let claimed = false;
   const api = {
-    NoticeView() {}, setNoticeBadgeAvailable(value) { available = value; },
+    openWorkspace(target) { workspace = target; return true; }, setNoticeBadgeAvailable(value) { available = value; },
     async loadNotifications() { return { getCapabilities: () => ({ desktop }), publish(event) {
       notice = event; return { delivered: 'desktop', dismiss() { dismissed++; } };
     } }; },
@@ -41,12 +41,12 @@ function mount({ desktop = true, hidden = false } = {}) {
   const entry = render({ sessionId: 'abc' });
   function view() { index = 0; return entry.type(entry.props); }
   view(); cleanup = effect();
-  return { view, calls, route, snapshot, document, listeners, get notice() { return notice; },
+  return { view, calls, get workspace() { return workspace; }, route, snapshot, document, listeners, get notice() { return notice; },
     get available() { return available; }, get dismissed() { return dismissed; }, get subscribed() { return !!onUpdate; },
     refresh: () => onUpdate(), dispose() { cleanup(); unregister(); } };
 }
 
-test('标题栏角标显示完整待处理数，权限未获准仍可打开及关闭工作台', async () => {
+test('标题栏角标显示完整待处理数，权限未获准仍可打开工作台', async () => {
   const ui = mount({ desktop: false });
   await setImmediate();
   assert.equal(ui.available, true);
@@ -56,11 +56,8 @@ test('标题栏角标显示完整待处理数，权限未获准仍可打开及�
   assert.match(button.props['aria-label'], /unread/);
   button.props.onClick(); await setImmediate();
   assert.deepEqual(ui.calls, [['open', ui.route]]);
-  const workbench = ui.view().children[1];
-  assert.equal(workbench.props.target.directoryRevision, 'dir');
-  assert.equal(workbench.props.target.route, ui.route);
-  workbench.props.close();
-  assert.equal(ui.view().children[1], null);
+  assert.equal(ui.workspace.directoryRevision, 'dir');
+  assert.equal(ui.workspace.route, ui.route);
   assert.doesNotMatch(ui.view().children[0].props['aria-label'], /unread/);
   ui.snapshot.pending = 0; ui.refresh(); await setImmediate();
   assert.equal(ui.view().children[0], false);
@@ -73,7 +70,7 @@ test('桌面提醒仅含摘要，点击走同一入口，会话卸载后忽略�
   assert.match(ui.notice.title, /#8/);
   assert.deepEqual(ui.calls, [['ack', 'desktop']]);
   await ui.notice.onClick(); await setImmediate();
-  assert.equal(ui.view().children[1].props.target.route, ui.route);
+  assert.equal(ui.workspace.route, ui.route);
   assert.equal(ui.dismissed, 1);
   ui.dispose(); await ui.notice.onClick();
   assert.equal(ui.calls.length, 2);

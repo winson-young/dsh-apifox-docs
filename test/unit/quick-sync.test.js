@@ -40,10 +40,10 @@ async function fixture(t) {
     publisher: { busy: () => false, launch, context: () => ({ workspace, root: scope.root, scope, config, signal: scope.signal }) },
     remote: { resolveRemote: t.mock.fn() },
   });
-  const call = (method, args = {}) => workbench.request(method, { sessionId: 'a', projectId: 7, revision: 1, ...args }, workspace);
+  const call = (method, args = {}) => workbench.request(method, { sessionId: 'a', projectId: 7, revision: 1, scopeKey: scope.key, ...args }, workspace);
   const list = await call('changeList', { kind: 'catalog', limit: 1 });
   const context = { scopeKey: list.scopeKey, expectedVersion: list.version };
-  const prepare = (args = { intent: 'sync-safe' }) => call('changePrepare', { ...context, ...args });
+  const prepare = (args = { action: 'sync', selected: list.safeSelection }) => call('changePrepare', { ...context, ...args });
   const commit = (plan, args) => call('changeCommit', { ...context, planId: plan.planId, ...args });
   return { call, prepare, commit, list, endpoints, config, binding, launch, advance: (ms) => { time += ms; },
     read: async () => (await readBaseline(identity, { storageHome: workspace })).baseline };
@@ -59,7 +59,7 @@ test('跨页默认选择仅新增与修改，排除八类状态，显式取消�
   assert.equal(plan.expiresAt, 300100);
   assert.equal(plan.branchId, 8);
   assert.doesNotMatch(JSON.stringify(plan), /fixture-token/);
-  const only = await prepare({ intent: 'sync-selected', selected: [{ ...list.safeSelection[0], kind: 'removed' }] });
+  const only = await prepare({ action: 'sync', selected: [{ ...list.safeSelection[0], kind: 'removed' }] });
   assert.deepEqual(only.plan.items, [{ id: 'GET /added', kind: 'added' }]);
   assert.equal(only.plan.excluded.modified, 1);
   assert.equal(launch.mock.callCount(), 0);
@@ -74,8 +74,20 @@ test('首次项仅显式加入，删除不能混入同步，重复选择和越�
   assert.deepEqual((await sync([initial, { ...removed, canSync: true }])).conflicts, [removed.id]);
   assert.equal((await sync([initial, initial])).code, 'INVALID_TARGET');
   assert.equal((await prepare({ action: 'delete', selected: [initial] })).code, 'PLAN_CHANGED');
-  assert.equal((await prepare({ action: 'delete', intent: 'sync-safe' })).code, 'INVALID_TARGET');
+  assert.equal((await sync([])).code, 'INVALID_TARGET');
+  assert.equal((await prepare({ intent: 'sync-safe' })).code, 'INVALID_TARGET');
+  assert.equal((await prepare({ intent: 'sync-selected', selected: [initial] })).code, 'INVALID_TARGET');
   assert.equal(launch.mock.callCount(), 0);
+});
+
+test('未选项变化使新预览过期，已有确认仅检查原版本和选中内容', async (t) => {
+  const { prepare, commit, endpoints, launch } = await fixture(t);
+  const { plan } = await prepare();
+  endpoints.push(route('/other'));
+  assert.equal((await prepare()).code, 'PLAN_CHANGED');
+  assert.equal((await commit(plan, { expectedVersion: 'other' })).code, 'PLAN_CHANGED');
+  assert.ok((await commit(plan)).ok);
+  assert.deepEqual(launch.mock.calls[0].arguments[2].endpointIds, ['GET /added', 'GET /modified']);
 });
 
 test('其他会话无法消费计划，同一计划并发确认只启动一次', async (t) => {
@@ -91,6 +103,8 @@ test('其他会话无法消费计划，同一计划并发确认只启动一次',
 test('计划过期、作用域或绑定变化、替换令牌均拒绝，选择内容变化返回具体冲突', async (t) => {
   const { prepare, commit, list, advance, launch, endpoints, binding, config } = await fixture(t);
   const selected = { action: 'sync', selected: list.safeSelection };
+  assert.equal((await prepare({ ...selected, scopeKey: undefined })).code, 'PLAN_CHANGED');
+  assert.equal((await prepare({ ...selected, expectedVersion: undefined })).code, 'PLAN_CHANGED');
   assert.equal((await prepare({ ...selected, scopeKey: 'x' })).code, 'PLAN_CHANGED');
   assert.equal((await prepare({ ...selected, expectedVersion: 'x' })).code, 'PLAN_CHANGED');
   const expired = await prepare();
