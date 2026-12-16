@@ -7,7 +7,12 @@ import { runInNewContext } from 'node:vm';
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
 const section = 'conversation.session.panel.section';
 const projects = [{ id: 11, name: 'Alpha', teamName: 'QA' }, { id: 22, name: 'Alpha', teamName: 'Dev' }];
-const snapshot = (binding) => ({ ok: true, connected: true, projects, binding });
+const candidates = [{ id: 'one', root: 'api', framework: 'Laravel' }, { id: 'two', root: 'shop', framework: 'webman' }];
+const snapshot = (project, extra = {}) => {
+  const binding = project && { source: 'directory', available: true, localRoot: 'api', revision: 'v1', ...project };
+  return { ok: true, connected: true, projects, binding, directoryBinding: binding, candidates: [candidates[0]],
+    candidateId: 'one', ...extra };
+};
 
 function find(node, match) {
   if (Array.isArray(node)) return node.map((child) => find(child, match)).find(Boolean);
@@ -40,7 +45,7 @@ function setup(responses, browser = {}, language = 'en') {
     const entry = useState({})[0];
     if (!entry.cleanup) {
       entry.cleanup = effect();
-      hooks.cleanup = entry.cleanup;
+      if (entry.cleanup) hooks.cleanup = entry.cleanup;
     }
   }
   const calls = [];
@@ -89,51 +94,131 @@ test('session picker searches duplicate names and saves only on explicit action'
   field(view, 'select').props.onChange({ target: { value: '22' } });
   view = picker.render();
   assert.equal(calls.length, 1);
-  button(view, 'Save selection').props.onClick();
+  button(view, 'Link folder').props.onClick();
   await setImmediate();
-  assert.deepEqual(calls[1], ['bind', { sessionId: 'session-a', projectId: 22, previousProjectId: null }]);
-  assert.ok(hasText(picker.render(), 'Session project saved.'));
+  assert.deepEqual(calls[1], ['bind', { sessionId: 'session-a', projectId: 22, previousProjectId: null,
+    mode: 'directory', candidateId: 'one', revision: null }]);
+  assert.ok(hasText(picker.render(), 'Folder default saved.'));
 });
 
-test('a durable unbind succeeds while Apifox is disconnected', async () => {
+test('a disconnected session can explicitly remove a folder binding after confirmation', async () => {
   const disconnected = { ok: false, connected: false, projects: [], code: 'TOKEN_MISSING' };
   const { mount, calls } = setup({
-    overview: () => ({ ...disconnected, binding: { id: 11, name: null, available: false } }),
-    bind: () => ({ ...disconnected, binding: null, bindingSaved: true }),
+    overview: () => snapshot({ id: 11, name: null, available: false }, disconnected),
+    bind: () => snapshot(null, { ...disconnected, bindingSaved: true }),
   });
   const picker = mount('session-b');
   picker.render();
   await setImmediate();
-  button(picker.render(), 'Remove binding').props.onClick();
+  button(picker.render(), 'Remove folder binding').props.onClick();
+  assert.equal(calls.length, 1);
+  button(picker.render(), 'Confirm removal').props.onClick();
   await setImmediate();
   const view = picker.render();
-  assert.deepEqual(calls[1], ['bind', { sessionId: 'session-b', projectId: null, previousProjectId: 11 }]);
-  assert.ok(hasText(view, 'Session project binding removed.'));
+  assert.deepEqual(calls[1], ['bind', { sessionId: 'session-b', projectId: null, previousProjectId: 11,
+    mode: 'directory', candidateId: 'one', revision: 'v1' }]);
+  assert.ok(hasText(view, 'Folder binding removed.'));
   assert.ok(hasText(view, 'Connect Apifox in the Apifox Docs settings first.'));
   assert.equal(find(view, (node) => node.props.role === 'alert'), undefined);
 });
 
-test('a stale binding write reloads the previous project ID before retry', async () => {
+test('a stale first binding keeps the draft but requires explicit confirmation of a directory change', async () => {
   let attempt = 0;
   const { mount, calls } = setup({
     overview: () => snapshot(null),
-    bind: ({ projectId }) => ++attempt === 1
-      ? { ...snapshot({ id: 11, name: 'Alpha', available: true }), ok: false, code: 'BINDING_CHANGED' }
-      : { ...snapshot({ id: projectId, name: 'Alpha', available: true }), bindingSaved: true },
+    bind: () => ++attempt === 1
+      ? snapshot(projects[0], { ok: false, code: 'BINDING_CHANGED' })
+      : snapshot({ ...projects[1], revision: 'v2' }, { bindingSaved: true }),
   });
   const picker = mount('session-c');
   picker.render();
   await setImmediate();
+  field(picker.render(), 'input').props.onChange({ target: { value: 'Dev' } });
   field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
-  button(picker.render(), 'Save selection').props.onClick();
+  button(picker.render(), 'Link folder').props.onClick();
   await setImmediate();
   const conflict = picker.render();
-  assert.equal(field(conflict, 'select').props.value, '11');
+  assert.equal(field(conflict, 'select'), undefined);
   assert.ok(find(conflict, (node) => node.props.role === 'alert'));
-  field(conflict, 'select').props.onChange({ target: { value: '22' } });
-  button(picker.render(), 'Save selection').props.onClick();
+  button(conflict, 'Change folder default').props.onClick();
+  const editor = picker.render();
+  assert.equal(field(editor, 'input').props.value, 'Dev');
+  assert.equal(field(editor, 'select').props.value, '22');
+  assert.ok(hasText(editor, 'Pending uploads to the previous project will be cancelled.'));
+  button(editor, 'Confirm default change').props.onClick();
   await setImmediate();
-  assert.deepEqual(calls[2], ['bind', { sessionId: 'session-c', projectId: 22, previousProjectId: 11 }]);
+  assert.deepEqual(calls[2], ['bind', { sessionId: 'session-c', projectId: 22, previousProjectId: 11,
+    mode: 'directory', candidateId: 'one', revision: 'v1' }]);
+});
+
+test('new sessions inherit the folder with no editor and temporary overrides must be restored before changing it', async () => {
+  const main = snapshot(projects[0]);
+  const { mount, calls } = setup({
+    overview: () => main,
+    bind: ({ mode }) => mode === 'restore' ? main : snapshot({ ...projects[1], source: 'session-override', revision: 'override' },
+      { directoryBinding: main.binding }),
+  }, {}, 'zh');
+  for (const id of ['one', 'two', 'three']) {
+    const inherited = mount(id);
+    inherited.render();
+    await setImmediate();
+    const view = inherited.render();
+    assert.ok(hasText(view, 'Alpha · QA (#11)'));
+    assert.ok(hasText(view, 'api'));
+    assert.equal(field(view, 'input'), undefined);
+    assert.equal(field(view, 'select'), undefined);
+    assert.equal(button(view, '确认绑定目录'), undefined);
+    inherited.dispose();
+  }
+  const picker = mount('override');
+  picker.render();
+  await setImmediate();
+  button(picker.render(), '仅本次会话切换项目').props.onClick();
+  field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
+  button(picker.render(), '确认临时切换').props.onClick();
+  await setImmediate();
+  const temporary = picker.render();
+  assert.ok(hasText(temporary, '临时项目 · 仅本次会话'));
+  assert.ok(hasText(temporary, 'Alpha · QA (#11)'));
+  assert.ok(hasText(temporary, 'Alpha · Dev (#22)'));
+  assert.equal(button(temporary, '更换此目录的项目'), undefined);
+  assert.equal(button(temporary, '解除目录绑定'), undefined);
+  button(temporary, '恢复使用目录默认绑定').props.onClick();
+  const confirm = find(picker.render(), (node) => node.props['aria-label'] === '恢复使用目录默认绑定');
+  for (const label of ['api', 'Alpha · QA (#11)', 'Alpha · Dev (#22)', '恢复后使用']) assert.ok(hasText(confirm, label));
+  assert.equal(button(confirm, '取消').props.autoFocus, true);
+  button(confirm, '取消').props.onClick();
+  assert.equal(button(picker.render(), '恢复使用目录默认绑定').props.autoFocus, true);
+  button(picker.render(), '恢复使用目录默认绑定').props.onClick();
+  button(picker.render(), '确认恢复默认项目').props.onClick();
+  await setImmediate();
+  assert.ok(button(picker.render(), '更换此目录的项目'));
+  assert.deepEqual(calls.slice(4), [
+    ['bind', { sessionId: 'override', projectId: 22, previousProjectId: 11, mode: 'session-override', revision: 'v1', candidateId: 'one' }],
+    ['bind', { sessionId: 'override', projectId: null, previousProjectId: 22, mode: 'restore', revision: 'override', candidateId: 'one' }],
+  ]);
+});
+
+test('a lost binding reply keeps the selected project and search until a refresh resolves the outcome', async () => {
+  const { mount, calls } = setup({
+    overview: () => snapshot(null), refresh: () => snapshot(null),
+    bind: () => { throw new Error('offline'); },
+  });
+  const picker = mount('lost');
+  picker.render();
+  await setImmediate();
+  field(picker.render(), 'input').props.onChange({ target: { value: 'Dev' } });
+  field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
+  button(picker.render(), 'Link folder').props.onClick();
+  await setImmediate();
+  const failed = picker.render();
+  assert.equal(field(failed, 'input').props.value, 'Dev');
+  assert.equal(field(failed, 'select').props.value, '22');
+  assert.equal(button(failed, 'Link folder').props.disabled, true);
+  button(failed, 'Refresh projects').props.onClick();
+  await setImmediate();
+  assert.equal(button(picker.render(), 'Link folder').props.disabled, false);
+  assert.equal(calls.filter(([key]) => key === 'bind').length, 1);
 });
 
 test('the session-scoped slot routes reads and writes to its own sessionId', async () => {
@@ -156,12 +241,13 @@ test('the session-scoped slot routes reads and writes to its own sessionId', asy
   const secondView = second.render();
   assert.ok(hasText(secondView, 'Second session only (#22)'));
   assert.equal(hasText(secondView, 'First session only (#11)'), false);
-  button(secondView, 'Remove binding').props.onClick();
+  button(secondView, 'Remove folder binding').props.onClick();
+  button(second.render(), 'Confirm removal').props.onClick();
   await setImmediate();
   assert.deepEqual(calls, [
     ['overview', { sessionId: 'first' }],
     ['overview', { sessionId: 'second' }],
-    ['bind', { sessionId: 'second', projectId: null, previousProjectId: 22 }],
+    ['bind', { sessionId: 'second', projectId: null, previousProjectId: 22, mode: 'directory', revision: 'v1', candidateId: 'one' }],
   ]);
 });
 
@@ -186,7 +272,7 @@ async function localPanel(t, responses, language) {
   picker.render();
   await setImmediate();
   const component = find(picker.render(), (node) => typeof node.type === 'function');
-  const local = mount(11, component);
+  const local = mount(component.props.key, component);
   local.render();
   await setImmediate();
   t.after(() => {
@@ -197,7 +283,7 @@ async function localPanel(t, responses, language) {
     assert.equal(visibility, undefined);
   });
   return {
-    calls, view: local.render, delay: () => timer?.delay,
+    calls, view: local.render, picker: picker.render, delay: () => timer?.delay,
     async tick() { timer.fn(); await setImmediate(); },
     async intersect(active) { observe(active); await setImmediate(); },
     async hide(hidden) { browser.document.hidden = hidden; visibility(); await setImmediate(); },
@@ -250,32 +336,152 @@ test('the last removed endpoint remains pending without an initial upload', asyn
   assert.equal(hasText(view, '没有符合本次上传条件的接口。'), false);
 });
 
-test('local folder selection, switching and retry send only session-bound IDs', async (t) => {
-  const candidates = [
-    { id: 'one', root: 'api', framework: 'Laravel' }, { id: 'two', root: 'shop', framework: 'webman' },
-  ];
-  const panel = await localPanel(t, {
-    autoStatus: () => ({ projectId: 11, phase: 'select', candidates }),
-    selectRoot: ({ candidateId }) => candidateId === 'one'
-      ? { projectId: 11, phase: 'ready', root: 'api', candidates }
-      : { projectId: 11, phase: 'error', code: 'INCOMPLETE_SOURCE' },
-    retry: () => ({ projectId: 11, phase: 'initializing' }),
-  }, 'zh');
-  button(panel.view(), 'api · Laravel').props.onClick();
+test('folder choice precedes binding and switching folders never copies the old project', async () => {
+  const { mount, calls } = setup({
+    overview: () => snapshot(null, { candidates, candidateId: null, ok: false, code: 'ROOT_REQUIRED' }),
+    selectRoot: ({ candidateId }) => candidateId === 'one' ? snapshot(projects[0], { candidates })
+      : snapshot(null, { candidates, candidateId: 'two' }),
+    bind: () => snapshot({ ...projects[1], localRoot: 'shop' }, { candidates, candidateId: 'two' }),
+  }, {}, 'zh');
+  const picker = mount('folders');
+  picker.render();
   await setImmediate();
-  assert.ok(hasText(panel.view(), '更换本地目录'));
-  assert.equal(button(panel.view(), 'api · Laravel'), undefined);
-  button(panel.view(), 'shop · webman').props.onClick();
+  assert.ok(hasText(picker.render(), '选择本地项目目录'));
+  assert.equal(field(picker.render(), 'select'), undefined);
+  button(picker.render(), 'api · Laravel').props.onClick();
   await setImmediate();
-  assert.ok(hasText(panel.view(), '部分源码无法读取或解析，未建立新基准。'));
-  button(panel.view(), '重试').props.onClick();
+  assert.ok(hasText(picker.render(), 'Alpha · QA (#11)'));
+  button(picker.render(), '更换本地目录').props.onClick();
+  button(picker.render(), 'shop · webman').props.onClick();
   await setImmediate();
-  assert.deepEqual(panel.calls.slice(2), [
-    ['selectRoot', { sessionId: 'session-local', projectId: 11, candidateId: 'one' }],
-    ['selectRoot', { sessionId: 'session-local', projectId: 11, candidateId: 'two' }],
-    ['retry', { sessionId: 'session-local', projectId: 11 }],
+  assert.equal(field(picker.render(), 'select').props.value, '');
+  field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
+  button(picker.render(), '确认绑定目录').props.onClick();
+  await setImmediate();
+  assert.deepEqual(calls.slice(1), [
+    ['selectRoot', { sessionId: 'folders', candidateId: 'one' }],
+    ['selectRoot', { sessionId: 'folders', candidateId: 'two' }],
+    ['bind', { sessionId: 'folders', projectId: 22, previousProjectId: null, revision: null, mode: 'directory', candidateId: 'two' }],
   ]);
-  assert.ok(hasText(panel.view(), '正在建立基准…'));
+  assert.ok(hasText(picker.render(), 'shop'));
+});
+
+test('a damaged folder binding or invalid root is explained without offering to overwrite it', async () => {
+  for (const [code, message] of [['BINDING_CORRUPT', /目录绑定文件已损坏/], ['PROJECT_ROOT_INVALID', /项目目录不可用/]]) {
+    const { mount } = setup({ overview: () => snapshot(null, { ok: false, code,
+      candidateId: code === 'BINDING_CORRUPT' ? 'one' : null }) }, {}, 'zh');
+    const picker = mount('blocked');
+    picker.render();
+    await setImmediate();
+    const view = picker.render();
+    assert.match(find(view, (node) => node.props.role === 'alert').children[0], message);
+    assert.equal(field(view, 'select'), undefined);
+    assert.ok(button(view, '刷新项目'));
+  }
+});
+
+test('binding revision changes reload the folder before showing any new counts, including an initial bind or unlink', async (t) => {
+  for (const original of [projects[0], null]) {
+    let reads = 0;
+    const panel = await localPanel(t, {
+      overview: () => snapshot(reads++ === 0 ? original : original ? null : projects[1]),
+      autoStatus: () => ({ projectId: original ? null : 22, phase: original ? 'unbound' : 'watching',
+        bindingRevision: original ? null : 'v1', counts: { ...initialCounts, total: 999 } }),
+    });
+    assert.equal(hasText(panel.view(), 999), false);
+    assert.equal(reads, 2);
+    if (original) assert.ok(button(panel.picker(), 'Link folder'));
+    else assert.ok(hasText(panel.picker(), 'Alpha · Dev (#22)'));
+  }
+});
+
+test('filtering out a previously selected target clears the selection and blocks confirmation', async () => {
+  const { mount } = setup({ overview: () => snapshot(null) });
+  const picker = mount('filter');
+  picker.render();
+  await setImmediate();
+  field(picker.render(), 'select').props.onChange({ target: { value: '22' } });
+  assert.equal(button(picker.render(), 'Link folder').props.disabled, false);
+  for (const value of ['missing', '']) {
+    field(picker.render(), 'input').props.onChange({ target: { value } });
+    assert.equal(field(picker.render(), 'select').props.value, '');
+    assert.equal(button(picker.render(), 'Link folder').props.disabled, true);
+  }
+});
+
+test('an unlink in another session cannot turn an override draft into a folder binding', async (t) => {
+  let linked = true;
+  const panel = await localPanel(t, {
+    overview: () => snapshot(linked ? projects[0] : null),
+    autoStatus: () => linked ? { ...ready, bindingRevision: 'v1' } : { phase: 'unbound', projectId: null, bindingRevision: null },
+  });
+  button(panel.picker(), 'Switch for this session only').props.onClick();
+  field(panel.picker(), 'input').props.onChange({ target: { value: 'Dev' } });
+  field(panel.picker(), 'select').props.onChange({ target: { value: '22' } });
+  linked = false;
+  await panel.tick();
+  const view = panel.picker();
+  assert.equal(field(view, 'input').props.value, '');
+  assert.equal(field(view, 'select').props.value, '');
+  assert.equal(button(view, 'Link folder').props.disabled, true);
+  assert.ok(find(view, (node) => node.props.role === 'alert'));
+});
+
+test('an override reloads a changed directory default and dismisses the stale restore prompt', async (t) => {
+  let directoryBinding = { ...projects[0], revision: 'v1' };
+  const panel = await localPanel(t, {
+    overview: () => snapshot({ ...projects[1], revision: 'override', source: 'session-override' }, { directoryBinding }),
+    autoStatus: () => ({ ...ready, projectId: 22, bindingRevision: 'override', directoryRevision: directoryBinding.revision }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, projectId: 22 } }),
+  });
+  button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  await setImmediate();
+  button(panel.picker(), 'Restore folder default').props.onClick();
+  assert.ok(button(panel.picker(), 'Confirm restore'));
+  directoryBinding = { id: 33, name: 'Other', revision: 'v2' };
+  await panel.tick();
+  const view = panel.picker();
+  assert.equal(button(view, 'Confirm restore'), undefined);
+  assert.ok(hasText(view, 'Other (#33)'));
+  assert.ok(hasText(view, 'Alpha · Dev (#22)'));
+  assert.ok(button(panel.view(), 'Confirm upload'));
+  assert.equal(panel.calls.at(-1)[0], 'overview');
+});
+
+test('pausing refreshes the concurrency token without reporting an unrelated folder conflict', async (t) => {
+  let paused = false;
+  const panel = await localPanel(t, {
+    overview: () => snapshot({ ...projects[0], revision: paused ? 'after' : 'before', paused }, { directoryBinding: { revision: 'dir' } }),
+    autoStatus: () => ({ ...ready, revision: 'before', bindingRevision: paused ? 'after' : 'before', directoryRevision: 'dir' }),
+    pauseWatch: () => { paused = true; return { ...ready, phase: 'paused', revision: 'after' }; },
+    bind: () => snapshot(null),
+  });
+  button(panel.view(), 'Pause watching').props.onClick();
+  await setImmediate();
+  await panel.tick();
+  assert.equal(find(panel.picker(), (node) => node.props.role === 'alert'), undefined);
+  button(panel.picker(), 'Remove folder binding').props.onClick();
+  button(panel.picker(), 'Confirm removal').props.onClick();
+  await setImmediate();
+  assert.equal(panel.calls.at(-1)[1].revision, 'after');
+});
+
+test('rebinding the same ID invalidates previous counts and upload plans', async (t) => {
+  let version = 'v1';
+  const panel = await localPanel(t, {
+    overview: () => snapshot({ ...projects[0], revision: version }),
+    autoStatus: () => ({ ...ready, bindingRevision: version }),
+    publishPlan: () => ({ ok: true, plan: initialPlan }),
+  });
+  button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  await setImmediate();
+  const confirm = button(panel.view(), 'Confirm upload').props.onClick;
+  version = 'v2';
+  await panel.tick();
+  assert.equal(button(panel.view(), 'Confirm upload'), undefined);
+  confirm();
+  assert.equal(panel.calls.at(-1)[0], 'overview');
+  assert.equal(metric(panel.view(), 'pending'), undefined);
 });
 
 test('stale poll cannot overwrite a newer retry or show another project’s counts', async (t) => {

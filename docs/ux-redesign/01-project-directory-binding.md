@@ -1,11 +1,21 @@
 # E1：项目目录永久绑定
 
-- 状态：待开发
+- 已完成源码实现和自动化测试，待真实宿主与 Apifox 联调。
 - 优先级：P0
 - 所属阶段：Sprint 1
 - 依赖：无
 - 被依赖：E2、E3、E5、E10
 - 对应产品目标：同工作区新开会话或在重新加载 DSH 后，本地目录仍保持与 Apifox 项目的绑定关系，用户不再为每个会话重新选项目。
+
+## 实现与升级说明
+
+目录绑定由 [project-bindings.js](../../lib/project-bindings.js) 管理。实际存储采用正整数项目 ID 和随机 UUID 版本，未指定目标覆盖项时 `target` 为 `null`。写入前按真实目录和磁盘版本校验。旧 `session-projects` 文件保留在原处，升级后需按目录重新绑定。
+
+[会话上下文](../../lib/session-project-context.js) 维护目录订阅和临时覆盖。`session-preferences` 仅记录本地选根、暂停状态及其所属会话和版本。主会话释放时清除覆盖，关闭面板不清除。插件启动时恢复宿主中的活动主会话，历史会话在访问时解析。
+
+面板使用 `overview` / `refresh` 读取目录与当前目标，`selectRoot` 只接受宿主发现的候选 ID。`bind` 的 `mode` 分为 `directory`、`session-override` 和 `restore`，传入当前 `revision` 防止覆盖并发更改。`autoStatus` 分别返回 `bindingRevision` 与 `directoryRevision`，以便临时覆盖期间仍能展示最新的恢复目标。
+
+以下章节保留原始需求和设计示例，具体字段以上述实现说明为准。
 
 ## 1. 当前问题
 

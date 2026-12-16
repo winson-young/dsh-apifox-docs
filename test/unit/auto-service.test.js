@@ -59,15 +59,21 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const scan = await registered.get('apifox_docs_scan').execute({}, { agent: { session: { header: { id: 'one', cwd } } } });
   assert.equal(scan.framework, 'laravel');
   unload();
-  registerHost(ctx, {}, options);
+  const session = { header: { id: 'one', cwd } };
+  ctx.sessions = { list: () => [session], get: () => session };
+  ctx.sessionPersistence = { stat: async () => assert.fail('活动会话优先使用内存头') };
+  const backgroundScan = t.mock.fn((args) => scanProject(args));
+  registerHost(ctx, {}, { ...options, scanOptions: { scan: backgroundScan } });
+  // 在第一次 RPC 之前验证重新加载后主动开始扫描。
+  await until(() => backgroundScan.mock.callCount(), (count) => count > 0);
   await until(status, (s) => s.phase === 'watching');
   assert.equal((await stat(snapshot)).mtimeMs, before.mtimeMs);
   assert.equal(catalogs, 1);
   events.get('session/disposed')({ header: { id: 'one', cwd } });
-  assert.equal((await status()).phase, 'watching');
+  await until(status, (s) => s.phase === 'watching');
   events.get('session/created')({ header: { id: 'one', cwd } });
   await until(status, (s) => s.phase === 'watching');
-  assert.equal((await call('bind', { projectId: null, previousProjectId: 7 })).bindingSaved, true);
+  assert.equal((await call('bind', { projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved, true);
   assert.equal((await status()).phase, 'unbound');
 });
 
@@ -94,7 +100,9 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   const call = async (id, method = 'autoStatus', args = {}) => (await dispatch(method,
     { sessionId: String(id), projectId: id, ...args }, new AbortController().signal, { principal: { kind: 'owner' } })).value;
   const both = (check) => Promise.all([1, 2].map((id) => until(() => call(id), check)));
-  await Promise.all([1, 2].map((id) => call(id, 'bind', { previousProjectId: null })));
+  const saved = await call(1, 'bind', { previousProjectId: null });
+  const override = await call(2, 'bind', { mode: 'session-override', previousProjectId: 1, revision: saved.binding.revision });
+  assert.equal(override.binding.id, 2);
   const [a] = await both((s) => s.phase === 'watching' && s.lastCheckedAt);
   const route = join(cwd, 'config/route.php');
   const add = (n) => appendFile(route, `\nRoute::get('/extra${n}', [AssetController::class, 'index']);\n`);
@@ -111,7 +119,7 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   assert.equal((await call(1)).pending, updated.pending);
   await unload(); load();
   await until(() => call(1), (s) => s.phase === 'paused');
-  await until(() => call(2), (s) => s.pending === a.pending + 2);
+  await until(() => call(2), (s) => s.pending === a.pending + 2 && s.projectId === 1);
   const exec = { agent: { session: { header: { id: '1', cwd } } } };
   assert.equal((await tools.get('apifox_docs_watch').execute({ action: 'start' }, exec)).ok, false);
   assert.equal((await call(1, 'resumeWatch', { revision: a.revision })).code, 'BINDING_CHANGED');
@@ -167,18 +175,17 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
   assert.equal(service.snapshotFor('a'), undefined);
 });
 
-function createService(t, init, candidates) {
+function createService(t, init) {
   const roots = new Map();
   const started = [];
   const config = { enabled: true, watchEnabled: true, projectId: 3 };
   const service = createAutoService({
     projects: {
-      getBinding: async (id) => ({ id: 3, localRoot: roots.get(id), workspaceRoot: tmpdir() }),
-      async saveRoot(id, project, workspace, root) { roots.set(id, root); return true; },
+      getBinding: async (id) => ({ id: 3, localRoot: roots.get(id) ?? '.', workspaceRoot: tmpdir() }),
     },
     watcher: { releaseAuto() {}, async startAuto({ sessionId }) { started.push(sessionId); return { watching: true }; } },
     readConfig: () => ({ ...config }), workspaceFor: async () => tmpdir(),
-    discover: async () => candidates ?? [{ root: '.', id: 'same' }], init,
+    init,
   });
   t.after(service.dispose);
   return { service, started, roots, config };
@@ -202,18 +209,18 @@ test('两个会话共用正在运行的扫描，一方关闭不会取消另一�
   assert.deepEqual(started, ['b']);
 });
 
-test('多项目选择持久化，旧目录任务无法覆盖新选择，配置变化停止工作', async (t) => {
+test('切换本地项目后旧目录任务无法覆盖新选择，配置变化停止工作', async (t) => {
   const gate = Promise.withResolvers();
   let stale;
   const { service, started, roots, config } = createService(t, async ({ root, isCurrent }) => {
     if (root === 'a') { await gate.promise; stale = !isCurrent(); }
     return { endpoints: 8 };
-  }, [{ id: '1', root: 'a' }, { id: '2', root: 'b' }]);
-  service.open('main'); await service.idle('main');
-  assert.equal(service.selectRoot('main', 3, 'invalid').phase, 'select');
-  service.selectRoot('main', 3, '1');
+  });
+  roots.set('main', 'a');
+  service.open('main');
   await until(() => service.autoStatus('main'), (s) => s.phase === 'initializing');
-  service.selectRoot('main', 3, '2');
+  roots.set('main', 'b');
+  service.open('main', { force: true });
   gate.resolve();
   await service.idle('main');
   assert.equal(stale, true);

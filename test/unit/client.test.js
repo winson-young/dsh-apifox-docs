@@ -117,8 +117,9 @@ function setup(browserEntry, { overview = missing, refresh = missing, saved = fa
   const componentHooks = new Map();
   return {
     calls, form,
+    page() { return registration.render({ ...registration.slot.inject(), t: (name) => dictionaries.zh[name] }); },
     view(key) {
-      const page = registration.render({ ...registration.slot.inject(), t: (name) => dictionaries.zh[name] });
+      const page = this.page();
       const component = find(page, (node) => typeof node.type === 'function' && node.props.key === key);
       if (!componentHooks.has(key)) componentHooks.set(key, []);
       hookIndex = 0;
@@ -149,6 +150,7 @@ test('Apifox 设置页', async (t) => {
   await t.test('检查后端连接，保存新密钥后刷新项目，且不回填密钥', async (t) => {
     const page = setup(browserEntry, { refresh: connected });
     t.after(() => page.dispose());
+    assert.ok(hasText(page.page(), '连接 Apifox 后，在「会话面板 → Apifox 文档」绑定本地目录。新会话会沿用该目录的默认项目。'));
     let view = page.view('connection');
     assert.ok(hasText(view, '正在检查连接…'));
     await setImmediate();

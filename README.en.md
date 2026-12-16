@@ -13,10 +13,10 @@ dsh plugin --profile web add dsh-apifox-docs
 ~~~
 
 1. Open **Settings → Apifox Docs**. Enter the system-level API key (access token) from your Apifox account settings and select **Connect and load projects**. The host's `APIFOX_ACCESS_TOKEN` environment variable takes precedence over the saved key.
-2. In the PHP project's main session, open **Session panel → Apifox Docs**. Search for a project and save the selection. Each session keeps its own binding across restarts.
-3. If you previously used a global project ID, select that project in each session you use for syncing. Legacy folder, branch, and module settings still apply when the binding matches their original project.
+2. Open **Session panel → Apifox Docs** in a main session. Select a local PHP folder if the workspace contains several projects.
+3. Select an Apifox project and choose **Link folder**. Other main sessions using the same local folder inherit this default. After upgrading, link each folder once. The plugin leaves legacy session bindings untouched and ignores them.
 
-Bind the Apifox project in the main session panel. The host discovers supported PHP projects and asks you to choose a folder if several match. Tools default to the saved folder unless you pass `root`. The panel shows progress and counts. Closing it leaves the host running.
+**Switch for this session only** overrides the default until you restore it, the host releases the session, or the plugin reloads. Changing the folder default invalidates old plans and stops pending uploads for sessions using that default. Check Apifox for requests already sent. An explicit `root` uses the specified folder’s binding without changing the current selection. Folder records under `~/.dsh/apifox-docs/project-bindings/` contain no API keys.
 
 ## Preview and review changes
 

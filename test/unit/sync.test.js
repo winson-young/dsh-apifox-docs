@@ -363,6 +363,64 @@ test('第二批网络中断并取消后，保留第一批确认与第二批未�
   assert.equal(baseline.confirmations[listId], undefined);
 });
 
+for (const mode of ['换绑', '结算提交前换绑', '普通取消']) {
+  const settle = mode === '普通取消';
+  test(`${mode}后${settle ? '确认本批成功' : '保留本批未知状态'}，不再发送下一批`, async (t) => {
+    const storageHome = await tempHome(t);
+    const binding = new AbortController();
+    const session = new AbortController();
+    const onBatch = t.mock.fn();
+    let sent = 0;
+    const args = { root, endpointIds: [readId, listId], confirm: true };
+    await assert.rejects(runSync(args, config, { ...execution, signal: session.signal }, {
+      storageHome, batchSize: 1, bindingSignal: binding.signal, onBatch,
+      checkBinding() {
+        if (sent && mode === '结算提交前换绑') binding.abort();
+      },
+      async fetchImpl() {
+        sent++;
+        if (mode === '换绑') binding.abort();
+        if (settle) session.abort();
+        return respond(200, success());
+      },
+    }), { name: 'AbortError' });
+    assert.equal(sent, 1);
+    const { baseline } = await baselineOf(storageHome);
+    assert.equal(baseline.attempts[listId], undefined);
+    assert.equal(baseline.confirmations[listId], undefined);
+    if (settle) {
+      assert.ok(baseline.confirmations[readId]);
+      assert.equal(onBatch.mock.callCount(), 1);
+    } else {
+      assert.deepEqual(baseline.confirmations, {});
+      assert.equal(baseline.attempts[readId].code, 'UNCONFIRMED_BATCH');
+      assert.equal(onBatch.mock.callCount(), 0);
+    }
+  });
+}
+
+test('第二批迟到的失败不覆盖未确认状态，也不撤销换绑前已成功的第一批', async (t) => {
+  const storageHome = await tempHome(t);
+  const binding = new AbortController();
+  const onBatch = t.mock.fn();
+  let sent = 0;
+  const args = { root, endpointIds: [readId, listId], confirm: true };
+  await assert.rejects(runSync(args, config, execution, {
+    storageHome, batchSize: 1, bindingSignal: binding.signal, onBatch,
+    async fetchImpl() {
+      if (++sent === 1) return respond(200, success());
+      binding.abort();
+      return respond(200, { data: { counters: { endpointFailed: 1 }, errors: [] } });
+    },
+  }), { name: 'AbortError' });
+  assert.equal(sent, 2);
+  assert.equal(onBatch.mock.callCount(), 1);
+  const { baseline } = await baselineOf(storageHome);
+  assert.ok(baseline.confirmations[readId]);
+  assert.equal(baseline.attempts[listId].code, 'UNCONFIRMED_BATCH');
+  assert.equal(baseline.confirmations[listId], undefined);
+});
+
 test('响应含错误计数或错误结构时拒绝确认', async (t) => {
   const storageHome = await tempHome(t);
   for (const data of [

@@ -225,6 +225,9 @@ test('自动监听首轮补扫初始化窗口中的修改，不调用模型、�
   await appendFile(route, "\nRoute::get('/after-start', [AssetController::class, 'index']);\n");
   await until(() => changes.some((s) => s.pending === pending + 2));
   assert.deepEqual(calls, []);
+  assert.equal((await watcher.call({ action: 'stop', root: '.' }, exec)).code, 'WATCH_ROOT_MISMATCH');
+  assert.equal((await watcher.call({ action: 'start', root: '.' }, exec)).code, 'WATCH_ROOT_MISMATCH');
+  assert.equal(changes.at(-1).watching, true);
   assert.equal((await watcher.call({ action: 'stop' }, exec)).ok, true);
   assert.equal(changes.at(-1).code, 'WATCH_MANUALLY_STOPPED');
   const stoppedCount = changes.length;

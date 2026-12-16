@@ -53,13 +53,13 @@ async function fixture(t, respond, remote) {
 }
 
 test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
-  const { call, cwd, requests } = await fixture(t, () => 2);
+  const { call, cwd, requests, status } = await fixture(t, () => 2);
   const { plan } = await call('publishPlan');
   assert.equal(plan.total, 6);
   await appendFile(join(cwd, 'api/config/route.php'), "\nRoute::get('/extra', [AssetController::class, 'index']);\n");
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
   const second = await call('publishPlan');
-  await call('bind', { projectId: null, previousProjectId: 7 });
+  assert.ok((await call('bind', { projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved);
   assert.equal((await call('publishConfirm', { planId: second.plan.planId })).code, 'PLAN_CHANGED');
   assert.equal(requests(), 0);
 });
@@ -167,7 +167,7 @@ Route::get('/${path}', [AssetController::class, 'index']);
   await writeFile(route, (await readFile(route, 'utf8')).replace('/second', '/third'));
   assert.equal((await confirm(next.plan.planId)).code, 'PLAN_CHANGED');
   assert.equal(requests(), 4);
-  await call('bind', { projectId: null, previousProjectId: 7 });
+  assert.ok((await call('bind', { projectId: null, previousProjectId: 7, revision })).bindingSaved);
   assert.equal((await request('changeList')).ok, false);
 });
 
