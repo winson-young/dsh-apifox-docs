@@ -20,6 +20,8 @@ async function fixture(t) {
   const identity = { key: 'ignore', mode: 'path', projectRoot: storageHome };
   const initial = createBaseline(identity);
   initial.endpoints[removed.id] = snapshot(removed);
+  const { fingerprint, contract } = initial.endpoints[removed.id];
+  initial.confirmations[removed.id] = { fingerprint, contract, confirmedAt: initial.createdAt };
   await withBaseline(identity, { storageHome }, ({ save }) => save(initial));
   const load = async () => (await readBaseline(identity, { storageHome })).baseline;
   const scan = { endpoints: [added], complete: true, sourceComplete: true };
@@ -32,14 +34,35 @@ test('混合忽略新增和删除，原样恢复时删除忽略过期，手动�
   assert.deepEqual(await applyIgnore(args), { ok: true, changed: 2 });
   const baseline = await load();
   assert.equal(diffEndpoints([added], baseline).summary.total, 0);
+  assert.deepEqual(baseline.endpoints, args.baseline.endpoints);
+  assert.equal(baseline.ignores[removed.id].fingerprint, `removed:${snapshot(removed).fingerprint}`);
   assert.deepEqual(diffEndpoints([added, removed], baseline).expiredIgnores, [removed.id]);
   await applyIgnore({ ...args, baseline, action: 'unignore' });
   const next = await load();
-  assert.equal(next.attempts[added.id].code, 'REVIEW_REQUIRED');
-  assert.equal(next.attempts[removed.id], undefined);
+  assert.deepEqual(next.attempts, {});
   const { summary } = diffEndpoints([added], next);
-  assert.equal(summary.modified, 1);
+  assert.equal(summary.added, 1);
   assert.equal(summary.removed, 1);
+});
+
+test('忽略失败项不改写尝试记录，解除时恢复当前失败状态', async (t) => {
+  const { args, load } = await fixture(t);
+  await withBaseline(args.identity, args, async ({ baseline, save }) => {
+    baseline.attempts[removed.id] = { fingerprint: `removed:${baseline.confirmations[removed.id].fingerprint}`,
+      at: baseline.createdAt, code: 'DELETE_FAILED' };
+    await save(baseline);
+  });
+  const before = await load();
+  await applyIgnore({ ...args, baseline: before });
+  const hidden = await load();
+  assert.equal(diffEndpoints([added], hidden).counts.pending, 0);
+  await applyIgnore({ ...args, baseline: hidden, action: 'unignore' });
+  const restored = await load();
+  assert.deepEqual(restored.attempts, before.attempts);
+  const { counts } = diffEndpoints([added], restored);
+  assert.equal(counts.failed, 1);
+  assert.equal(counts.removed, 0);
+  assert.equal(counts.pending, 2);
 });
 
 test('已选接口并发更新使整批失效，未选接口的新记录不被覆盖', async (t) => {

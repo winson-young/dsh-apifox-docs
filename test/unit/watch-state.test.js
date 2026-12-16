@@ -54,6 +54,20 @@ test('持久化监听状态并恢复冷却，读取缺失状态不创建目录',
   assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
 });
 
+test('日常变更保留失败分组，失败 ID 与其他分组共用 50 条上限', async (t) => {
+  const options = await fixture(t);
+  const state = sample();
+  state.pending.failed = ['GET /failed'];
+  state.pending.summary = { added: 1, modified: 1, removed: 1, failed: 1, changed: 4 };
+  assert.deepEqual(await writeWatchState(identity, state, options), {});
+  assert.deepEqual(await readWatchState(identity, options), { state });
+  state.pending.summary.failed = -1;
+  assert.match((await writeWatchState(identity, state, options)).warning, /结构/);
+  state.pending.summary.failed = 48;
+  state.pending.failed = Array(48).fill('GET /failed');
+  assert.match((await writeWatchState(identity, state, options)).warning, /结构/);
+});
+
 test('项目状态按 key 隔离并核对项目根目录和落盘 key', async (t) => {
   const options = await fixture(t);
   const other = { key: 'cb10'.repeat(6), projectRoot: '/work/other' };

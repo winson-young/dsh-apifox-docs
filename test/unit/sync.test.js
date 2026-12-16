@@ -120,6 +120,38 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
   }
 });
 
+test('首次只上传部分接口，首发前新建的未选项仍待首次发布，之后新增才算日常变更', async (t) => {
+  const storageHome = await tempHome(t);
+  await runDiff({ root }, baselineConfig, execution, { storageHome });
+  const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
+  const route = (path) => ({ method: 'GET', id: `GET ${path}`, path, confidence: 'certain', params: [], responses: [] });
+  const before = route('/before');
+  scan.endpoints.push(before);
+  const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
+    storageHome, scan, fetchImpl: async () => respond(200, success()),
+  });
+  assert.equal(result.counts.synced, 1);
+  assert.equal(result.counts.unpublished, 6);
+  assert.equal(result.counts.changed, 0);
+  const after = route('/after');
+  scan.endpoints.push(after);
+  const diff = await runDiff({ root }, baselineConfig, execution, { storageHome, scanShared: async () => scan });
+  assert.equal(diff.counts.unpublished, 6);
+  assert.equal(diff.counts.pending, 7);
+  assert.deepEqual(diff.changes.map((entry) => entry.id), [after.id]);
+});
+
+test('重复路由不能通过显式工具确认绕过不确定状态', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
+  scan.endpoints.push({ ...scan.endpoints.find((item) => item.id === readId), name: 'anotherHandler' });
+  const fetchImpl = t.mock.fn();
+  const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, { storageHome, scan, fetchImpl });
+  assert.equal(result.code, 'UNCERTAIN_ENDPOINT');
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+});
+
 test('部分失败记录尝试且不谎报成功', async (t) => {
   const home = await tempHome(t);
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
@@ -145,7 +177,12 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
   const { baseline } = await baselineOf(home);
   assert.ok(baseline.confirmations[readId]);
   assert.equal(baseline.attempts[listId].code, 'IMPORT_FAILED');
-  assert.equal(result.baseline.pending, 1);
+  const diff = await runDiff({ root }, baselineConfig, execution, { storageHome: home });
+  assert.equal(result.failedCount, 1);
+  assert.equal(result.counts.failed, 1);
+  assert.equal(result.counts.unpublished, 4);
+  assert.equal(result.baseline.pending, 5);
+  assert.deepEqual(result.counts, diff.counts);
 });
 
 test('未收到完整成功计数的响应不会误确认已同步', async (t) => {

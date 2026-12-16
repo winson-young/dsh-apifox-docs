@@ -25,7 +25,17 @@ function execution(cwd, id, metadata = {}) {
   return { agent: { session: { header: { cwd, id, ...metadata } } } };
 }
 
-test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停用后释放监听', async (t) => {
+function upload(exec, storage, projectId, id, failed = false) {
+  return runSync({ endpointIds: [id], confirm: true }, resolveSyncConfig({ projectId, accessToken: 'test-watch-token' }, {}), exec, {
+    ...storage,
+    fetchImpl: async () => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ data: { counters: failed ? { endpointFailed: 1 } : { endpointCreated: 1 }, errors: [] } }),
+    }),
+  });
+}
+
+test('保存合并检测，忽略后保留未发布，失败独立计数，停用后释放监听', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'apifox-watch-test-'));
   const projectRoot = join(home, 'fixture');
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), projectRoot, { recursive: true });
@@ -50,8 +60,15 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
 
   const first = await runDiff({}, readConfig(), exec, storage);
   assert.equal(first.initialized, true);
+  assert.equal((await upload(exec, storage, 5451, 'GET /v2/assets')).ok, true);
   assert.equal((await watcher.call({ action: 'start' }, exec)).ok, true);
   await until(async () => (await watcher.status({}, exec)).lastScanAt);
+  const initial = await watcher.status({}, exec);
+  assert.equal(initial.counts.synced, 1);
+  assert.ok(initial.counts.unpublished > 0);
+  assert.equal(initial.pendingCount, initial.counts.unpublished);
+  assert.equal(initial.dailyChanges, undefined);
+  assert.deepEqual(delivered, []);
   const wrongSession = execution(projectRoot, 'another-session');
   const child = execution(projectRoot, 'child-session', { origin: 'subagent' });
   assert.equal((await watcher.status({}, wrongSession)).phase, 'stopped');
@@ -67,9 +84,12 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
   for (let index = 0; index < 4; index++) await appendFile(routes, '\n');
   const pending = await until(async () => {
     const status = await watcher.status({}, exec);
-    return status.pending?.added.includes(id) && status;
+    return status.dailyChanges?.added.includes(id) && status;
   });
-  assert.equal(pending.pendingCount, 1);
+  assert.equal(pending.pendingCount, initial.pendingCount + 1);
+  assert.equal(pending.pendingCount, pending.counts.pending);
+  assert.equal(pending.counts.changed, 1);
+  assert.deepEqual(delivered[0].payload.summary, { added: 1, modified: 0, removed: 0, failed: 0, changed: 1 });
   assert.deepEqual(delivered.map(({ owner, payload }) => [owner, payload.ids.added, payload.strategy]), [
     ['session-1', [id], 'AUTO_MERGE'],
   ]);
@@ -77,38 +97,44 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
   await appendFile(routes, '\n');
   await until(async () => (await watcher.status({}, exec)).lastScanAt !== epoch);
   assert.equal(delivered.length, 1);
-  assert.equal((await runBaseline({ action: 'show' }, readConfig(), exec, storage)).baseline.endpoints, first.baseline.endpoints);
+  assert.deepEqual((await runBaseline({ action: 'show' }, readConfig(), exec, storage)).baseline.counts, pending.counts);
 
   const ignored = await runBaseline({ action: 'ignore', endpointIds: [id] }, readConfig(), exec, storage);
   assert.equal(ignored.changed, 1);
+  const refreshed = await watcher.status({}, exec, ignored.baseline);
+  assert.deepEqual(refreshed.counts, ignored.baseline.counts);
+  assert.equal(refreshed.dailyChanges, undefined);
   await watcher.refreshAfterChange({}, exec);
-  await until(async () => (await watcher.status({}, exec)).pendingCount === 0);
+  await until(async () => (await watcher.status({}, exec)).counts?.ignored === 1);
+  assert.equal((await watcher.status({}, exec)).pendingCount, initial.pendingCount);
   const second = 'GET /m5-watch-second';
   await appendFile(routes, "\nRoute::get('/m5-watch-second', [AssetController::class, 'index']);\n");
-  await until(async () => (await watcher.status({}, exec)).pending?.added.includes(second));
+  await until(async () => (await watcher.status({}, exec)).dailyChanges?.added.includes(second));
   assert.equal(delivered.length, 1, '冷却期内只更新待确认状态');
   assert.equal((await watcher.call({ action: 'stop' }, exec)).ok, true);
   assert.equal((await watcher.schedule({}, exec, { automatic: true })).code, 'WATCH_MANUALLY_STOPPED');
   assert.equal((await watcher.call({ action: 'start' }, exec)).code, 'WATCH_MANUALLY_STOPPED');
   paused = false;
   assert.equal((await watcher.call({ action: 'start' }, exec)).ok, true);
-  await until(async () => (await watcher.status({}, exec)).pending?.added.includes(second));
+  await until(async () => (await watcher.status({}, exec)).dailyChanges?.added.includes(second));
   assert.equal(delivered.length, 1, '手动重启仍恢复之前的提示冷却');
-  const synced = await runSync({ endpointIds: [second], confirm: true }, resolveSyncConfig({
-    projectId: 5451, accessToken: 'test-watch-token',
-  }, {}), exec, {
-    ...storage,
-    fetchImpl: async () => ({
-      ok: true, status: 200,
-      text: async () => JSON.stringify({ data: { counters: { endpointCreated: 1 }, errors: [] } }),
-    }),
+  assert.equal((await upload(exec, storage, 5451, second, true)).code, 'IMPORT_FAILED');
+  await watcher.refreshAfterChange({}, exec);
+  const failed = await until(async () => {
+    const status = await watcher.status({}, exec);
+    return status.dailyChanges?.failed.includes(second) && status;
   });
+  assert.deepEqual(failed.dailyChanges.summary, { added: 0, modified: 0, removed: 0, failed: 1, changed: 1 });
+  assert.equal(failed.pendingCount, initial.pendingCount + 1);
+  assert.equal(failed.counts.safe, 0);
+  const synced = await upload(exec, storage, 5451, second);
   assert.equal(synced.ok, true);
   assert.equal(synced.baseline.updated, 1);
   await watcher.refreshAfterChange({}, exec);
-  await until(async () => (await watcher.status({}, exec)).pendingCount === 0);
+  await until(async () => (await watcher.status({}, exec)).counts?.synced === 2);
   const compared = await runDiff({}, readConfig(), exec, storage);
-  assert.equal(compared.summary.total, 0);
+  assert.equal(compared.baseline.counts.changed, 0);
+  assert.deepEqual((await watcher.status({}, exec)).counts, compared.baseline.counts);
   const reset = await runBaseline({ action: 'reset' }, readConfig(), exec, storage);
   assert.equal(reset.ok, true);
   await watcher.refreshAfterChange({}, exec);
@@ -118,6 +144,33 @@ test('外部 PHP 保存合并为一轮检测，忽略后清空待确认项，停
   assert.equal((await watcher.status({}, exec)).phase, 'stopped');
   assert.equal((await watcher.call({ action: 'start' }, exec)).code, 'WATCH_DISABLED');
   assert.equal(network, 0);
+});
+
+test('唯一已确认接口本地删除后监测到一项日常变更', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-watch-removed-'));
+  const cwd = join(home, 'api');
+  await cp(new URL('../fixtures/webman-basic/', import.meta.url), cwd, { recursive: true });
+  const route = join(cwd, 'config/route.php');
+  const header = '<?php\nuse app\\controller\\AssetController;\nuse Webman\\Route;\nRoute::disableDefaultRoute();\n';
+  await writeFile(route, header + "Route::get('/only', [AssetController::class, 'index']);\n");
+  const exec = execution(cwd, 'session');
+  const storage = { storageHome: home };
+  const config = resolveWatchConfig({ projectId: 35 });
+  const watcher = createWatchTools({}, () => config, storage);
+  t.after(async () => { watcher.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  assert.equal((await runDiff({}, config, exec, storage)).initialized, true);
+  assert.equal((await upload(exec, storage, 35, 'GET /only')).ok, true);
+  await writeFile(route, header);
+  assert.equal((await watcher.call({ action: 'start' }, exec)).ok, true);
+  const result = await until(async () => {
+    const status = await watcher.status({}, exec);
+    return status.lastScanAt && status;
+  });
+  assert.equal(result.counts.total, 1);
+  assert.equal(result.counts.removed, 1);
+  assert.equal(result.counts.changed, 1);
+  assert.equal(result.pendingCount, 1);
+  assert.deepEqual(result.dailyChanges.removed, ['GET /only']);
 });
 
 test('监听配置忽略超出范围的值且不读取访问令牌', () => {
@@ -155,17 +208,22 @@ test('自动监听首轮补扫初始化窗口中的修改，不调用模型、�
     watcher.dispose();
     await rm(workspace, { recursive: true, force: true });
   });
-  assert.equal((await runDiff({ root }, config, exec, storage)).initialized, true);
+  const initial = await runDiff({ root }, config, exec, storage);
+  assert.equal(initial.initialized, true);
+  const pending = initial.baseline.counts.pending;
   const route = join(project, 'config', 'route.php');
   await appendFile(route, "\nRoute::get('/before-start', [AssetController::class, 'index']);\n");
   const target = { sessionId, workspace, root, onChange };
   assert.equal((await watcher.startAuto(target)).watching, true);
-  const first = await until(() => changes.find((s) => s.pending === 1));
+  const first = await until(() => changes.find((s) => s.pending === pending + 1));
+  assert.equal(first.counts.pending, first.pending);
+  assert.equal(first.counts.unpublished, first.pending);
+  assert.equal(first.counts.changed, 0);
   assert.ok(first.watching && Date.parse(first.lastCheckedAt));
   assert.equal((await watcher.startAuto({ ...target, sessionId: 'auto-2' })).watching, true);
   watcher.releaseAuto('auto-2');
   await appendFile(route, "\nRoute::get('/after-start', [AssetController::class, 'index']);\n");
-  await until(() => changes.some((s) => s.pending === 2));
+  await until(() => changes.some((s) => s.pending === pending + 2));
   assert.deepEqual(calls, []);
   assert.equal((await watcher.call({ action: 'stop' }, exec)).ok, true);
   assert.equal(changes.at(-1).code, 'WATCH_MANUALLY_STOPPED');
@@ -250,17 +308,20 @@ test('同一真实目录按会话独立投影，合并解析，暂停一方保�
   });
   t.after(async () => { watcher.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
   await runDiff({}, configs.get('a'), a, { storageHome: home });
+  assert.equal((await upload(a, { storageHome: home }, 1, 'GET /v2/assets')).ok, true);
   await appendFile(route, "\nRoute::get('/only-a', [AssetController::class, 'index']);\n");
   await runDiff({}, configs.get('b'), b, { storageHome: home });
+  assert.equal((await upload(b, { storageHome: home }, 2, 'GET /v2/assets')).ok, true);
   const start = (id) => watcher.startAuto({ sessionId: id, workspace: home, root: 'api', onChange: (change) => reports[id].push(change) });
   await Promise.all([start('a'), start('b')]);
-  await until(() => reports.a.at(-1)?.pending === 1 && reports.b.at(-1)?.pending === 0);
+  await until(() => reports.a.at(-1)?.counts?.changed === 1 && reports.b.at(-1)?.counts?.changed === 0);
+  assert.equal(reports.a.at(-1).pending, reports.b.at(-1).pending);
   const before = scans;
   const handles = roots.size;
   await appendFile(route, "\nRoute::get('/both', [AssetController::class, 'index']);\n");
   for (let i = 0; i < 5; i++) roots.get(join(project, 'config'))('change', 'route.php');
   assert.equal(invalidated, 5);
-  await until(() => reports.a.at(-1)?.pending === 2 && reports.b.at(-1)?.pending === 1);
+  await until(() => reports.a.at(-1)?.counts?.changed === 2 && reports.b.at(-1)?.counts?.changed === 1);
   assert.equal(scans, before + 1);
   assert.equal((await watcher.call({ action: 'stop' }, a)).ok, true);
   assert.equal((await watcher.call({ action: 'start' }, a)).code, 'WATCH_MANUALLY_STOPPED');
@@ -269,7 +330,7 @@ test('同一真实目录按会话独立投影，合并解析，暂停一方保�
   const stopped = reports.a.length;
   await appendFile(route, "\nRoute::get('/only-b', [AssetController::class, 'index']);\n");
   roots.get(join(project, 'config'))('change', 'route.php');
-  await until(() => reports.b.at(-1)?.pending === 2);
+  await until(() => reports.b.at(-1)?.counts?.changed === 2);
   assert.equal(reports.a.length, stopped);
   watcher.releaseAuto('b');
   assert.equal(roots.size, 0);

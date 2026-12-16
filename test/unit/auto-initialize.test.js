@@ -66,7 +66,7 @@ test('自动建库和手动差异并发时只提交一次，重开不刷新文�
   assert.equal(reused.initialized, false);
   assert.equal(reused.observed, 9);
   assert.equal(reused.synced, 0);
-  assert.equal(reused.pending, 0);
+  assert.equal(reused.pending, 9);
   assert.deepEqual(await readFile(p.file), bytes);
   assert.equal((await stat(p.file)).mtimeMs, mtime);
   assert.equal(fetch.mock.callCount(), 0);

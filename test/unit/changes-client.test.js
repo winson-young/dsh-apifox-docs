@@ -12,6 +12,7 @@ assert.equal(entry.chunk, 'client.changes.js');
 const { controller, pageItems, openSource } = entry.factory();
 const target = { sessionId: 's', projectId: 2, revision: 'binding' };
 const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], summary: id,
+  underlyingKind: kind === 'uncertain' ? 'none' : kind === 'ignored' ? 'modified' : kind,
   canSync: ['modified', 'added'].includes(kind), canIgnore: kind !== 'ignored' && kind !== 'uncertain',
   canUnignore: kind === 'ignored', canDelete: kind === 'removed' });
 
@@ -29,7 +30,7 @@ function setup(items, methods = {}) {
 }
 
 test('ordinary select-page excludes additions, removals, failures and uncertain contracts', async () => {
-  const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), failed: true }];
+  const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
   const app = setup(rows);
   await app.model.list();
   assert.deepEqual(pageItems(app.view), [rows[0]]);
@@ -53,12 +54,15 @@ test('cross-page selection survives polling and failed uploads, expired versions
   assert.equal(app.view.items[0].id, '20');
   assert.equal(app.view.selection.size, 2);
   app.data.items[0] = { ...row('0'), version: 'new' };
-  app.data.items[20] = { ...row('20'), failed: true };
+  app.data.items[20] = { ...row('20'), kind: 'failed' };
   app.data.version = 'v2';
-  await app.model.list({ page: 1, kind: 'failed' });
+  await app.model.list({ page: 1, kind: 'modified' });
   assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
   assert.deepEqual([...app.view.dropped], ['0']);
-  assert.equal(app.view.selection.get('20').failed, true);
+  assert.equal(app.view.selection.get('20').kind, 'failed');
+  assert.equal(app.view.selection.get('20').underlyingKind, 'modified');
+  await app.model.list({ kind: 'failed' });
+  assert.deepEqual(app.view.items, [app.data.items[20]]);
   app.data.scopeKey = 'other';
   await app.model.list({ refresh: true });
   assert.equal(app.view.selection.size, 0);
@@ -79,10 +83,36 @@ test('a temporary rescan keeps the failed selection and discards the old plan', 
   await app.model.list({}, true);
   assert.equal(app.view.plan, null);
   ready = true;
-  app.data.items = [{ ...item, failed: true }];
+  app.data.items = [{ ...item, kind: 'failed' }];
   await app.model.list({}, true);
-  assert.equal(app.view.selection.get('a').failed, true);
+  assert.equal(app.view.selection.get('a').kind, 'failed');
   assert.equal(app.view.failure, null);
+});
+
+test('search and polling keep workspace counts separate from matching rows', async () => {
+  const app = setup([row('a'), row('b', 'uncertain'), row('c', 'ignored'), { ...row('d'), kind: 'failed' }]);
+  app.data.counts = { total: 6, unpublished: 2, synced: 0, modified: 1, added: 0, removed: 0, failed: 1, ignored: 1,
+    uncertain: 1, pending: 4, changed: 2, actionable: 4, safe: 1 };
+  app.data.allCount = 3;
+  await app.model.list({ query: 'd' });
+  await app.model.list({}, true);
+  assert.equal(app.view.total, 1);
+  assert.equal(app.view.allCount, 3);
+  assert.deepEqual(app.view.counts, app.data.counts);
+  assert.equal(pageItems(app.view).length, 0);
+});
+
+test('failed deletions require explicit selection and cannot be retried as uploads', async () => {
+  const item = { ...row('a', 'removed'), kind: 'failed', canSync: true };
+  const app = setup([item], { changePrepare: ({ action }) => ({ ok: true, plan: { action, planId: 'del',
+    projectId: 2, total: 1, ids: ['a'], remote: [{ id: 'a', remoteId: 42 }] } }) });
+  await app.model.list();
+  assert.equal(pageItems(app.view).length, 0);
+  app.model.choose([item], true);
+  await app.model.submit('sync');
+  assert.equal(app.calls.length, 1);
+  await app.model.submit('delete');
+  assert.equal(app.view.plan.action, 'delete');
 });
 
 test('latest query wins and disposed requests cannot replace the view', async () => {

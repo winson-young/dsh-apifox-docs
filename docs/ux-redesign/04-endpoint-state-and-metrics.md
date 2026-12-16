@@ -1,11 +1,21 @@
 # E4：统一接口状态和统计
 
-- 状态：待开发
+- 已完成源码实现和自动化回归，待真实宿主与 Apifox 联调。
 - 优先级：P0
 - 所属阶段：Sprint 1，最先实施
 - 依赖：无
 - 被依赖：E1、E2、E3、E5、E6、E7、E8、E9、E11、E12
 - 对应产品目标：用户看到一个数字就知道有多少事要做；面板、工作台、工具和同步确认对同一接口给出同一种状态，不重不漏。
+
+## 实现与升级说明
+
+统一计算入口为 [project](../../lib/endpoint-state/projector.js)。同一作用域的工作台按扫描快照和账本版本复用视图。`counts` 是全局统计，`changeList.total` 是当前筛选匹配数，`allCount` 是含待确认、不含忽略的变更列表行数。`diff.summary.total` 随 `includeUncertain` 变化。
+
+首次成功上传冻结 `meta.initialIds`，`meta.hasPublished` 在最后一个已确认接口删除后仍保留。旧 v2 缺少这些字段时，使用已有观测 ID 与实际确认记录。开发版 v1 按空处理，仅成功建库后替换，不迁移旧 `synced`。
+
+工具兼容字段 `endpoints` 对应 `counts.total`，`observed` 和 `publishable` 均对应 `counts.unpublished`，不能再与 `pending` 相加。监听工具通过 `dailyChanges` 返回有限的日常变更 ID，`pendingCount` 包含待首次发布。同步工具用 `failedCount` 表示本次失败数，`counts.pending` 表示整个项目的待处理数。
+
+PHP 适配器沿用规范化方法和路径作为对外 ID。重复注册同一方法和路径时，按一个有歧义的目标展示，禁止提交。源码位置和普通代码注释不影响契约指纹，进入 OpenAPI 的摘要和字段说明仍参与比较。
 
 ## 1. 当前问题
 

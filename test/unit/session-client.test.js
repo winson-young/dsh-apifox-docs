@@ -17,6 +17,9 @@ function find(node, match) {
 const button = (view, label) => find(view, (node) => node.type === 'button' && node.children[0] === label);
 const hasText = (view, text) => Boolean(find(view, (node) => node.children?.includes(text)));
 const field = (view, type) => find(view, (node) => node.type === type);
+const metric = (view, key) => find(view, (node) => node.type === 'dd' && node.props.key === key + '-value')?.children[0];
+const initialCounts = { total: 5, pending: 5, changed: 0, actionable: 5, safe: 0, unpublished: 5, synced: 0,
+  added: 0, modified: 0, removed: 0, ignored: 0, failed: 0, uncertain: 0 };
 
 function setup(responses, browser = {}, language = 'en') {
   const source = readFileSync(new URL('../../lib/client.session-picker.js', import.meta.url), 'utf8');
@@ -204,8 +207,8 @@ async function localPanel(t, responses, language) {
 test('local baseline reads status while visible and watches for changes after initialization', async (t) => {
   const states = [
     { phase: 'queued' }, { phase: 'initializing' },
-    { phase: 'watching', endpoints: 5, observed: 5, synced: 0, pending: 0, lastCheckedAt: '2026-12-15T02:03:00Z' },
-    { phase: 'watching', pending: 2 },
+    { phase: 'watching', counts: initialCounts, lastCheckedAt: '2026-12-15T02:03:00Z' },
+    { phase: 'watching', counts: { ...initialCounts, pending: 2, actionable: 2, unpublished: 2, synced: 3 } },
   ];
   const panel = await localPanel(t, { autoStatus: () => ({ projectId: 11, ...states.shift() }) });
   assert.deepEqual(panel.calls[1], ['autoStatus', { sessionId: 'session-local' }]);
@@ -215,8 +218,12 @@ test('local baseline reads status while visible and watches for changes after in
   await panel.tick();
   const view = panel.view();
   assert.ok(hasText(view, 'Watching'));
-  assert.ok(hasText(view, 'Local only'));
-  assert.ok(hasText(view, 0));
+  assert.ok(hasText(view, 'Unpublished'));
+  assert.equal(metric(view, 'total'), 5);
+  assert.equal(metric(view, 'pending'), 5);
+  assert.equal(metric(view, 'synced'), 0);
+  assert.equal(metric(view, 'changed'), 0);
+  assert.ok(button(view, 'Preview initial upload (5)'));
   assert.equal(field(view, 'time').props.dateTime, '2026-12-15T02:03:00.000Z');
   assert.equal(panel.delay(), 5000);
   await panel.intersect(false);
@@ -225,7 +232,22 @@ test('local baseline reads status while visible and watches for changes after in
   await panel.intersect(true);
   assert.equal(panel.delay(), undefined);
   await panel.hide(false);
-  assert.ok(hasText(panel.view(), 2));
+  assert.equal(metric(panel.view(), 'pending'), 2);
+  assert.equal(metric(panel.view(), 'synced'), 3);
+  assert.ok(button(panel.view(), 'Preview initial upload (2)'));
+});
+
+test('the last removed endpoint remains pending without an initial upload', async (t) => {
+  const counts = { ...initialCounts, total: 1, pending: 1, actionable: 1, changed: 1, unpublished: 0, removed: 1 };
+  const panel = await localPanel(t, { autoStatus: () => ({ projectId: 11, phase: 'watching', counts }) }, 'zh');
+  const view = panel.view();
+  assert.ok(hasText(view, '本地已移除'));
+  assert.equal(metric(view, 'total'), 1);
+  assert.equal(metric(view, 'removed'), 1);
+  assert.equal(metric(view, 'pending'), 1);
+  assert.equal(metric(view, 'changed'), 1);
+  assert.equal(button(view, '预览首次上传 (1)'), undefined);
+  assert.equal(hasText(view, '没有符合本次上传条件的接口。'), false);
 });
 
 test('local folder selection, switching and retry send only session-bound IDs', async (t) => {
@@ -267,16 +289,18 @@ test('stale poll cannot overwrite a newer retry or show another project’s coun
   await panel.tick();
   button(panel.view(), 'Retry').props.onClick();
   await setImmediate();
-  resolveRead({ projectId: 22, phase: 'ready', endpoints: 999 });
+  resolveRead({ projectId: 22, phase: 'ready', counts: { ...initialCounts, total: 999 } });
   await setImmediate();
   assert.ok(hasText(panel.view(), 'Watching'));
   assert.equal(hasText(panel.view(), 999), false);
 });
 
-const ready = { phase: 'watching', projectId: 11, root: 'api', observed: 4, publishable: 2, failed: 1 };
+const ready = { phase: 'watching', projectId: 11, root: 'api', canRetryUpload: true, counts: { ...initialCounts,
+  total: 9, pending: 6, changed: 4, actionable: 6, safe: 2, unpublished: 2, synced: 1,
+  added: 1, modified: 1, removed: 1, ignored: 1, failed: 1, uncertain: 1 } };
 const initialPlan = { planId: 'plan1', projectId: 11, projectName: 'Alpha', root: 'api', branch: 'main',
   branchId: 15, moduleId: 19, targetEndpointFolderId: 21, targetSchemaFolderId: 45, overwriteBehavior: 'OVERWRITE_EXISTING',
-  retry: false, total: 2, excluded: { changed: 1, synced: 0, uncertain: 1 } };
+  retry: false, total: 2, excluded: { unpublished: 0, added: 1, modified: 1, removed: 1, synced: 1, ignored: 1, failed: 1, uncertain: 1 } };
 const running = { jobId: 'job1', phase: 'running', succeeded: 1, failed: 0, total: 2, failures: [] };
 const target = { sessionId: 'session-local', projectId: 11 };
 
@@ -294,7 +318,8 @@ test('pausing a session leaves counts, upload progress and cancellation availabl
   pause.props.onClick();
   const paused = panel.view();
   assert.ok(hasText(paused, '监听已暂停'));
-  assert.ok(hasText(paused, 4));
+  assert.equal(metric(paused, 'pending'), 6);
+  assert.equal(metric(paused, 'changed'), 4);
   assert.ok(hasText(paused, '正在上传'));
   assert.equal(field(paused, 'progress').props.value, 1);
   assert.equal(panel.delay(), 1000);
@@ -341,9 +366,13 @@ test('previews destination without publishing, consumes confirmation once and pe
   button(panel.view(), '预览首次上传 (2)').props.onClick();
   await setImmediate();
   await panel.tick();
-  for (const value of ['Alpha (#11)', 'api', 'main', 15, 19, 21, 45, '覆盖已有内容', '不确定的接口', '已同步后变更']) {
-    assert.ok(hasText(panel.view(), value), value);
+  const preview = find(panel.view(), (node) => node.props.className === 'apifox-session-picker__publish');
+  for (const value of ['Alpha (#11)', 'api', 'main', 15, 19, 21, 45, '覆盖已有内容', '待确认', '新增', '修改',
+    '本地已移除', '已确认同步', '已忽略', '操作失败']) {
+    assert.ok(hasText(preview, value), value);
   }
+  assert.equal(hasText(preview, '待首次发布'), false);
+  assert.equal(metric(preview, 'uploadTotal'), 2);
   assert.deepEqual(panel.calls.slice(2), [['publishPlan', { ...target, retry: false }], ['autoStatus', { sessionId: target.sessionId }]]);
   const confirm = button(panel.view(), '确认上传').props.onClick;
   confirm();
@@ -362,11 +391,12 @@ test('previews destination without publishing, consumes confirmation once and pe
 test('failed-only retry shows causes and rejects expired plans without automatic resubmission', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, job: { ...running, phase: 'partial', failed: 1, failures: [{ id: 'item1', code: 'TIMEOUT' }] } }),
-    publishPlan: () => ({ ok: true, plan: { ...initialPlan, retry: true, total: 1 } }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, retry: true, total: 1,
+      excluded: { ...initialPlan.excluded, unpublished: 2, failed: 0 } } }),
     publishConfirm: () => ({ ok: false, code: 'PLAN_CHANGED' }),
   });
   assert.ok(hasText(panel.view(), 'Upload request timed out.'));
-  button(panel.view(), 'Preview failed uploads (1)').props.onClick();
+  button(panel.view(), 'Preview failed uploads').props.onClick();
   await setImmediate();
   assert.deepEqual(panel.calls[2], ['publishPlan', { ...target, retry: true }]);
   button(panel.view(), 'Confirm upload').props.onClick();
@@ -375,6 +405,15 @@ test('failed-only retry shows causes and rejects expired plans without automatic
   assert.ok(hasText(panel.view(), 'Preview expired. Preview again and check the destination.'));
   assert.equal(button(panel.view(), 'Confirm upload'), undefined);
   assert.equal(panel.calls.filter(([key]) => key === 'publishConfirm').length, 1);
+});
+
+test('failed deletions point to the workbench when no upload can be retried', async (t) => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ({ ...ready, canRetryUpload: false, counts: { ...ready.counts, total: 7, pending: 4, actionable: 4, unpublished: 0 } }),
+  }, 'zh');
+  assert.equal(button(panel.view(), '预览上传重试'), undefined);
+  assert.ok(hasText(panel.view(), '请在变更工作台核对删除失败的接口。'));
+  assert.equal(button(panel.view(), '确认上传'), undefined);
 });
 
 test('dismissing a preview or changing folders invalidates its old confirm action', async (t) => {

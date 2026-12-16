@@ -22,7 +22,9 @@ Bind the Apifox project in the main session panel. The host discovers supported 
 
 1. Use `apifox_docs_scan` to find endpoint IDs. Pass `full: true` to export the complete scan report.
 2. Use `apifox_docs_preview` with selected `endpointIds` and `output: "file"` to export an OpenAPI 3.0.3 document. The default mode returns a summary. You can also import the exported JSON in Apifox. [Apifox import guide](https://docs.apifox.com/import-openapi-swagger)
-3. Binding creates a local baseline automatically. New entries are `observed` until upload is confirmed. Only v2 baselines are reused. Development v1 data is replaced without migration or backup. Call `apifox_docs_diff` to see changes or initialize a missing baseline. Set `includeUncertain: true` to review uncertain results.
+3. Binding creates a local baseline automatically. Eligible endpoints remain `unpublished` until their first successful upload. After the first successful batch, newly discovered endpoints count as `added`. Only v2 baselines are reused. Development v1 data is replaced without migration or backup. Call `apifox_docs_diff` to see changes or initialize a missing baseline. Set `includeUncertain: true` to review uncertain results.
+
+The panel, workbench and tools use the same counts. Pending includes unpublished endpoints and daily changes (added, modified, removed or failed). Each failure counts once. A removal requires a previous successful upload and a complete scan. Synced, ignored and uncertain endpoints contribute only to the overall total. Filtering and pagination leave these counts unchanged.
 
 Use **Preview initial upload** in the session panel. Check the target and exclusions before confirming within five minutes. Each batch is recorded separately. Cancellation stops later batches. Verify uncertain results in Apifox before using **Preview failed uploads**. Interrupted jobs never resume automatically.
 4. Use `apifox_docs_baseline` with `show`, `ignore`, `unignore`, or `reset` to manage the baseline. Ignored endpoints reappear when their API definitions change.

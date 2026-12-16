@@ -51,7 +51,10 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const state = await until(status, (s) => s.phase === 'ready');
   assert.equal(state.code, 'WATCH_DISABLED');
   assert.equal(state.root, 'api');
-  assert.equal(state.observed, 9);
+  assert.equal(state.unpublished, 9);
+  assert.equal(state.pending, 9);
+  assert.equal(state.changed, 0);
+  assert.equal(state.counts.pending, state.pending);
   assert.equal(state.synced, 0);
   const scan = await registered.get('apifox_docs_scan').execute({}, { agent: { session: { header: { id: 'one', cwd } } } });
   assert.equal(scan.framework, 'laravel');
@@ -97,21 +100,23 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   const add = (n) => appendFile(route, `\nRoute::get('/extra${n}', [AssetController::class, 'index']);\n`);
   const before = scans;
   await add(1);
-  await both((s) => s.pending === 1);
+  const [updated] = await both((s) => s.pending === a.pending + 1);
+  assert.equal(updated.counts.unpublished, updated.pending);
+  assert.equal(updated.changed, 0);
   assert.equal(scans - before, 1);
   const paused = await call(1, 'pauseWatch', { revision: a.revision });
   assert.equal(paused.phase, 'paused');
   await add(2);
-  await until(() => call(2), (s) => s.pending === 2);
-  assert.equal((await call(1)).pending, 1);
+  await until(() => call(2), (s) => s.pending === a.pending + 2);
+  assert.equal((await call(1)).pending, updated.pending);
   await unload(); load();
   await until(() => call(1), (s) => s.phase === 'paused');
-  await until(() => call(2), (s) => s.pending === 2);
+  await until(() => call(2), (s) => s.pending === a.pending + 2);
   const exec = { agent: { session: { header: { id: '1', cwd } } } };
   assert.equal((await tools.get('apifox_docs_watch').execute({ action: 'start' }, exec)).ok, false);
   assert.equal((await call(1, 'resumeWatch', { revision: a.revision })).code, 'BINDING_CHANGED');
   await call(1, 'resumeWatch', { revision: paused.revision });
-  await both((s) => s.phase === 'watching' && s.pending === 2);
+  await both((s) => s.phase === 'watching' && s.pending === a.pending + 2);
 });
 
 test('初始化、复用和刷新只保存内存原始扫描，监听替换引用，过期回调无效', async (t) => {
@@ -139,15 +144,20 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
     assert.equal(scans.length, before + 1);
     assert.equal(service.snapshotFor('a'), scans.at(-1));
     assert.equal(service.autoStatus('a').scan, undefined);
+    assert.equal(service.autoStatus('a').counts.pending, 9);
+    assert.equal(service.autoStatus('a').pending, 9);
   }
+  const state = { counts: service.autoStatus('a').counts, watching: true };
   config.watchEnabled = true;
   assert.equal(service.snapshotFor('a'), undefined);
   service.checkConfig();
   await service.idle('a');
   assert.equal(scans.length, 3);
-  const state = { counts: { pending: 0 }, watching: true };
+  assert.equal(service.autoStatus('a').counts, undefined, '首次监听事件前不把旧观测展示为当前统计');
   publish(state, scans[0]);
   assert.equal(service.snapshotFor('a'), scans[0]);
+  publish({ waiting: true, pending: 0 });
+  assert.equal(service.autoStatus('a').pending, 9, '排队事件不能用其他字段覆盖统一计数');
   publish(state, scans[1]);
   assert.equal(service.snapshotFor('a'), scans[1]);
   service.afterTool('a', '.', 'reset');

@@ -11,7 +11,7 @@ const endpoint = (path, overrides = {}) => ({
 const baseline = (entry) => ({
   ...fingerprintEndpoint(entry), confidence: entry.confidence, source: entry.source,
 });
-const ledger = (endpoints) => ({ endpoints, confirmations: {}, ignores: {}, attempts: {} });
+const ledger = (endpoints) => ({ endpoints, confirmations: { ...endpoints }, ignores: {}, attempts: {} });
 const find = (result, id) => result.changes.find((change) => change.id === id);
 
 test('识别新增、修改、删除、相同和可选显示的不确定接口', () => {
@@ -27,18 +27,18 @@ test('识别新增、修改、删除、相同和可选显示的不确定接口',
     [same.id]: baseline(same), [pending.id]: baseline(pending),
   };
   const state = ledger(entries);
-  state.attempts[pending.id] = { fingerprint: entries[pending.id].fingerprint, code: 'REVIEW_REQUIRED' };
+  state.attempts[pending.id] = { fingerprint: entries[pending.id].fingerprint, code: 'IMPORT_FAILED' };
   const inputs = [same, modified, uncertain, added, pending];
   const snapshot = structuredClone({ entries, inputs });
   const defaults = diffEndpoints(inputs, state);
-  assert.deepEqual(defaults.summary, { added: 1, modified: 2, removed: 1, uncertain: 1, total: 4 });
+  assert.deepEqual(defaults.summary, { added: 1, modified: 1, failed: 1, removed: 1, uncertain: 1, total: 4 });
   assert.deepEqual(defaults.changes.map(({ id, kind }) => [id, kind]), [
-    [removed.id, 'removed'], [modified.id, 'modified'], [added.id, 'added'], [pending.id, 'modified'],
+    [removed.id, 'removed'], [modified.id, 'modified'], [added.id, 'added'], [pending.id, 'failed'],
   ]);
   assert.equal(find(defaults, added.id).endpoint, added);
   assert.equal(find(defaults, modified.id).previousFingerprint, entries[before.id].fingerprint);
   assert.equal(find(defaults, modified.id).currentFingerprint, fingerprintEndpoint(modified).fingerprint);
-  assert.deepEqual(find(defaults, pending.id).reasons, ['接口等待重新确认']);
+  assert.deepEqual(find(defaults, pending.id).reasons, ['上次上传未确认，请先核对远端结果']);
   assert.deepEqual(find(defaults, removed.id).source, { file: 'app/Users.php', line: 12 });
   assert.equal('endpoint' in find(defaults, removed.id), false);
   assert.equal('currentFingerprint' in find(defaults, removed.id), false);
@@ -63,6 +63,7 @@ test('忽略相同指纹和已消失接口，仅按扫描许可解除实际变�
   for (const [id, { fingerprint }] of Object.entries(entries)) {
     if (id !== removed.id) state.ignores[id] = { fingerprint };
   }
+  state.ignores[missing.id].fingerprint = 'removed:' + entries[missing.id].fingerprint;
   const current = [
     ignored, { ...uncertain, confidence: 'uncertain', summary: 'Maybe changed', notes: ['动态定义'] },
     { ...unchangedUncertain, confidence: 'uncertain' }, { ...changed, summary: 'Changed' },
@@ -70,7 +71,7 @@ test('忽略相同指纹和已消失接口，仅按扫描许可解除实际变�
   const complete = diffEndpoints(current, state, { includeUncertain: true });
   assert.deepEqual(complete.expiredIgnores, [changed.id]);
   assert.deepEqual(complete.changes.map(({ id, kind }) => [id, kind]), [
-    [changed.id, 'modified'], [removed.id, 'removed'], [uncertain.id, 'uncertain'],
+    [changed.id, 'modified'], [removed.id, 'removed'], [uncertain.id, 'uncertain'], [unchangedUncertain.id, 'uncertain'],
   ]);
   const incomplete = diffEndpoints(current, state, { complete: false, includeUncertain: true });
   assert.deepEqual(incomplete.expiredIgnores, []);
