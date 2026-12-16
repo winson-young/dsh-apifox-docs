@@ -115,6 +115,21 @@ test('failed deletions require explicit selection and cannot be retried as uploa
   assert.equal(app.view.plan.action, 'delete');
 });
 
+test('scan completions during an open list read trigger one catch-up with current filters', async () => {
+  const wait = Promise.withResolvers();
+  let count = 0;
+  const app = setup([row('fresh')], { changeList: (args, data) => ++count === 1 ? wait.promise : listView(data, args) });
+  const first = app.model.list({ query: 'fresh', kind: 'modified' });
+  await app.model.list({}, true);
+  await app.model.list({}, true);
+  wait.resolve({ ok: false, code: 'NOT_READY' });
+  await first;
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.calls[1][1].query, 'fresh');
+  assert.equal(app.calls[1][1].kind, 'modified');
+  assert.equal(app.view.items[0].id, 'fresh');
+});
+
 test('latest query wins and disposed requests cannot replace the view', async () => {
   const first = Promise.withResolvers();
   const app = setup([row('new')], { changeList: (args, data) => args.query === 'old' ? first.promise : listView(data, args) });

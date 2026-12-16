@@ -179,7 +179,7 @@ test('监听配置忽略超出范围的值且不读取访问令牌', () => {
     accessToken: { get() { throw new Error('监听读取了令牌'); } },
   });
   assert.equal(config.watchEnabled, true);
-  assert.equal(config.watchDebounceMs, 1500);
+  assert.equal(config.watchDebounceMs, 400);
   assert.equal(config.watchCooldownMs, 600_000);
   assert.equal(config.watchMaxFiles, 5000);
   assert.equal(Object.hasOwn(config, 'accessToken'), false);
@@ -278,17 +278,19 @@ test('自动监听支持取消、换绑、分支变化和停用，不遗留旧�
   assert.equal((await watcher.startAuto(target)).code, 'WATCH_DISABLED');
 });
 
-test('同一真实目录按会话独立投影，合并解析，暂停一方保留另一方', async (t) => {
+test('同一目录三会话共享一次保存扫描，手动进度隔离，暂停一方保留其他会话', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'apifox-pool-'));
   const project = join(home, 'api');
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), project, { recursive: true });
   const configs = new Map(['a', 'b'].map((owner, i) => [owner, resolveWatchConfig({ projectId: i + 1, watchDebounceMs: 300 })]));
+  configs.set('c', configs.get('b'));
   const a = execution(project, 'a');
   const b = execution(project, 'b');
   const route = join(project, 'config', 'route.php');
   const roots = new Map();
   const paused = new Set();
-  const reports = { a: [], b: [] };
+  const reports = { a: [], b: [], c: [] };
+  const progress = { a: [], b: [], c: [] };
   let scans = 0;
   let invalidated = 0;
   const watcher = createWatchTools({}, (owner) => configs.get(owner), {
@@ -315,17 +317,28 @@ test('同一真实目录按会话独立投影，合并解析，暂停一方保�
   await appendFile(route, "\nRoute::get('/only-a', [AssetController::class, 'index']);\n");
   await runDiff({}, configs.get('b'), b, { storageHome: home });
   assert.equal((await upload(b, { storageHome: home }, 2, 'GET /v2/assets')).ok, true);
-  const start = (id) => watcher.startAuto({ sessionId: id, workspace: home, root: 'api', onChange: (change) => reports[id].push(change) });
-  await Promise.all([start('a'), start('b')]);
-  await until(() => reports.a.at(-1)?.counts?.changed === 1 && reports.b.at(-1)?.counts?.changed === 0);
+  const start = (id) => watcher.startAuto({ sessionId: id, workspace: home, root: 'api',
+    onChange: (change) => reports[id].push(change), onProgress: (scan) => progress[id].push(scan) });
+  await Promise.all([start('a'), start('b'), start('c')]);
+  const idle = () => Object.values(progress).every((events) => events.at(-1)?.phase === 'idle');
+  await until(() => idle() && reports.a.at(-1)?.counts?.changed === 1 && reports.b.at(-1)?.counts?.changed === 0);
+  assert.deepEqual(reports.c.at(-1).counts, reports.b.at(-1).counts);
   assert.equal(reports.a.at(-1).pending, reports.b.at(-1).pending);
   const before = scans;
   const handles = roots.size;
   await appendFile(route, "\nRoute::get('/both', [AssetController::class, 'index']);\n");
   for (let i = 0; i < 5; i++) roots.get(join(project, 'config'))('change', 'route.php');
   assert.equal(invalidated, 5);
-  await until(() => reports.a.at(-1)?.counts?.changed === 2 && reports.b.at(-1)?.counts?.changed === 1);
+  await until(() => idle() && reports.a.at(-1)?.counts?.changed === 2 && reports.b.at(-1)?.counts?.changed === 1);
+  assert.deepEqual(reports.c.at(-1).counts, reports.b.at(-1).counts);
   assert.equal(scans, before + 1);
+  const others = () => [progress.b.length, progress.c.length, reports.b.length, reports.c.length];
+  const unaffected = others();
+  assert.equal((await watcher.call({ action: 'check' }, a)).ok, true);
+  await until(() => idle() && progress.a.at(-1)?.source === 'manual');
+  assert.deepEqual(others(), unaffected);
+  assert.equal(scans, before + 2);
+  watcher.releaseAuto('c');
   assert.equal((await watcher.call({ action: 'stop' }, a)).ok, true);
   assert.equal((await watcher.call({ action: 'start' }, a)).code, 'WATCH_MANUALLY_STOPPED');
   assert.equal((await start('a')).code, 'WATCH_MANUALLY_STOPPED');

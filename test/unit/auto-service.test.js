@@ -77,6 +77,75 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   assert.equal((await status()).phase, 'unbound');
 });
 
+test('通过主会话 RPC 主动检查，合并连续请求，失败保留结果并允许恢复', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-check-now-'));
+  const cwd = join(home, 'api');
+  await cp(new URL('../fixtures/webman-basic/', import.meta.url), cwd, { recursive: true });
+  const effects = [], tools = new Map();
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let dispatch, scans = 0, fail = false;
+  const ctx = {
+    effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
+    tools: { register(tool) { tools.set(tool.name, tool); } },
+    connection: { rpc: { handle(_, handler) { dispatch = handler; return () => {}; } } },
+    sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
+  };
+  t.after(async () => {
+    gate.resolve();
+    for (const dispose of effects.reverse()) await dispose?.();
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
+  });
+  registerHost(ctx, { accessToken: 'fixture', watch: false }, {
+    storageHome: home, listProjects: async () => ({ projects: [{ id: 7, name: 'test' }] }),
+    scanOptions: { async scan(args) {
+      if (++scans === 2) { entered.resolve(); await gate.promise; }
+      if (fail) throw new Error('模拟文件读取失败');
+      return scanProject(args);
+    } },
+  });
+  const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args },
+    AbortSignal.timeout(5000), { principal: { kind: 'owner' } })).value;
+  const status = () => call('autoStatus');
+  await call('bind', { previousProjectId: null });
+  const initial = await until(status, (state) => state.phase === 'ready');
+  const { revision } = initial;
+  const check = () => call('checkNow', { revision });
+  const { cursor } = await call('watchStatusChanged');
+  const event = call('watchStatusChanged', { since: cursor });
+  assert.equal((await check()).scan.phase, 'scanning');
+  assert.equal((await event).changed, true);
+  await entered.promise;
+  for (let i = 0; i < 3; i++) assert.equal((await check()).scan.phase, 'scanningDirty');
+  gate.resolve();
+  const stable = await until(status, (s) => s.scan.phase === 'idle');
+  assert.equal(scans, 3);
+  assert.equal(stable.scan.generation, stable.scan.lastResultGeneration);
+  fail = true;
+  await check();
+  const failed = await until(status, (s) => s.scan.phase === 'failed');
+  assert.equal(failed.scan.outdated, true);
+  assert.deepEqual(failed.counts, initial.counts);
+  assert.equal(failed.lastCheckedAt, stable.lastCheckedAt);
+  fail = false;
+  const exec = { agent: { session: { header: { id: 'one', cwd } } } };
+  const watchStatus = async () => (await tools.get('apifox_docs_watch').execute({ action: 'status' }, exec)).watcher;
+  const stale = await watchStatus();
+  assert.equal(stale.phase, 'stopped');
+  assert.equal(stale.scan.phase, 'failed');
+  assert.deepEqual(stale.counts, initial.counts);
+  assert.ok((await tools.get('apifox_docs_watch').execute({ action: 'check' }, exec)).ok);
+  const recovered = await until(watchStatus, (s) => s.scan.phase === 'idle' && !s.scan.outdated);
+  assert.equal(recovered.phase, 'stopped');
+  assert.deepEqual(recovered.scan, (await status()).scan);
+  assert.equal(recovered.pendingCount, recovered.counts.pending);
+  const paused = await call('pauseWatch', { revision });
+  assert.equal(paused.phase, 'paused');
+  assert.equal(paused.scan, undefined);
+  assert.equal((await check()).code, 'BINDING_CHANGED');
+  assert.equal(scans, 5);
+});
+
 test('同目录两项目共享扫描，暂停持久化且工具不能恢复', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'multi-session-'));
   const cwd = join(home, 'api');
@@ -103,7 +172,8 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   const saved = await call(1, 'bind', { previousProjectId: null });
   const override = await call(2, 'bind', { mode: 'session-override', previousProjectId: 1, revision: saved.binding.revision });
   assert.equal(override.binding.id, 2);
-  const [a] = await both((s) => s.phase === 'watching' && s.lastCheckedAt);
+  // 初始化也会设置 lastCheckedAt。等两次订阅都完成初扫，再单独测量一次保存。
+  const [a] = await both((s) => s.phase === 'watching' && s.scan?.phase === 'idle' && !s.scan.outdated);
   const route = join(cwd, 'config/route.php');
   const add = (n) => appendFile(route, `\nRoute::get('/extra${n}', [AssetController::class, 'index']);\n`);
   const before = scans;

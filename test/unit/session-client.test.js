@@ -53,12 +53,13 @@ function setup(responses, browser = {}, language = 'en') {
     calls.push([key, { ...args }]);
     return Promise.resolve(fn(args));
   }]));
+  if (responses.subscribeStatus) api.subscribeStatus = responses.subscribeStatus;
   let registration;
   let dictionaries;
-  const t = (key) => dictionaries[language][key];
+  const t = (key, params) => dictionaries[language][key].replace('{count}', params?.count);
   registerSessionPicker({
     effect: (apply) => apply(),
-    locale: { register: (_name, dict) => { dictionaries = dict; }, bind: () => t },
+    locale: { register: (_name, dict) => { dictionaries = dict; }, bind: () => t, getSnapshot: () => ({ active: language }) },
     slots: {
       inject: (name, apply) => { assert.equal(name, section); return apply(); },
       register: (options, render) => { registration = { options, render }; },
@@ -311,7 +312,7 @@ test('local baseline reads status while visible and watches for changes after in
   assert.equal(metric(view, 'changed'), 0);
   assert.ok(button(view, 'Preview initial upload (5)'));
   assert.equal(field(view, 'time').props.dateTime, '2026-12-15T02:03:00.000Z');
-  assert.equal(panel.delay(), 5000);
+  assert.equal(panel.delay(), 1000);
   await panel.intersect(false);
   assert.equal(panel.delay(), undefined);
   await panel.hide(true);
@@ -510,6 +511,89 @@ const initialPlan = { planId: 'plan1', projectId: 11, projectName: 'Alpha', root
 const running = { jobId: 'job1', phase: 'running', succeeded: 1, failed: 0, total: 2, failures: [] };
 const target = { sessionId: 'session-local', projectId: 11 };
 
+test('check now gives immediate feedback, joins a scan once and keeps the last snapshot until stable', async (t) => {
+  let state = { ...ready, revision: 'r1', scan: { phase: 'scanning' }, lastCheckedAt: new Date().toISOString() };
+  const wait = Promise.withResolvers();
+  const panel = await localPanel(t, { autoStatus: () => state, checkNow: () => wait.promise }, 'zh');
+  const click = button(panel.view(), '立即检查').props.onClick;
+  click();
+  click();
+  assert.ok(button(panel.view(), '检查中…').props.disabled);
+  assert.ok(hasText(panel.view(), '正在检测改动…'));
+  assert.ok(field(panel.view(), 'progress'));
+  assert.ok(hasText(panel.view(), '上次结果可能已过期'));
+  assert.equal(metric(panel.view(), 'pending'), 6);
+  assert.deepEqual(panel.calls.slice(2), [['checkNow', { ...target, revision: 'r1' }]]);
+  wait.resolve({ ...state, scan: { phase: 'queued', queueReason: 'scan-limit' } });
+  await setImmediate();
+  click();
+  assert.equal(panel.calls.length, 3);
+  assert.ok(hasText(panel.view(), '已加入检查队列'));
+  assert.ok(hasText(panel.view(), '等待其他项目检查完成'));
+  for (const phase of ['dirty', 'scanning', 'scanningDirty']) {
+    state = { ...state, scan: { phase } };
+    await panel.tick();
+    assert.ok(button(panel.view(), '检查中…').props.disabled);
+    assert.equal(metric(panel.view(), 'pending'), 6);
+  }
+  state = { ...state, scan: { phase: 'idle' }, counts: initialCounts };
+  await panel.tick();
+  assert.equal(button(panel.view(), '立即检查').props.disabled, false);
+  assert.ok(hasText(panel.view(), '刚刚检查'));
+  assert.ok(hasText(panel.view(), '发现 5 个待处理改动'));
+  assert.equal(hasText(panel.view(), '上次结果可能已过期'), false);
+  assert.equal(metric(panel.view(), 'pending'), 5);
+});
+
+test('failed checks preserve stale counts in ready mode and a changed binding clears them', async (t) => {
+  const replies = [{ code: 'CHECK_FAILED' }, { code: 'BINDING_CHANGED' }];
+  const state = { ...ready, phase: 'ready', revision: 'v1', lastCheckedAt: new Date(Date.now() - 130000).toISOString() };
+  const panel = await localPanel(t, { autoStatus: () => state, checkNow: () => replies.shift() });
+  assert.ok(hasText(panel.view(), '2 minutes ago'));
+  button(panel.view(), 'Check now').props.onClick();
+  await setImmediate();
+  await panel.tick();
+  assert.equal(metric(panel.view(), 'pending'), 6);
+  assert.ok(hasText(panel.view(), 'Previous results may be out of date'));
+  assert.ok(hasText(panel.view(), 'Check failed. Try again.'));
+  button(panel.view(), 'Check now').props.onClick();
+  await setImmediate();
+  assert.equal(metric(panel.view(), 'pending'), undefined);
+  assert.equal(button(panel.view(), 'Check now'), undefined);
+  assert.equal(panel.calls.at(-1)[0], 'overview');
+});
+
+test('status pushes coalesce during a read, stop offscreen and resume on visibility', async (t) => {
+  const wait = Promise.withResolvers();
+  let count = 0, push, listeners = 0;
+  const panel = await localPanel(t, {
+    subscribeStatus(id, notify) {
+      assert.equal(id, 'session-local');
+      push = notify;
+      listeners++;
+      return () => { listeners--; };
+    },
+    autoStatus: () => ++count === 2 ? wait.promise : { ...ready, revision: 'v1', counts: count === 1 ? ready.counts : initialCounts },
+  });
+  assert.equal(listeners, 1);
+  assert.equal(panel.delay(), undefined);
+  push(); push(); push();
+  assert.equal(count, 2);
+  wait.resolve(ready);
+  await setImmediate();
+  assert.equal(count, 3);
+  assert.equal(metric(panel.view(), 'pending'), 5);
+  await panel.intersect(false);
+  assert.equal(listeners, 0);
+  push();
+  assert.equal(count, 3);
+  await panel.intersect(true);
+  assert.equal(listeners, 1);
+  assert.equal(count, 4);
+  await panel.hide(true);
+  assert.equal(listeners, 0);
+});
+
 test('pausing a session leaves counts, upload progress and cancellation available', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, revision: 'a', job: running }),
@@ -542,6 +626,39 @@ test('pausing a session leaves counts, upload progress and cancellation availabl
     ['publishCancel', { ...target, jobId: 'job1' }],
     ['resumeWatch', { ...target, revision: 'b' }],
   ]);
+});
+
+test('waiting for the directory shows the queue reason without bypassing the scheduler', async (t) => {
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, phase: 'waiting', revision: 'w',
+    scan: { phase: 'queued', queueReason: 'waiting-directory', outdated: true } }) }, 'zh');
+  assert.ok(hasText(panel.view(), '已加入检查队列'));
+  assert.ok(hasText(panel.view(), '正在等待可用的目录监听名额'));
+  assert.ok(hasText(panel.view(), '上次结果可能已过期'));
+  assert.equal(button(panel.view(), '立即检查'), undefined);
+  assert.ok(button(panel.view(), '暂停监听'));
+});
+
+test('a failed status read keeps stale counts and retries in one second even with a subscription', async (t) => {
+  let push, count = 0;
+  const panel = await localPanel(t, {
+    subscribeStatus(_id, notify) { push = notify; return () => {}; },
+    autoStatus() {
+      if (++count === 2) throw new Error('offline');
+      return { ...ready, revision: 'v1', scan: { phase: count === 3 ? 'failed' : 'idle' } };
+    },
+  });
+  push();
+  await setImmediate();
+  assert.equal(metric(panel.view(), 'pending'), 6);
+  assert.ok(hasText(panel.view(), 'Previous results may be out of date'));
+  assert.equal(panel.delay(), 1000);
+  await panel.tick();
+  assert.ok(hasText(panel.view(), 'Check failed. Try again.'));
+  assert.ok(hasText(panel.view(), 'Previous results may be out of date'));
+  push();
+  await setImmediate();
+  assert.equal(hasText(panel.view(), 'Previous results may be out of date'), false);
+  assert.ok(hasText(panel.view(), '6 pending changes'));
 });
 
 test('waiting sessions can pause and resume without retrying a busy watcher', async (t) => {

@@ -35,6 +35,8 @@ Scan, preview, and diff run offline. Baselines live under `~/.dsh/apifox-docs/ba
 
 While DSH runs, bound sessions share directory watchers and matching scans. Up to eight directories are watched with two concurrent scans. Additional directories wait in order. Pausing a bound session persists across reloads. Only Resume in the session panel clears the pause. Uploads remain independent.
 
+The watcher groups saves for 400 ms by default, with a maximum wait of 5 seconds during continuous editing. Automatic scans of the same folder start at least 2 seconds apart. **Check now** skips the wait and queues one follow-up check if a scan is running. Use `apifox_docs_watch` with `action: "check"` to request a check and `action: "status"` to read its progress. The panel retains previous results and marks them stale if a check fails.
+
 Select the endpoint IDs you want to upload and confirm using `apifox_docs_sync`.
 
 ~~~json

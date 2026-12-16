@@ -29,7 +29,7 @@ const input = (view, name) => find(view, (node) => node.props?.name === name);
 const hasText = (view, text) => Boolean(find(view, (node) => node.children?.includes(text)));
 const submit = (view, data) => find(view, (node) => node.type === 'form').props.onSubmit({ currentTarget: data, preventDefault() {} });
 
-function setup(browserEntry, { overview = missing, refresh = missing, saved = false, writable = true, accept = true } = {}) {
+function setup(browserEntry, { overview = missing, refresh = missing, saved = false, writable = true, accept = true, rpc } = {}) {
   let hookIndex;
   let currentHooks;
   function useState(initial) {
@@ -99,7 +99,7 @@ function setup(browserEntry, { overview = missing, refresh = missing, saved = fa
         return () => { mount = undefined; };
       },
     },
-    connection: { rpc: { async call(channel, endpoint, args) {
+    connection: { rpc: rpc ?? { async call(channel, endpoint, args) {
       assert.equal(channel, '/apifox-docs');
       return { ok: true, value: await api[endpoint](args) };
     } } },
@@ -116,7 +116,7 @@ function setup(browserEntry, { overview = missing, refresh = missing, saved = fa
   assert.equal(dictionaries.en.title, 'Apifox Docs');
   const componentHooks = new Map();
   return {
-    calls, form,
+    calls, form, api: registration.slot.inject().api,
     page() { return registration.render({ ...registration.slot.inject(), t: (name) => dictionaries.zh[name] }); },
     view(key) {
       const page = this.page();
@@ -146,6 +146,68 @@ test('Apifox 设置页', async (t) => {
   t.after(() => { delete globalThis.window; });
   await import('../../lib/client.js');
   assert.equal(browserEntry.id, 'dsh-apifox-docs');
+
+  await t.test('检查按会话传递绑定版本，状态订阅从游标续读并在取消时终止', async (t) => {
+    const pending = Promise.withResolvers();
+    const calls = [];
+    const rpc = { async call(channel, endpoint, args, signal) {
+      calls.push({ channel, endpoint, args, signal });
+      if (endpoint === 'checkNow') return { ok: true, value: { phase: 'watching' } };
+      if (args.since === 'v2') return pending.promise;
+      return { ok: true, value: { ok: true, cursor: args.since ? 'v2' : 'v1', changed: Boolean(args.since) } };
+    } };
+    const page = setup(browserEntry, { rpc });
+    t.after(() => page.dispose());
+    const params = { sessionId: 's', projectId: 7, revision: 'r' };
+    assert.equal((await page.api.checkNow(params)).phase, 'watching');
+    assert.equal(calls[0].endpoint, 'checkNow');
+    assert.deepEqual(calls[0].args, params);
+    let received = 0;
+    const stop = page.api.subscribeStatus('s', () => { received++; });
+    t.after(stop);
+    await setImmediate();
+    assert.equal(received, 2);
+    assert.ok(calls.every(({ channel }) => channel === '/apifox-docs'));
+    assert.ok(calls.slice(1).every(({ endpoint }) => endpoint === 'watchStatusChanged'));
+    assert.deepEqual(calls.slice(1).map(({ args }) => args), [
+      { sessionId: 's' }, { sessionId: 's', since: 'v1' }, { sessionId: 's', since: 'v2' },
+    ]);
+    stop();
+    assert.equal(calls.at(-1).signal.aborted, true);
+    pending.resolve({ ok: true, value: { ok: true, cursor: 'late', changed: true } });
+    await setImmediate();
+    assert.equal(received, 2);
+  });
+
+  await t.test('状态订阅中断后每秒补读，重连成功或离开面板即停止补读', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const pending = Promise.withResolvers();
+    let received = 0, attempts = 0;
+    const rpc = { async call() {
+      if (++attempts === 1) throw new Error('offline');
+      if (attempts === 2) return { ok: true, value: { ok: true, cursor: 'after', changed: false } };
+      return pending.promise;
+    } };
+    const page = setup(browserEntry, { rpc });
+    t.after(() => page.dispose());
+    const stop = page.api.subscribeStatus('s', () => { received++; });
+    await setImmediate();
+    assert.equal(received, 1);
+    t.mock.timers.tick(1000);
+    assert.equal(received, 2);
+    t.mock.timers.tick(4000);
+    await setImmediate();
+    assert.equal(attempts, 3);
+    const before = received;
+    t.mock.timers.tick(1500);
+    assert.equal(received, before);
+    stop();
+    pending.reject(new Error('cancelled'));
+    await setImmediate();
+    t.mock.timers.tick(10000);
+    assert.equal(received, before);
+    assert.equal(attempts, 3);
+  });
 
   await t.test('检查后端连接，保存新密钥后刷新项目，且不回填密钥', async (t) => {
     const page = setup(browserEntry, { refresh: connected });
