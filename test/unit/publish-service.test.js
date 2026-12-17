@@ -334,6 +334,32 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   assert.equal(requests(), 4);
 });
 
+test('上传回执到达前工作台不误报失败，结算后按实际结果更新', async t => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { call, status, requests } = await fixture(t, async n => {
+    if (n === 1) { entered.resolve(); await release.promise; }
+    return n === 2 ? 0 : 1;
+  });
+  const { revision, scopeKey } = await status();
+  const failed = () => call('changeList', { revision, scopeKey, kind: 'failed' });
+  const { plan } = await call('publishPlan');
+  const { job } = await call('publishConfirm', { planId: plan.planId });
+  assert.equal(job.phase, 'running');
+  await entered.promise;
+  let pending;
+  try { pending = await failed(); } finally { release.resolve(); }
+  await until(status, s => s.job?.phase === 'partial');
+  assert.equal(pending.total, 0);
+  assert.equal(pending.counts.failed, 0);
+  const settled = await failed();
+  assert.equal(settled.counts.synced, 1);
+  assert.equal(settled.total, 1);
+  assert.equal(settled.items[0].uncertainResult, true);
+  assert.equal(settled.items[0].canSync, false);
+  assert.equal(requests(), 2);
+});
+
 test('首次上传期间新增的接口只进入日常变更', async (t) => {
   const api = await fixture(t, async (n) => {
     if (n === 1) await appendFile(join(api.cwd, 'api/config/route.php'), "\nRoute::get('/extra', [AssetController::class, 'index']);\n");

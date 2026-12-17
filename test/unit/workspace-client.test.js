@@ -234,6 +234,37 @@ test('后台刷新移出待确认项后不再保留旧警告，再次刷新也�
   }
 });
 
+test('已选修改项完成同步后清除旧差异，不再显示已移出当前页', async () => {
+  const app = setup([row('order', 'modified')]);
+  await app.model.list();
+  await app.model.detail(app.view.items[0]);
+  assert.ok(app.view.selection.has('order'));
+  await app.model.setJob({ jobId: 'sync', phase: 'running' });
+  app.data.items = [row('order', 'synced')];
+  app.data.version = 'confirmed';
+  await app.model.setJob({ jobId: 'sync', phase: 'completed', succeeded: 1 });
+  assert.equal(app.view.pinned, null);
+  assert.equal(app.view.detail, null);
+});
+
+test('同步成功移出待处理后不再固定发送中的失败详情', async () => {
+  const job = { jobId: 'upload', phase: 'running', total: 1 };
+  const app = setup([{ ...row('order', 'failed'), underlyingKind: 'modified', uncertainResult: true,
+    lastFailure: { code: 'UNCONFIRMED_BATCH' }, canSync: false }]);
+  await app.model.setJob(job);
+  await app.model.list();
+  await app.model.detail(app.view.items[0]);
+  assert.equal(app.view.detail.lastFailure.code, 'UNCONFIRMED_BATCH');
+  app.data.items = [row('order', 'synced')];
+  app.data.version = 'settled';
+  await app.model.setJob({ ...job, phase: 'completed', succeeded: 1, failed: 0 });
+  assert.equal(app.view.total, 0);
+  assert.equal(app.view.pinned, null);
+  await app.model.list({}, true);
+  assert.equal(app.view.detail, null);
+  assert.equal(app.view.focusId, null);
+});
+
 test('background refresh preserves an off-page detail as a read-only snapshot', async () => {
   const rows = Array.from({ length: 20 }, (_, i) => row(`z${i}`));
   const app = setup(rows);
