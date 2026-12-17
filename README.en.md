@@ -4,11 +4,11 @@
 
 **Save a PHP file, review the field changes, and confirm which endpoints to sync to [Apifox](https://apifox.com).**
 
-`dsh-apifox-docs` reads ThinkPHP, Laravel and webman source files directly. Scan, compare and preview OpenAPI documents offline without starting the app or installing PHP or Composer.
+`dsh-apifox-docs` reads ThinkPHP, Laravel and webman source files directly. Scan, compare local changes and preview OpenAPI documents offline without starting the app or installing PHP or Composer. Checking the current Apifox document requires a connection.
 
 [![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
-[Quick start](#quick-start) · [Daily changes](#daily-changes) · [Sync history](#sync-history) · [Tool reference](#tool-reference) · [Offline demo in Chinese](docs/demo.html)
+[Quick start](#quick-start) · [Daily changes](#daily-changes) · [Remote checks](#remote-checks) · [Sync history](#sync-history) · [Tool reference](#tool-reference) · [Offline demo in Chinese](docs/demo.html)
 
 ![The workbench shows four selected paths and an order quantity changing from string to integer](docs/images/workbench-en.png)
 
@@ -65,12 +65,31 @@ Saving a source file triggers a local check of routes, parameters, validation ru
 | Removed locally | Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. |
 | Failed | Review the operation in sync history. Check Apifox before retrying an unknown outcome. |
 
-### What if a path already exists or was deleted in Apifox?
+## Remote checks
 
-Click **Rescan** in the workbench or **Check now** in the session panel. These commands read the [OpenAPI export](https://apifox-openapi.apifox.cn/api-173411997) for the bound branch and module. Background checks on save read local files only.
+**Apifox already shows a form, but the workbench still reports a change from JSON?** Verify the project, branch and module, then click **Rescan** in the workbench or **Check now** in the session panel. Neither action uploads anything.
 
-- A path counts as synced if any method exists remotely. Changes to the synced method still appear.
-- If the last remote method disappears, the local path returns as added or uncertain. Select it manually. A failed export keeps the previous comparison.
+| Action | What it reads | When to use it |
+| --- | --- | --- |
+| Save a PHP file | Local source and saved records | Review edits as you work |
+| Rescan / Check now | Local source and the target’s [OpenAPI export](https://apifox-openapi.apifox.cn/api-173411997) | Check a teammate’s remote edit or a stale comparison |
+| Sync history → Refresh status | Local records for that operation | Check an upload outcome without resending it |
+
+Suppose the scanner infers `multipart/form-data` for `POST /api/orders`. The plugin checks whether the path exists, then compares the request format, parameters, required fields, types and response structure for unambiguous endpoints with **the same method and path**.
+
+| Apifox result | What happens next |
+| --- | --- |
+| Already a form, all other fields match | The plugin corrects its local record and clears the format change. No upload is needed. |
+| Still `application/json` | The format change remains. Preview and confirm only if you want to switch to a form. |
+| Already a form, but missing `note` | The format change clears. The new field stays visible for review. |
+| Export failed or part of the contract could not be read | The plugin retains earlier records for unverified fields and leaves affected endpoints unselected. Check permissions, connectivity and the remote definition. |
+
+If a selected remote structure changes after preview, the plan expires. Rescan, review the changes and preview again.
+
+### Paths, removals and folders
+
+- A path counts as published if any method exists remotely. A GET definition cannot supply the previous fields of a POST.
+- If the last remote method disappears, the local path returns as added or uncertain. Select it manually.
 - Folder suggestions use the previous folder, matching paths, controllers or path prefixes. The preview may suggest `Store/Orders/Returns`. Empty groups cannot be inferred. An explicit destination folder ID takes priority. Preview again if the suggestion changes. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
 
 ## Sync history
@@ -108,7 +127,7 @@ For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 <details>
 <summary>Request bodies, merging and interruptions</summary>
 
-Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` format. Query parameters, path parameters and responses keep their formats. Rescanning can flag previously synced JSON bodies for review.
+Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` format. Query parameters, path parameters and responses keep their formats. If only an old record shows JSON, [check the remote document](#remote-checks) first.
 
 All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Batches of 50 run in sequence. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically.
 
@@ -155,4 +174,4 @@ dsh plugin --profile web add .
 
 [Development notes](DEVELOPMENT.md) · [Baseline design](docs/auto-baseline-design.md) · [UX design](docs/ux-redesign/README.md) · [Endpoint counts](docs/ux-redesign/04-endpoint-state-and-metrics.md) · [MIT license](LICENSE)
 
-Download the [offline HTML demo](docs/demo.html) to play it in a browser. The demo uses a simulated interface. The screenshots above show the current controls.
+Download the [offline HTML demo](docs/demo.html) and open it in a browser. Chapter 4 shows how to clear a stale format change. Chapters 5–7 cover adding a field, previewing a sync and checking history. Jump to a chapter, press Space to pause, or use ← / → to step through the demo. The simulation uses fictional data and makes no network requests.

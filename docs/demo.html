@@ -17,12 +17,16 @@ dialog{width:min(510px,92vw);padding:26px;border:none;border-radius:18px;color:v
 @media(max-width:900px){header{margin-bottom:13px;height:60px}main{display:block}aside{padding:0 0 16px}aside p,.kicker,h1 br,.split,nav small{display:none}h1{font-size:24px;margin:0 0 10px}nav{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:0}nav button{font-size:13px;background:white;gap:7px;padding:6px 9px}nav i{width:23px;height:23px;font-size:11px}.content{height:345px}.stage{padding:15px 22px 24px}.trail{margin-bottom:12px}.control{padding:10px 13px}.caption{padding:14px 18px;min-height:105px}.caption h2{font-size:19px}.caption p{font-size:14px}}
 @media(max-width:650px){.wrap{width:95%}.brand small,.tools>span,.ghost,.lights,.foot-key,.hideNarrow,.mode{display:none}.brand{font-size:16px}.logo{padding:6px}.help{padding:6px 10px}h1{font-size:21px}aside{padding-bottom:10px}nav button{font-size:12px;gap:4px;padding:5px 3px;justify-content:center;border-radius:8px}nav i{width:20px;height:20px;font-size:10px}.stage{padding:12px 10px 17px}.trail{font-size:12px;margin:0 4px 10px}.window{font-size:13px;border-radius:11px;width:100%}.player{border-radius:15px}.top{height:37px;font-size:12px;padding:0 11px}.content{height:335px;flex-direction:column}.left{display:flex;gap:2px;width:100%;border:none;padding:7px 10px}.left .row{font-size:12px;padding:7px;gap:4px}.left h3{display:none}.section{width:100%;gap:10px;padding:13px 15px}.side .panel,.panel{gap:10px;padding:12px}.small,.soft{font-size:12px}.btn{padding:7px 10px;min-height:32px}.bar,.row{gap:7px}h3{font-size:16px}.caption{gap:6px;flex-direction:column;padding:12px 16px;min-height:141px}.counter{font-size:12px;margin:0}.caption h2{font-size:17px}.caption p{font-size:13px;margin-top:3px}.control{gap:2px;padding:8px}.control button,.control select{font-size:12px;min-width:30px}.control #play{width:35px;height:35px}.control #next{padding:0 6px}.control #time{font-size:11px;margin-left:1px}.codepane{padding:12px;font-size:12px}.catalog{gap:9px}.catalog .left{display:none}.catalog .panel{display:none}.catalog .side{width:100%}footer{font-size:12px;justify-content:center!important}.cursor svg{width:24px}}
 @media(max-width:395px){.control #next{white-space:nowrap;font-size:12px;padding:0 4px}.control #next span{display:none}.control{padding:6px;gap:1px}.control select{width:49px}.control #time{font-size:10px}.caption{min-height:135px}.window{font-size:12px}.btn{font-size:12px}.section{padding:10px 12px}.side .panel{padding:10px 11px}.codepane{font-size:11px}}
+.compare-tabs{display:flex;gap:4px;padding:4px;background:#eef1f7;border-radius:10px}.compare-tabs button{flex:1;padding:8px 3px;color:#445571;border-radius:7px;font-size:13px;font-weight:600}.compare-tabs [aria-pressed=true]{background:#fff;color:var(--blue);box-shadow:0 1px 4px #233b7920}.compare-result{padding:12px 15px;border-radius:10px;display:grid;gap:6px;background:#e6f8f1;color:#076349}.compare-result[data-case="1"]{background:#eef1ff;color:#3348a6}.compare-result[data-case="2"]{background:#fff5df;color:#865008}.compare-result span{font-size:13px;line-height:1.55}.comparison{display:grid;gap:10px}.comparison .bar{flex-wrap:wrap}.comparison code{overflow-wrap:anywhere}.comparison .pair{font-size:13px;display:grid;grid-template-columns:auto 1fr;gap:8px 15px}.pair code{text-align:right}.compare-tabs button:focus-visible{outline:2px solid var(--blue)}
+@media(min-width:901px){nav button{padding-block:8px}nav{gap:4px}}
+@media(max-width:900px){nav{grid-template-columns:repeat(4,minmax(0,1fr))}nav button:nth-of-type(4){grid-column:span 2}}
+@media(max-width:510px){nav button{gap:3px;font-size:12px}nav i{display:none}.comparison .pair{font-size:12px;gap:8px 5px}.comparison code,.compare-tabs button{font-size:12px}.compare-result{padding:10px}.comparison .bar{gap:4px}.comparison .compare-result span{font-size:12px}}
 @media(prefers-reduced-motion:reduce){.appear{animation:none}}
 </style>
 </head>
 <body><div class="wrap">
 <header class="bar"><div class="brand"><span class="logo" data-ico="book"></span><strong>Apifox 文档</strong><small>使用演示</small></div><div class="tools"><span class="row dim"><i class="dot"></i> 离线演示 · 不会上传数据</span><button id="help" class="row help"><span data-ico="help"></span>找不到入口？</button></div></header>
-<main><aside><div class="kicker">DSH &nbsp; / &nbsp; PHP</div><h1>把 PHP 接口<br>同步到 Apifox</h1><p>跟着橙色光标学操作。<br>已绑定项目？从第 4 章开始。</p><nav id="chapters" aria-label="演示章节"></nav></aside>
+<main><aside><div class="kicker">DSH &nbsp; / &nbsp; PHP</div><h1>把 PHP 接口<br>同步到 Apifox</h1><p>跟着橙色光标学操作。<br>已有文档？跳到第 4 章核对。</p><nav id="chapters" aria-label="演示章节"></nav></aside>
 <section class="player" aria-label="操作演示播放器"><div id="stage" class="stage">
 <svg class="orbit" viewBox="0 0 950 490" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g fill="none" stroke="#c1c9ff" stroke-opacity=".21"><ellipse cx="460" cy="250" rx="565" ry="201" transform="rotate(-21 460 250)"/><ellipse cx="460" cy="250" rx="590" ry="212" transform="rotate(-21 460 250)"/><circle cx="880" cy="380" r="208"/></g><path fill="#ffc095" d="M39 141l3 8 8 3-8 3-3 8-3-8-8-3 8-3zM898 402l3 9 9 3-9 3-3 9-3-9-9-3 9-3z"/><circle cx="76" cy="376" r="4" fill="#a5bcff"/></svg>
 <div class="bar trail"><div class="row"><span data-ico="path"></span><span id="trail"></span></div><span class="mode">模拟操作</span></div><div class="window" id="window"></div>
@@ -30,53 +34,80 @@ dialog{width:min(510px,92vw);padding:26px;border:none;border-radius:18px;color:v
 <div class="caption"><div id="counter" class="counter"></div><div><h2 id="headline"></h2><p id="hint"></p></div></div>
 <input type="range" id="scrub" min="0" value="0" step="0.01" aria-label="演示进度"><div class="control"><button id="prev" data-ico="back" title="上一步" aria-label="上一步"></button><button id="play"></button><button id="next">下一步 <span data-ico="next"></span></button><span id="time"></span><div class="grow"></div><select id="rate" aria-label="播放速度"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select><button id="restart" title="从头播放" aria-label="从头播放" data-ico="restart"></button></div></section></main>
 <footer class="bar"><span>界面为教学示意，示例项目和接口均为虚构。</span><span class="foot-key"><kbd>空格</kbd> 播放 / 暂停　<kbd>←</kbd><kbd>→</kbd> 切换步骤</span></footer></div>
-<dialog id="faq"><div class="bar"><h2>从哪里开始？</h2><button aria-label="关闭" id="close">×</button></div><h3>找不到「Apifox 文档」</h3><p>在 DSH 的插件管理中确认已安装并启用 dsh-apifox-docs。打开设置连接账号，再回到主会话，展开右侧的会话面板。</p><h3>项目列表是空的</h3><p>在 Apifox 个人设置里创建系统级 API Key，确认账号能访问目标项目。在 DSH 设置中重新连接或刷新项目。不要把密钥粘贴进聊天或演示页。</p><h3>只有「未找到受支持的 PHP 项目」</h3><p>请从 ThinkPHP、Laravel 或 webman 业务项目目录打开主会话。在插件源码目录里不会看到你的业务接口。若有多个 PHP 项目，先选本地目录。</p><h3>右上角没有数字</h3><p>没有待处理项时角标会隐藏。到会话面板查看监听状态，已暂停就点「继续监听」，再点「立即检查」。只修改日志或排版通常不会产生接口变化。</p><h3>同步结果待核实</h3><p>先在历史详情刷新状态。仍不明确时，到 Apifox 查看对应的项目和接口，避免重复上传。</p></dialog>
+<dialog id="faq"><div class="bar"><h2>从哪里开始？</h2><button aria-label="关闭" id="close">×</button></div><h3>找不到「Apifox 文档」</h3><p>在 DSH 的插件管理中确认已安装并启用 dsh-apifox-docs。打开设置连接账号，再回到主会话，展开右侧的会话面板。</p><h3>项目列表是空的</h3><p>在 Apifox 个人设置里创建系统级 API Key，确认账号能访问目标项目。在 DSH 设置中重新连接或刷新项目。不要把密钥粘贴进聊天或演示页。</p><h3>只有「未找到受支持的 PHP 项目」</h3><p>请从 ThinkPHP、Laravel 或 webman 业务项目目录打开主会话。在插件源码目录里不会看到你的业务接口。若有多个 PHP 项目，先选本地目录。</p><h3>右上角没有数字</h3><p>没有待处理项时角标会隐藏。到会话面板查看监听状态，已暂停就点「继续监听」，再点「立即检查」。只修改日志或排版通常不会产生接口变化。</p><h3>远端已经是表单，仍提示 JSON</h3><p>确认项目、分支和模块。点工作台「重新扫描」或会话面板「立即检查」核对远端。可以在第 4 章切换三种结果。</p><h3>同步结果待核实</h3><p>历史详情里的「刷新状态」只查本次操作的本地记录。仍不明确时，到 Apifox 查看对应的项目和接口，避免重复上传。</p></dialog>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
 const icons={book:'M3 3h7l2 2 2-2h7v17h-7l-2 2-2-2H3zM12 5v17M6 8h3m6 0h3M6 12h3m6 0h3',help:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3h.01',path:'M4 5h13a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h12m-3-3 3 3-3 3M3 3h3v4H3z',back:'M5 5v14m14-14L9 12l10 7z',next:'M19 5v14M5 5l10 7-10 7z',play:'M6 4l13 8-13 8z',pause:'M8 5v14m8-14v14',restart:'M3 11a9 9 0 1 1 3 8M3 4v7h7',folder:'M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',panel:'M3 4h18v16H3zM14 4v16',check:'M5 12l5 5L20 6',down:'M5 9l7 7 7-7',search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',key:'M15 13a6 6 0 1 0-5-5L2 16v6h5v-4h4v-3zM16 7h1',slider:'M3 7h6m4 0h8M3 17h10m4 0h4M9 4v6m8 4v6',upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2'};
 const icon=(name,size=17)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name==="pause"?3.5:1.9}" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
 document.querySelectorAll("[data-ico]").forEach(e=>e.innerHTML=icon(e.dataset.ico,e.classList.contains("logo")?22:17));
-const chapterNames=["连接账号","绑定项目","首次上传","保存代码","确认同步","查看历史"];
+const chapterNames=["连接账号","绑定项目","首次上传","核对远端","保存代码","确认同步","查看历史"];
 const el=(c,s)=>`<div class="${c}">${s}</div>`, row=(a,b,c="")=>el("bar "+c,a+b), text=s=>`<span>${s}</span>`, strong=s=>`<strong>${s}</strong>`, pill=(s,c="")=>el("pill "+c,s), btn=(s,focus=false,c="")=>el("btn "+c+(focus?" focus":""),s),panel=s=>el("panel",s),info=s=>el("soft",s),ok=s=>pill(icon("check",14)+s),muted=s=>el("small dim",s),track=el("meter",el("fill",""));
 const shell=(title,body,head="",cls="")=>row(el("row",`<span class="lights"><i></i><i></i><i></i></span>`+strong(title)),head||icon("panel"),"top")+el("content appear "+cls,body);
 const project="橙子商城",identity=project+" · #1024",folder=el("row",icon("folder")+"shop-api"),post=el("row",el("method","POST")+"<code>/api/orders</code>"),checkedIcon=el("check",icon("check",14)),active=pill(`<i class="dot"></i>监听中`);
-const settings=n=>shell("DSH　/　设置",el("left","<h3>设置</h3>"+el("row dim",icon("slider")+"通用")+el("row chosen"+(n===0?" focus":""),icon("book")+"Apifox 文档"))+el("section",row("<h3>Apifox 连接</h3>",n===2?ok("已连接"):pill("未连接","gray"))+muted("系统级 API Key")+el("field row "+(n===1?"valid":""),icon("key")+`<span class="mono ${n===1?"typing":""}">${n===0?"请输入 API Key":"•••••••••••••••"}</span>`)+(n===2?row(strong("可访问项目　3"),btn("刷新项目",false,"plain")):btn("连接并获取项目",n===1))+row(strong("监听文件改动"),el("switch",""),"divider")+(n===2?info("已连接。回到主会话选择本地项目。"):"")));
+const settings=n=>shell("DSH　/　设置",el("left","<h3>设置</h3>"+el("row dim",icon("slider")+"通用")+el("row chosen"+(n===0?" focus":""),icon("book")+"Apifox 文档"))+el("section",row("<h3>Apifox 连接</h3>",n===2?ok("已连接"):pill("未连接","gray"))+muted("系统级 API Key")+el("field row "+(n===1?"valid":""),icon("key")+`<span class="mono ${n===1?"typing":""}">${n===0?"请输入 API Key":"•••••••••••••••"}</span>`)+(n===2?row(strong("可访问项目　3"),btn("刷新项目",false,"plain")):btn("连接并获取项目",n===1))+row(strong("有新变化时提醒我"),el("switch",""),"divider")+(n===2?info("已连接。回到主会话选择本地项目。"):"")));
 const ghost=el("ghost",folder+el("card",strong("订单接口开发")+el("muteline","")+el("muteline","")+muted("Laravel　·　main"))+el("muteline","")+el("muteline",""));
 const side=(body,top="",focus=false)=>shell("DSH　/　主会话",ghost+el("section side",row(strong("会话面板"),icon("panel"),"dim small")+row(el("row",icon("book")+"<h3>Apifox 文档</h3>"),icon("down"),focus?"focus targetText":"")+body),top);
 const bound=()=>row(strong(identity),active)+muted("shop-api　/　main");
 const unbound=()=>folder+muted("使用此目录的会话会沿用该项目。");
 const choose=n=>side(strong("绑定到 Apifox 项目")+el("field row dim",icon("search")+"搜索项目")+muted("推荐项目")+row(el("grow",strong(identity)+muted("Git 仓库名匹配 · Composer 包名匹配")),n===1?checkedIcon:icon("down"),"soft "+(n===0?"focus":""))+row(btn("取消",false,"plain"),btn("确认绑定目录",n===1)));
-const confirm=first=>{const count=first?3:1;return panel(row(muted("目标项目"),strong(identity))+row(muted("分支 / 模块"),text("默认 / 默认"))+row(muted("写入方式"),text("自动合并"))+row(muted(first?"本次上传":"本次同步"),strong(`${count} 个接口`))+(first?"":post)+row(btn(first?"取消":"返回修改",false,"plain"),btn((first?"确认上传":"确认同步")+` (${count})`,true),"divider"))};
+const confirm=first=>{const count=first?3:1;return panel(row(muted("目标项目"),strong(identity))+row(muted("分支 / 模块"),text("默认 / 默认"))+row(muted("写入方式"),text("自动合并"))+row(muted(first?"本次上传":"本次同步"),strong(`${count} 个接口`))+(first?"":post)+row(btn(first?"放弃预览":"返回修改",false,"plain"),btn((first?"确认上传":"确认同步")+` (${count})`,true),"divider"))};
 const completed=panel(bound()+row(strong("上传完成　3/3"),ok("已确认"))+muted("暂无接口变化")+btn("打开接口列表",false,"plain"));
 const code=()=>shell("编辑器　/　OrderRequest.php",el("codepane",el("dim small","// 新建订单的表单校验")+"<strong>public function rules()</strong>"+text("{ &nbsp; return [")+text("&nbsp; &nbsp; 'sku' =&gt; 'required|string',")+el("new","+ &nbsp;<span class=typing>'note' =&gt; 'nullable|string',</span>")+text("&nbsp; ]; }")+row(muted(""),btn("Ctrl + S　保存",true))),pill("PHP","gray"));
 const changes=(badge=false)=>side(panel(bound()+row(strong("修改 1"),el("row dim",icon("restart",15)+"立即检查"))+btn("查看并处理 1 项",!badge)+row(muted("已确认同步 2"),text("查看全部"))+muted("⋯ 更多操作")),el("row",pill("Apifox ● 1",badge?"focus":"")+icon("panel")));
 const work=(body,history=false)=>shell("变更工作台",el("section",body),history?icon("clock"):btn("同步历史",false,"plain small"));
-const review=n=>work(row(strong("日常变更　1"),muted(identity))+row(el("row",checkedIcon+post),pill("修改","gray"),"soft "+(n===0?"focus":""))+strong("概览与变化")+el("diff",row(strong("＋ 请求字段"),text("新增 1 项"))+row("<code>note</code>",text("string · 可选")))+row(muted("已选 1 项"),btn("同步所选 (1)",n===1)));
+const review=n=>work(row(strong("待处理　1"),muted(identity))+row(el("row",checkedIcon+post),pill("修改","gray"),"soft "+(n===0?"focus":""))+strong("概览与变化")+el("diff",row(strong("＋ 请求字段"),text("新增 1 项"))+row("<code>note</code>",text("string · 可选")))+row(muted("跨页已选 1"),btn("预览同步 (1)",n===1)));
+const comparisonCases=[
+  ["已是表单","multipart/form-data","已同步 · 无需上传","其他字段一致。校正本地旧记录后，格式提示消失，Apifox 文档保持原样。"],
+  ["仍是 JSON","application/json","修改 · 保留差异","先确认接口确实接收表单，再勾选并预览同步。不会自动改写远端。"],
+  ["无法核实","未能读取","待核实 · 暂不勾选","保留上次记录。检查网络、读取权限和远端定义，再重新扫描。"]
+ ];
+function comparison(){
+  const tabs=comparisonCases.map(([name],i)=>`<button type="button" data-case="${i}" aria-pressed="${i===0}">${name}</button>`).join("");
+  return shell("远端核对 · 教学示意",el("section",el("comparison",
+    row(post,muted("切换模拟结果"))+`<div class="compare-tabs" role="group" aria-label="模拟远端结果">${tabs}</div>`+
+    `<div class="pair"><span>本地源码</span><code>multipart/form-data</code><span>Apifox</span><code id="remoteType"></code></div>`+
+    `<div class="compare-result" id="outcome" aria-live="polite"><strong></strong><span></span></div>`)),pill("只读核对","gray"));
+}
+function selectCase(i){
+  const [,type,title,hint]=comparisonCases[i];
+  $("remoteType").textContent=type;
+  $("outcome").dataset.case=i;
+  $("outcome").querySelector("strong").textContent=title;
+  $("outcome").querySelector("span").textContent=hint;
+  document.querySelectorAll(".compare-tabs button").forEach((b,n)=>b.setAttribute("aria-pressed",i===n));
+}
+$("window").addEventListener("click",event=>{
+  const tab=event.target.closest(".compare-tabs button");
+  if(tab){run(false);selectCase(Number(tab.dataset.case));}
+});
 const history=detail=>work(row("<h3>同步历史</h3>",muted(identity))+row(el("row",icon("clock")+strong("14:32　同步 1 项")),ok("成功"),"field "+(detail?"":"focus"))+(detail?panel(row(post,ok("成功"))+row(muted("操作"),strong("更新"))+row(muted("分支"),text("main"))):row(el("row",icon("clock")+strong("14:25　首次发布 3 项")),ok("成功"),"field"))+info(detail?"1 项成功，0 项失败。以后保存代码后，直接查看并处理变更。":"每条记录都保留操作时的目标项目和结果。"),true);
 const frames=[];let total=0;
 function step(ch,duration,path,title,hint,draw){frames.push({ch,duration,path,title,hint,draw,start:total});total+=duration}
 const settingPath="DSH　/　设置　/　Apifox 文档",sessionPath="主会话　/　会话面板　/　Apifox 文档",benchPath="右侧栏　/　变更工作台";
 step(0,6,settingPath,"先打开 DSH 设置，找到「Apifox 文档」","插件启用后，只需在这里连接一次账号。点击演示中的橙色框，也可以自己往下走。",()=>settings(0));
 step(0,7,settingPath,"填入 API Key，点击「连接并获取项目」","在 Apifox 个人设置里创建系统级 API Key，粘贴到 DSH 设置里。此处的密钥仅为动画示意。",()=>settings(1));
-step(0,5,settingPath,"看到「已连接」，回到主会话","确认可访问的项目数量大于 0。保持「监听文件改动」开启，以便保存代码后自动检查。",()=>settings(2));
+step(0,5,settingPath,"看到「已连接」，回到主会话","确认账号能访问目标项目。桌面提醒可按需开启。绑定目录后，插件默认监听源码变化。",()=>settings(2));
 step(1,6,sessionPath,"在 PHP 项目的主会话，展开右侧会话面板","演示使用 Laravel 项目 shop-api。打开自己的业务项目，再展开「Apifox 文档」。",()=>side(info("本地目录已识别　·　shop-api"),"",true));
 step(1,5,sessionPath,"点「选择 Apifox 项目」","工作区里只有一个 PHP 项目时会自动选中目录。若有多个，请先选对本地目录。",()=>side(panel(unbound()+btn("选择 Apifox 项目",true))));
 step(1,6,sessionPath,"从推荐或搜索结果里选出目标项目","这里选择「橙子商城」。有同名项目时先核对团队和项目 ID。推荐仅供参考，也可以自己搜索。",()=>choose(0));
 step(1,6,sessionPath,"核对项目后，点击「确认绑定目录」","以后同一目录的新会话会沿用这个项目。临时换项目，可以在「更多操作」里仅切换本次会话。",()=>choose(1));
 step(1,5,sessionPath,"等插件自动读取本地接口","绑定后会自动初始化。此时只读取本地代码，不会把接口写入 Apifox，也不用给 AI 发消息。",()=>side(panel(folder+row(strong("正在检查基准…"),pill("Laravel","gray"))+track+muted("正在读取本地路由和请求参数"))));
-step(2,6,sessionPath,"有待首次发布的接口时，先预览","示例扫描到 3 个接口。点击「预览首次上传」查看范围。已有远端文档时，尤其要核对目标和写入方式。",()=>side(panel(bound()+strong("有 3 个接口待首次发布")+btn("预览首次上传 (3)",true)+muted("⋯ 更多操作"))));
-step(2,7,sessionPath,"确认 3 个接口都要上传，再点「确认上传」","真实插件会在确认后写入 Apifox。默认自动合并，同路径接口可能被更新。目标不对就取消。",()=>side(confirm(true)));
+step(2,6,sessionPath,"有待首次发布的接口时，先预览","这里用空项目演示首次上传。若 Apifox 已有文档，先点「立即检查」，核对哪些路径还没发布。",()=>side(panel(bound()+strong("有 3 个接口待首次发布")+btn("预览首次上传 (3)",true)+muted("⋯ 更多操作"))));
+step(2,7,sessionPath,"确认 3 个接口都要上传，再点「确认上传」","核对目标、目录和写入方式。每条路径只选一种方法，默认优先 POST。改选方法后重新预览。",()=>side(confirm(true)));
 step(2,5,sessionPath,"看到「上传完成 3/3」，首次发布就完成了","这 3 个接口已经有了同步记录。以后修改其中一个，只需要处理有变化的接口。",()=>side(completed));
-step(3,6,"代码编辑器　/　shop-api","给订单接口加一个可选字段，保存文件","在自己的编辑器里修改表单校验规则。这里给 POST /api/orders 增加字符串字段 note，按 Ctrl + S。",code);
-step(3,6,sessionPath,"回到 DSH，留意右上角的 Apifox 数字","数字 1 表示有一项待处理。可以直接点角标，也可以从右侧面板进入。没看到数字时，先点「立即检查」。",()=>changes(true));
-step(4,5,sessionPath,"点击「查看并处理 1 项」","和右上角的角标一样，这个入口会打开变更工作台。保存代码只触发检查，文档还没有更新。",()=>changes());
-step(4,6,benchPath,"选中订单接口，核对具体改了什么","打开「概览与变化」，确认新增的是 note。安全的新增和修改项可能已自动勾选，取消不想同步的项。",()=>review(0));
-step(4,5,benchPath,"只保留目标接口，点击「同步所选」","这里选了 1 项，点击后先生成预览。删除远端接口有独立确认流程。",()=>review(1));
-step(4,6,benchPath,"复核上传目标，点「确认同步」","确认项目是橙子商城，接口是 POST /api/orders，数量为 1。实际插件会把这次字段修改发到 Apifox。",()=>work(confirm(false)));
-step(5,5,benchPath,"同步完成后，打开「同步历史」","工作台顶部可以查看历史。下次也能从「会话面板 → Apifox 文档 → 更多操作 → 同步历史」进入。",()=>shell("变更工作台",el("section mid",el("ready",icon("check",34))+"<h3>上传完成　1/1</h3>"+post+muted("暂无接口变化")),btn("同步历史",true,"plain small")));
-step(5,5,benchPath+"　/　同步历史","点开刚才的同步记录","按时间和接口数量定位刚才的操作。展开后检查各个接口的结果。",()=>history(false));
-step(5,7,benchPath+"　/　同步历史","订单接口已更新，日常流程就这三步","保存代码 → 核对变更 → 确认同步。如果结果显示「待核实」，先刷新状态，再去 Apifox 核对，避免重复上传。",()=>history(true));
+step(3,7,benchPath,"旧记录显示 JSON，先点「重新扫描」","假设订单接口在 Apifox 里已经是表单。先核对项目、分支和模块，再读取远端文档。会话面板的「立即检查」也能核对。",()=>work(row(post,btn(icon("restart",15)+"重新扫描",true,"plain"))+strong("请求体媒体类型变更")+el("comparison",el("pair",text("本地旧记录")+"<code>application/json</code>"+text("当前源码")+"<code>multipart/form-data</code>"))+info("旧记录可能已过期，先核对远端再决定是否同步。")));
+step(3,10,benchPath,"核对结果决定要不要同步","点上方三个选项可以暂停并切换模拟结果。核对只比较同一方法和路径的请求、参数和响应。点「下一步」继续。",comparison);
+step(3,6,benchPath,"两边都是表单，格式提示已清除","本例其他字段也一致，所以无需上传。若远端仍缺少字段，工作台会保留那条字段变化。",()=>work(row(strong("待处理　0"),ok("已同步"))+row(post,muted(identity),"field")+info("请求格式一致 · multipart/form-data")+row(muted("本地记录已校正"),strong("上传 0 项"))));
+step(4,6,"代码编辑器　/　shop-api","给订单接口加一个可选字段，保存文件","在自己的编辑器里修改表单校验规则。这里给 POST /api/orders 增加字符串字段 note，按 Ctrl + S。",code);
+step(4,6,sessionPath,"回到 DSH，留意右上角的 Apifox 数字","数字 1 表示有一项待处理。可以直接点角标，也可以从右侧面板进入。没看到数字时，先点「立即检查」。",()=>changes(true));
+step(5,5,sessionPath,"点击「查看并处理 1 项」","和右上角的角标一样，这个入口会打开变更工作台。保存代码只触发检查，文档还没有更新。",()=>changes());
+step(5,6,benchPath,"选中订单接口，核对具体改了什么","打开「概览与变化」，确认新增的是 note。安全的新增和修改项可能已自动勾选，取消不想同步的项。",()=>review(0));
+step(5,5,benchPath,"只保留目标接口，点击「预览同步」","筛选和翻页不会清空勾选。核对「跨页已选 1」，再检查预览中的项目、目录和方法。",()=>review(1));
+step(5,6,benchPath,"复核上传目标，点「确认同步」","核对橙子商城的 POST /api/orders，只发 1 项。若预览后远端结构变化，需重新扫描并预览。",()=>work(confirm(false)));
+step(6,5,benchPath,"同步完成后，打开「同步历史」","工作台顶部可以查看历史。下次也能从「会话面板 → Apifox 文档 → 更多操作 → 同步历史」进入。",()=>shell("变更工作台",el("section mid",el("ready",icon("check",34))+"<h3>上传完成　1/1</h3>"+post+muted("暂无接口变化")),btn("同步历史",true,"plain small")));
+step(6,5,benchPath+"　/　同步历史","点开刚才的同步记录","按时间和接口数量定位刚才的操作。展开后检查各个接口的结果。",()=>history(false));
+step(6,7,benchPath+"　/　同步历史","记录显示成功，如何核对现状？","历史记录反映当时的结果。「刷新状态」只查本地记录。要看远端文档现状，回工作台点「重新扫描」。",()=>history(true));
 const pad=n=>String(n).padStart(2,"0"),clock=s=>pad(Math.floor(s/60))+":"+pad(Math.floor(s%60));
 const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
 let playing=!reduce,position=0,index=-1,last=performance.now(),target,typing,word,meter,origin,goal,raf;
@@ -96,6 +127,7 @@ function locate(){
 function show(i){
   index=i;const frame=frames[i];
   $("trail").textContent=frame.path;$("window").innerHTML=frame.draw();
+  if(frame.draw===comparison)selectCase(0);
   $("headline").textContent=frame.title;$("hint").textContent=frame.hint;
   $("counter").innerHTML=`${pad(i+1)}<small> / ${frames.length}</small>`;
   $("prev").disabled=i===0;$("next").disabled=i===frames.length-1;
@@ -141,12 +173,13 @@ $("restart").onclick=()=>{seek(0);run(true)};$("scrub").oninput=e=>seek(Number(e
 let resume=false;$("help").onclick=()=>{resume=playing;run(false);$("faq").showModal()};
 $("close").onclick=()=>$("faq").close();$("faq").onclose=()=>{if(resume)run(true)};
 document.addEventListener("keydown",e=>{
-  if($("faq").open||e.target.matches("select,input")||e.metaKey||e.ctrlKey||e.altKey)return;
+  if($("faq").open||e.target.matches("select,input,.compare-tabs button")||e.metaKey||e.ctrlKey||e.altKey)return;
   if(e.code==="Space"){e.preventDefault();if(!e.repeat)run(!playing)}
   if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();stepBy(e.key==="ArrowRight"?1:-1)}
 });
 window.addEventListener("resize",()=>{locate();paint()});
 document.addEventListener("visibilitychange",()=>{last=performance.now()});
+if(location.hash==="#remote-check")position=frames.find(f=>f.ch===3).start;
 paint();run(playing);
 </script>
 </body>

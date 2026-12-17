@@ -4,11 +4,11 @@
 
 **保存 PHP 文件，查看接口字段变化，确认后同步到 [Apifox](https://apifox.com)。**
 
-`dsh-apifox-docs` 支持 ThinkPHP、Laravel 和 webman。插件直接读取源码，无需启动服务或安装 PHP、Composer。扫描、比对和 OpenAPI 预览都能离线完成。
+`dsh-apifox-docs` 支持 ThinkPHP、Laravel 和 webman。插件直接读取源码，无需启动服务或安装 PHP、Composer。本地扫描、差异比对和 OpenAPI 预览可离线使用。核对 Apifox 当前文档需要联网。
 
 [![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
-[快速开始](#quick-start) · [日常同步](#daily-changes) · [同步历史](#sync-history) · [工具速查](#tool-reference) · [离线演示](docs/demo.html)
+[快速开始](#quick-start) · [日常同步](#daily-changes) · [核对远端](#remote-check) · [同步历史](#sync-history) · [工具速查](#tool-reference) · [离线演示](docs/demo.html)
 
 ![变更工作台中，左侧选中了创建订单接口，右侧显示商品数量从 string 改为 integer，底部显示跨页已选 4 项](docs/images/workbench-zh.png)
 
@@ -69,12 +69,33 @@ dsh plugin --profile web add dsh-apifox-docs
 | 本地已移除 | 核实是否下线。远端删除需单独预览、核对唯一 ID 并确认，操作无法撤销。忽略仅影响本地。 |
 | 操作失败 | 查看同步历史。结果不明时先核实 Apifox 中的实际内容。 |
 
-### 同一路径已有文档，或者远端删过接口怎么办？
+<a name="remote-check"></a>
 
-点击工作台 **重新扫描** 或会话面板 **立即检查**。插件读取绑定项目当前分支和模块的 [OpenAPI 导出](https://apifox-openapi.apifox.cn/api-173411997)。后台保存检查只读本地源码。
+## 核对远端文档
 
-- **远端已有任一方法**，该路径就算已同步。其他方法无需补发，已同步方法的字段变化仍会提示。
-- **远端最后一个方法已删除**，本地还在的路径会回到「新增」或「待确认」，需要手动勾选。读取失败时保留上次核对结果。
+**Apifox 里已经是表单，工作台却提示从 JSON 改为表单？** 先核对项目、分支和模块，再点工作台的 **重新扫描**，也可以从会话面板点 **立即检查**。只需核对，不必再次上传。
+
+| 操作 | 读取的内容 | 适用场景 |
+| --- | --- | --- |
+| 保存 PHP 文件 | 本地源码和上次保留的记录 | 开发时查看本次改动 |
+| 重新扫描 / 立即检查 | 本地源码和绑定目标的 [OpenAPI 导出](https://apifox-openapi.apifox.cn/api-173411997) | 同事改了远端文档，或怀疑历史记录过时 |
+| 同步历史 → 刷新状态 | 这次操作的本地记录 | 核实上传结果，不会重发请求 |
+
+以 `POST /api/orders` 为例，本地推断的请求体是 `multipart/form-data`。插件先按路径判断是否已经发布，再对**方法和路径都相同**、能明确定位的接口核对请求格式、参数、必填项、字段类型和响应结构。
+
+| Apifox 核对结果 | 工作台会怎样处理 |
+| --- | --- |
+| 已是表单，其他字段一致 | 校正本地旧记录，移除这条格式差异。无需上传。 |
+| 仍为 `application/json` | 保留格式差异。确实需要改成表单时，再预览并确认同步。 |
+| 已是表单，但还缺少 `note` | 清除格式提示，保留字段变化。核对字段后再决定是否同步。 |
+| 导出失败或部分字段无法解析 | 未核实的内容沿用原记录，相关接口不会默认勾选。先检查权限、网络和远端定义。 |
+
+如果预览后所选接口的远端结构发生变化，旧计划会失效。重新扫描并核对差异后，再生成预览。
+
+### 路径、删除与目录
+
+- **路径相同、方法不同** 时，已有任一方法就算该路径已发布，不再要求补发其他方法。插件不会把 GET 的字段当成 POST 的旧值。
+- **远端最后一个方法被删除** 时，本地仍存在的路径会回到「新增」或「待确认」，需要手动勾选。
 - **新接口的目录** 优先参考已记录的原目录、同路径、同控制器或相似路径。例如预览可能推荐 `商城/订单/售后`。空分组无法从导出推断，指定的目标目录 ID 优先。推荐变化后须重新预览。[Apifox 多级目录说明](https://docs.apifox.com/x-apifox-folder)
 
 <a name="sync-history"></a>
@@ -116,7 +137,7 @@ dsh plugin --profile web add dsh-apifox-docs
 <details>
 <summary>请求体、合并策略与上传中断</summary>
 
-PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段保留 `binary` 格式。查询参数、路径参数和响应格式保持原样。已同步的 JSON 请求体会在重扫后提示格式变更，确认同步后才更新 Apifox 文档。
+PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段保留 `binary` 格式。查询参数、路径参数和响应格式保持原样。如果只有旧记录显示 JSON，先[核对远端文档](#remote-check)。
 
 上传前会重新扫描。所选 ID 未全部命中时，整次上传停止。每批 50 个接口依次上传，部分失败时 `ok` 为 `false`，详情见 `errors`。已完成的批次不会回滚。
 
@@ -186,4 +207,4 @@ dsh plugin --profile web add .
 
 [开发文档](DEVELOPMENT.md) · [自动初始化](docs/auto-baseline-design.md) · [体验设计](docs/ux-redesign/README.md) · [状态与统计](docs/ux-redesign/04-endpoint-state-and-metrics.md) · [MIT 许可证](LICENSE)
 
-下载 [HTML 演示](docs/demo.html) 后可在浏览器中离线播放。演示使用模拟界面，实际按钮以本文截图为准。
+下载 [HTML 演示](docs/demo.html) 后用浏览器打开。第 4 章「核对远端」演示如何清除旧格式提示，第 5 章起演示新增字段、预览同步和查看历史。可点章节跳转，按空格暂停，用 ← / → 逐步查看。演示只使用虚构数据，不会联网。
