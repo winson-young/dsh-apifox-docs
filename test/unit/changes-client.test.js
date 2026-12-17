@@ -86,6 +86,23 @@ test('同路径默认只选 POST，跨筛选替换方法后全选、预览与取
   assert.equal(app.view.selection.size, 0);
 });
 
+test('筛选隐藏其他已选方法时，列表与单项详情提示将替换的方法，清空后提示消失', async () => {
+  const { hiddenMethod, selectionSummary } = entry.factory();
+  const app = setup([operation('GET'), operation('POST'), operation('GET', '/cart')]);
+  await app.model.list({ methods: ['GET'] });
+  const hidden = () => hiddenMethod(app.view.items.filter((item) => item.path === '/orders'),
+    Map.groupBy(app.view.selection.values(), (item) => item.id.split(' ')[1]));
+  assert.equal(hidden(), 'POST');
+  assert.equal(selectionSummary(app.view).offPage, 1);
+  app.model.choose([app.view.items.find((item) => item.path === '/orders')], true);
+  assert.equal(hidden(), null);
+  assert.equal(selectionSummary(app.view).offPage, 0);
+  await app.model.list({ methods: ['POST'] });
+  assert.equal(hidden(), 'GET');
+  app.model.choose([...app.view.selection.values()], false);
+  assert.equal(hidden(), null);
+});
+
 test('全选按路径优先 GET，再按字母，跳过不可选方法、待确认和远端缺失项', async () => {
   const rows = [operation('PUT'), operation('DELETE'), operation('GET', '/cart'), operation('DELETE', '/cart'),
     { ...operation('POST', '/cart'), remoteMissing: true }, operation('POST', '/orders', 'uncertain')];

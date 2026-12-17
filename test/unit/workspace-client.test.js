@@ -79,6 +79,26 @@ test('safe selection comes from the entire projection, respects opt-outs and nev
   assert.ok(!app.calls.some(({ method }) => method === 'changeCommit'));
 });
 
+test('跨页操作栏区分可同步数量和隐藏选择，混合选择仍需拆分', async () => {
+  const { selectionSummary } = load();
+  const app = setup([...Array.from({ length: 21 }, (_, i) => row(`item${i}`)), row('z', 'removed')]);
+  await app.model.list();
+  let stats = selectionSummary(app.view);
+  assert.equal(stats.ready, 21);
+  assert.equal(stats.offPage, 1);
+  assert.equal(stats.mixed, false);
+  await app.model.list({ page: 2 });
+  app.model.choose([app.view.items.find((item) => item.kind === 'removed')], true);
+  stats = selectionSummary(app.view);
+  assert.equal(stats.selected.length, 22);
+  assert.equal(stats.ready, 21);
+  assert.equal(stats.offPage, 20);
+  assert.equal(stats.mixed, true);
+  assert.deepEqual([...stats.eligible], ['ignore']);
+  await app.model.submit('sync');
+  assert.ok(!app.calls.some(({ method }) => method === 'changePrepare'));
+});
+
 test('reopen restores lightweight picks after validation, respects cancellations, and never restores the plan', async () => {
   const memory = {};
   const rows = [row('a'), row('b'), row('c')];

@@ -20,7 +20,7 @@ function find(node, match) {
   if (node && typeof node === 'object') return match(node) ? node : find(node.children, match);
 }
 
-const button = (view, label) => find(view, (node) => node.type === 'button' && (node.children[0] === label || node.props['aria-label'] === label));
+const button = (view, label) => find(view, (node) => node.type === 'button' && (node.children.includes(label) || node.props['aria-label'] === label));
 const hasProject = (view, label) => Boolean(find(view, (node) => node.type === 'strong' && node.props.title === label));
 const hasText = (view, text) => Boolean(find(view, (node) => node.children?.includes(text)));
 const field = (view, type) => find(view, (node) => node.type === type);
@@ -160,7 +160,7 @@ test('unique recommendation highlights the catalog project and only binds on exp
   assert.equal(field(view, 'select').props.value, '22');
   assert.ok(find(view, (node) => node.props['aria-pressed'] && hasText(node, 'Alpha · Dev (#22)')));
   const confirm = button(view, '确认绑定目录');
-  assert.ok(hasText(confirm, ' · Alpha · Dev (#22)'));
+  assert.ok(hasText(find(view, node => node.type === 'footer'), 'Alpha · Dev (#22)'));
   confirm.props.onClick();
   await setImmediate();
   assert.deepEqual(calls[2], ['bind', { sessionId: 'recommend', projectId: 22, previousProjectId: null,
@@ -368,7 +368,7 @@ test('new sessions inherit the folder with no editor and temporary overrides mus
   assert.equal(button(temporary, '更换此目录的项目'), undefined);
   assert.equal(button(temporary, '解除目录绑定'), undefined);
   button(temporary, '恢复使用目录默认绑定').props.onClick();
-  const confirm = find(picker.render(), (node) => node.props['aria-label'] === '恢复使用目录默认绑定');
+  const confirm = find(picker.render(), node => node.type?.name === 'Dialog' && node.props.title === '恢复使用目录默认绑定');
   for (const label of ['api', 'Alpha · QA (#11)', 'Alpha · Dev (#22)', '恢复后使用']) assert.ok(hasText(confirm, label));
   assert.equal(button(confirm, '取消').props.autoFocus, true);
   button(confirm, '取消').props.onClick();
@@ -917,6 +917,77 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
 });
 
+test('上千条待选路径按页展示，搜索和翻页只影响可见行，确认包含完整草稿', async (t) => {
+  const paths = Array.from({ length: 1200 }, (_, i) => '/api/items/' + i);
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ choices }) => ({ ok: true, plan: { ...initialPlan, total: paths.length, planId: choices ? 'new' : 'old',
+      choices: paths.map((path, index) => ({ path, selected: choices?.[index] ?? 'POST ' + path,
+        options: ['GET ' + path, 'POST ' + path] })),
+    } }),
+    publishConfirm: () => ({ ok: true, job: running }),
+  });
+  button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  await setImmediate();
+  const method = path => find(panel.view(), node => node.type === 'select' && node.props['aria-label'] === path);
+  const search = value => field(panel.view(), 'input').props.onChange({ target: { value } });
+  const select = path => method(path).props.onChange({ target: { value: 'GET ' + path } });
+  const preview = panel.view();
+  assert.ok(button(field(preview, 'footer'), 'Confirm upload'));
+  assert.ok(hasText(preview, '1200 operations to upload'));
+  assert.equal(find(preview, node => node.type === 'details' && hasText(node, 'Upload one method per path')).props.open, false);
+  assert.equal(method(paths[8]), undefined);
+  assert.equal(method(paths.at(-1)), undefined);
+  select(paths[0]);
+  button(panel.view(), 'Next').props.onClick();
+  assert.equal(method(paths[0]), undefined);
+  select(paths[8]);
+  search('/API/ITEMS/1199');
+  select(paths[1199]);
+  assert.equal(button(panel.view(), 'Confirm upload'), undefined);
+  assert.equal(button(panel.view(), 'Next'), undefined);
+  search('not-found');
+  assert.ok(hasText(panel.view(), 'No matching paths.'));
+  button(panel.view(), 'Clear search').props.onClick();
+  assert.equal(method(paths[0]).props.value, 'GET /api/items/0');
+  assert.ok(hasText(panel.view(), '3 changed'));
+  button(panel.view(), 'Refresh preview').props.onClick();
+  await setImmediate();
+  const draft = panel.calls.at(-1)[1].choices;
+  assert.deepEqual([...draft], paths.map((path, i) => ([0, 8, 1199].includes(i) ? 'GET ' : 'POST ') + path));
+  assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
+  button(panel.view(), 'Confirm upload').props.onClick();
+  await setImmediate();
+  assert.deepEqual(panel.calls.at(-1), ['publishConfirm', { ...target, planId: 'new' }]);
+});
+
+test('重新生成预览时保留方法草稿和弹窗，禁止重复请求或确认旧计划', async (t) => {
+  const wait = Promise.withResolvers();
+  const choice = { path: '/items', selected: 'POST /items', options: ['GET /items', 'POST /items'] };
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ choices }) => choices ? wait.promise : { ok: true, plan: { ...initialPlan, choices: [choice] } },
+  }, 'zh');
+  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  await setImmediate();
+  const stale = button(panel.view(), '确认上传').props.onClick;
+  field(panel.view(), 'select').props.onChange({ target: { value: 'GET /items' } });
+  const refresh = button(panel.view(), '重新预览').props.onClick;
+  refresh(); refresh(); stale();
+  const loading = panel.view();
+  assert.ok(find(loading, node => node.type?.name === 'Dialog' && node.props.busy));
+  assert.ok(field(field(loading, 'footer'), 'progress'));
+  assert.ok(button(loading, '重新预览').props.disabled);
+  assert.ok(button(loading, '放弃预览').props.disabled);
+  assert.equal(field(loading, 'select').props.value, 'GET /items');
+  assert.equal(button(loading, '确认上传'), undefined);
+  wait.resolve({ ok: true, plan: { ...initialPlan, planId: 'new', choices: [{ ...choice, selected: 'GET /items' }] } });
+  await setImmediate();
+  assert.equal(button(panel.view(), '确认上传').props.disabled, false);
+  assert.equal(panel.calls.filter(([name]) => name === 'publishPlan').length, 2);
+  assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
+});
+
 test('首次上传可一次修改多条路径，仅允许确认重新预览的方法和目录', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ready,
@@ -1014,7 +1085,7 @@ test('previews destination without publishing, consumes confirmation once and pe
   button(panel.view(), '预览首次上传 (2)').props.onClick();
   await setImmediate();
   await panel.tick();
-  const preview = find(panel.view(), (node) => node.props.className === 'apifox-session-picker__publish');
+  const preview = find(panel.view(), (node) => node.props.className?.includes('apifox-session-picker__publish'));
   for (const value of ['Alpha (#11)', 'api', 'main', 15, 19, 21, 45, '覆盖已有内容', '待确认', '新增', '修改',
     '本地已移除', '已确认同步', '已忽略', '操作失败']) {
     assert.ok(hasText(preview, value), value);

@@ -276,6 +276,11 @@ test('Apifox 设置页', async (t) => {
     view = page.view('connection');
     assert.ok(hasText(view, '已连接'));
     assert.ok(hasText(view, '可访问项目'));
+    const manager = find(view, node => node.type === 'details' && hasText(node, '管理 API Key'));
+    assert.ok(manager && !manager.props.open);
+    assert.equal(input(manager, 'accessToken').props.type, 'password');
+    assert.ok(button(manager, '清除已存 API Key'));
+    assert.equal(button(manager, '刷新项目'), undefined);
     assert.ok(hasText(view, 2));
     assert.equal(input(view, 'accessToken').props.value, '');
     assert.ok(button(view, '更换并获取项目'));
