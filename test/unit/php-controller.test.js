@@ -159,3 +159,58 @@ class Api { public function run(int $id) {
   assert.ok(result.notes.some((note) => /状态码无法静态确定/.test(note)));
   assert.ok(result.notes.some((note) => /unknown.+类型未知/.test(note)));
 });
+
+test('Webman 从公共函数读取 JSON，区分业务码、HTTP 状态和调用方局部变量', () => {
+  const api = index({
+    'functions.php': `function envelope(array|object $data = [], int $code = 0, string $msg = 'ok') {
+      return json(['code' => $code, 'msg' => $msg, 'data' => (object) $data]);
+    }`,
+    'api.php': `namespace Demo; class Api { function run(int $id) {
+      $code = 'other'; $data = ['id' => $id, 'label' => $code];
+      return envelope(msg: message(), data: $data, code: 409);
+    } }`,
+    'default.php': 'class DefaultApi { function run() { return \\envelope(); } }',
+    'dynamic.php': 'class DataApi { function run() { return envelope(fetch())->withStatus(201); } }',
+  });
+  const result = api.analyze(route('Demo\\Api'), [path], 'webman');
+  assert.equal(result.notes, undefined);
+  assert.equal(result.responses[0].status, '200');
+  assert.deepEqual(result.responses[0].schema.properties, {
+    code: { type: 'integer' }, msg: { type: 'string' },
+    data: { type: 'object', required: ['id', 'label'], properties: { id: { type: 'integer' }, label: { type: 'string' } } },
+  });
+  for (const [name, status] of [['DefaultApi', '200'], ['DataApi', '201']]) {
+    const response = api.analyze(route(name), [], 'webman');
+    assert.equal(response.notes, undefined);
+    assert.equal(response.responses[0].status, status);
+    assert.deepEqual(response.responses[0].schema.properties.data, { type: 'object' });
+  }
+});
+
+test('Webman 对不唯一、被遮蔽、动态或不能绑定的包装保留待确认', () => {
+  const helper = `function wrap($v = []) { return json(['data' => $v]); }`;
+  for (const [definition, prefix, call] of [
+    [helper + helper, '', 'wrap()'],
+    [helper, 'namespace X; function wrap() {}', 'wrap()'],
+    [helper, 'namespace X; use function Other\\wrap;', 'wrap()'],
+    ['function wrap() { return wrap(); }', '', 'wrap()'],
+    ['function wrap() { if (flag()) return json([]); return null; }', '', 'wrap()'],
+    [helper, '', 'wrap(...$args)'], [helper, '', 'wrap(unknown: 1)'],
+    [helper, '', 'wrap(fetch())'], [helper, '', '$this->wrap()'],
+  ]) {
+    const api = index({ 'functions.php': definition, 'api.php': prefix + ' class Api { function run() { return ' + call + '; } }' });
+    const result = api.analyze(route('Api'), [], 'webman');
+    assert.ok(result.notes?.length, call);
+  }
+});
+
+test('无法识别的分支逐行提示，下载不推断为 JSON', () => {
+  const api = index({ 'api.php': `class Api { function run() {
+    if (ready()) return response()->download($path);
+    return $this->other();
+  } }` });
+  const result = api.analyze(route('Api'), [], 'webman');
+  assert.deepEqual(result.responses, []);
+  assert.match(result.notes[0], /第 3 行.*下载文件/);
+  assert.match(result.notes[1], /第 4 行.*返回格式/);
+});
