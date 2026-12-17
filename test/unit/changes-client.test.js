@@ -36,6 +36,26 @@ function setup(items, methods = {}) {
   return { model, calls, data, get view() { return view; } };
 }
 
+test('待确认页手动勾选可同步项，刷新保留勾选，取消后不再提交', async () => {
+  const manual = { ...row('POST /image', 'uncertain'), canSync: true };
+  const blocked = row('GET /conflict', 'uncertain');
+  const app = setup([manual, blocked], { changePrepare: () => ({ ok: false, code: 'PLAN_CHANGED' }) });
+  await app.model.list({ kind: 'uncertain' });
+  assert.equal(app.view.selection.size, 0);
+  assert.deepEqual(pageItems(app.view), [manual]);
+  app.model.choose(app.view.items, true);
+  await app.model.list({}, true);
+  assert.deepEqual([...app.view.selection.keys()], [manual.id]);
+  await app.model.submit('sync');
+  const requests = app.calls.filter(([name]) => name === 'changePrepare');
+  assert.equal(requests.length, 1);
+  assert.deepEqual([...requests[0][1].selected].map((item) => item.id), [manual.id]);
+  app.model.choose([manual], false);
+  const count = app.calls.length;
+  await app.model.submit('sync');
+  assert.equal(app.calls.length, count);
+});
+
 test('同路径仅占一行，方法过滤、选择和取消仍使用准确的操作 ID', async () => {
   const rows = ['GET', 'POST', 'PATCH'].map((method) => ({ ...row(method + ' /orders'), path: '/orders', method }));
   const app = setup(rows);

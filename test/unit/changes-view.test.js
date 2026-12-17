@@ -25,6 +25,23 @@ function fixture(endpoints, old = []) {
   return { scan, config, baseline, identity: { key: 'scope', branch: 'main' } };
 }
 
+test('人工确认不能绕过范围、路由唯一性和远端结果校验', () => {
+  const item = route('/review', { reviewable: true, confidence: 'uncertain' });
+  const data = fixture([item]);
+  const current = () => buildView(data).byId.get(item.id);
+  assert.ok(current().canSync);
+  data.scan.sourceComplete = false;
+  assert.equal(current().canSync, false);
+  data.scan.sourceComplete = true;
+  data.scan.endpoints.push(item);
+  assert.equal(current().canSync, false);
+  data.scan.endpoints.pop();
+  data.baseline.attempts[item.id] = { code: 'REMOTE_MISMATCH' };
+  assert.equal(current().canSync, false);
+  data.baseline.attempts[item.id] = { code: 'UNCONFIRMED_BATCH' };
+  assert.ok(current().canRetryVerified && !current().canSync);
+});
+
 test('只读列表分页搜索覆盖全部状态，日常清单排除已同步和待首次发布', () => {
   const initial = Array.from({ length: 21 }, (_, i) => route(`/item/${i}`, { summary: `商品 ${i}` }));
   const state = fixture([...initial, route('/new')], initial);

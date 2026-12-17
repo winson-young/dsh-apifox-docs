@@ -142,7 +142,7 @@ test('损坏、未知版本、错误结构读取警告，明确重建时不备�
 test('超限文件可显式重置，无文件的重复清理结果一致', async (t) => {
   const options = await fixture(t);
   await mkdir(options.directory, { recursive: true });
-  const size = 8 * 1024 * 1024 + 1;
+  const size = 16 * 1024 * 1024 + 1;
   await writeFile(options.file, Buffer.alloc(size, 46));
   assert.match((await readBaseline(identity, options)).warning, /大小上限/);
   await withBaseline(identity, options, async ({ baseline, warning, clear }) => {
@@ -168,7 +168,7 @@ test('拒绝过大或含敏感值的候选并保留提交前的文件', async (t
     (b) => { b.endpoints[endpointId].contract.raw = 'rawSource'; },
     (b) => { b.endpoints[endpointId].contract.params[0].schema.example = { fullBody: 'sample' }; },
     (b) => { b.endpoints[endpointId].contract.params[0].schema.EXAMPLE = 'visible sample'; },
-    (b) => { b.endpoints[endpointId].contract.params[0].schema.description = 'x'.repeat(8 * 1024 * 1024); },
+    (b) => { b.endpoints[endpointId].contract.params[0].schema.description = 'x'.repeat(16 * 1024 * 1024); },
     (b) => { b.meta.initialized = 'yes'; },
     (b) => { b.meta.hasPublished = 'no'; },
     (b) => { b.meta.initialIds = [endpointId, endpointId]; },
@@ -177,7 +177,7 @@ test('拒绝过大或含敏感值的候选并保留提交前的文件', async (t
     (b) => { b.ignores[endpointId] = { fingerprint: 'abc', ignoredAt: 'yesterday' }; },
     (b) => { b.attempts[endpointId] = { fingerprint: 'abc', at: b.createdAt, code: 'raw error details' }; },
     (b) => { delete b.ignores; },
-    (b) => { b.endpoints = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => ['GET /' + i, endpoint])); },
+    (b) => { b.endpoints = Object.fromEntries(Array.from({ length: 10001 }, (_, i) => ['GET /' + i, endpoint])); },
   ];
   for (const mutate of invalid) {
     const next = sample();
@@ -188,11 +188,11 @@ test('拒绝过大或含敏感值的候选并保留提交前的文件', async (t
   assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
 });
 
-test('支持 5000 个简短端点以及实际指纹索引的嵌套形状', async (t) => {
+test('支持 10000 个简短端点以及实际指纹索引的嵌套形状', async (t) => {
   const options = await fixture(t);
   const baseline = sample();
   const entry = { fingerprint: '01', contract: {} };
-  baseline.endpoints = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => ['GET /' + i, entry]));
+  baseline.endpoints = Object.fromEntries(Array.from({ length: 10000 }, (_, i) => ['GET /' + i, entry]));
   let schema = { type: 'string' };
   for (let i = 0; i < 50; i++) schema = { properties: [['field', schema]] };
   baseline.endpoints['GET /0'] = { ...entry, contract: { responses: [{ status: '200', schema }] } };

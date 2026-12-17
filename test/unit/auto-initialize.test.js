@@ -30,6 +30,16 @@ async function fixture(t) {
   };
 }
 
+test('仅有人工可确认接口时允许初始化，不纳入首次发布', async (t) => {
+  const p = await fixture(t);
+  const scan = await scanProject({ workspace: p.workspace, root: p.root, withBaselineCoverage: true });
+  scan.endpoints = scan.endpoints.filter((item) => item.reviewable);
+  assert.ok(scan.endpoints.length);
+  const result = await p.init({ scanShared: async () => scan });
+  assert.ok(result.counts.uncertain > 0);
+  assert.equal(result.counts.unpublished, 0);
+});
+
 test('共享快照用于首次初始化，已建基准不再请求解析，错目录或分支不落盘', async (t) => {
   const p = await fixture(t);
   const scan = await scanProject({ workspace: p.workspace, root: p.root, withBaselineCoverage: true });

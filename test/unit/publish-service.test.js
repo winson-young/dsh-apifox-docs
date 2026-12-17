@@ -64,6 +64,47 @@ async function detail(call, { revision, scopeKey, job }) {
   return result.operation;
 }
 
+test('待确认项只按人工勾选上传，重复路由不可选，成功后契约变化重新待确认', async (t) => {
+  const sent = [];
+  const { call, status, cwd } = await fixture(t, (_, req) => {
+    sent.push(JSON.parse(JSON.parse(req.body).input).paths);
+    return 1;
+  });
+  const { revision, scopeKey } = await status();
+  const request = (name, args = {}) => call(name, { revision, scopeKey, ...args });
+  const list = () => request('changeList', { kind: 'uncertain', refresh: true });
+  const route = join(cwd, 'api/config/route.php');
+  await appendFile(route, "\nRoute::get('/v2/assets', [AssetController::class, 'index']);\n");
+  const before = await list();
+  const group = before.items.find((item) => item.path === '/v2/assets');
+  const [blocked, selected] = [group, ...group.variants];
+  assert.equal(blocked.canSync, false);
+  assert.ok(selected.canSync && !selected.canIgnore);
+  assert.equal(before.safeSelection.length, 0);
+  const prepare = (item) => request('changePrepare', { expectedVersion: before.version, action: 'sync',
+    selected: [{ id: item.id, version: item.version }] });
+  assert.equal((await prepare(blocked)).code, 'PLAN_CHANGED');
+  const { plan } = await prepare(selected);
+  assert.equal(plan.summary.uncertain, 1);
+  assert.equal(sent.length, 0);
+  const result = await request('changeCommit', { expectedVersion: before.version, planId: plan.planId });
+  assert.ok(result.ok, JSON.stringify(result));
+  await until(status, (s) => s.job?.phase && s.job.phase !== 'running');
+  assert.equal((await status()).job.phase, 'completed');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(Object.keys(sent[0]), ['/v2/assets']);
+  assert.equal(sent[0]['/v2/assets'].post['x-dsh-confidence'], 'uncertain');
+  assert.equal(sent[0]['/v2/assets'].get, undefined);
+  const synced = await request('changeList', { kind: 'synced', refresh: true });
+  assert.deepEqual(synced.items.map((item) => item.id), [selected.id]);
+  const file = join(cwd, 'api/app/controller/AssetController.php');
+  await writeFile(file, (await readFile(file, 'utf8')).replace("'created' => true", "'created' => true, 'updated' => true"));
+  const changed = await list();
+  const operations = changed.items.flatMap((item) => [item, ...(item.variants ?? [])]);
+  assert.ok(operations.some((row) => row.id === selected.id && row.canSync && row.kind === 'uncertain'));
+  assert.ok(operations.some((row) => row.id === blocked.id && !row.canSync));
+});
+
 test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
   const { call, cwd, requests, status } = await fixture(t, () => 2);
   const { plan } = await call('publishPlan');
