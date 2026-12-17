@@ -18,6 +18,14 @@ async function tempHome(t) {
   return home;
 }
 
+test('同路径有任一方法待确认时只算一个待确认接口，仍保留所有操作', async () => {
+  const endpoints = ['GET /a', 'POST /a', 'PATCH /a', 'GET /b'].map((id, i) => ({ id,
+    confidence: i === 1 || i === 2 ? 'uncertain' : 'certain' }));
+  const result = await formatScan({ endpoints, diagnostics: [] });
+  assert.deepEqual(result.summary, { total: 2, uncertain: 1, certain: 1, diagnostics: 0, operations: 4 });
+  assert.equal(result.endpoints.length, 4);
+});
+
 test('长结果导出完整 JSON，工具摘要限制为 4 KiB', async (t) => {
   const storageHome = await tempHome(t);
   const endpoints = Array.from({ length: 35 }, (_, index) => ({

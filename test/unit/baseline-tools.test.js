@@ -14,7 +14,7 @@ import { scanProject } from '../../lib/scan.js';
 
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 const routes = { thinkphp: 'route/app.php', laravel: 'routes/api.php', webman: 'config/route.php' };
-const expectedCertain = { thinkphp: 6, laravel: 9, webman: 6 };
+const expectedCertain = { thinkphp: 3, laravel: 4, webman: 3 };
 const examples = {
   thinkphp: "Route::get('extra', 'Catalog/summary');",
   laravel: "Route::get('extra', [ReportController::class, 'overview']);",
@@ -58,7 +58,7 @@ for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel:
   test(label + ' 在无 Git 项目中建立静态基线和报告新增', async (t) => {
     const project = await fixture(t, framework);
     assert.equal((await project.status()).exists, false);
-    const expected = JSON.parse(await readFile(join(project.root, 'expected.json'), 'utf8'));
+    const expectedUncertain = { thinkphp: 2, laravel: 1, webman: 2 };
     const first = await project.diff({ includeUncertain: true });
     assert.equal(first.ok, true, JSON.stringify(first));
     assert.equal(first.initialized, true);
@@ -67,7 +67,7 @@ for (const [framework, label] of Object.entries({ thinkphp: 'ThinkPHP', laravel:
     assert.equal(first.baseline.mode, 'path');
     assert.equal(first.baseline.counts.unpublished, expectedCertain[framework]);
     assert.equal(first.baseline.counts.synced, 0);
-    assert.equal(first.summary.uncertain, expected.endpoints.length - expectedCertain[framework]);
+    assert.equal(first.summary.uncertain, expectedUncertain[framework]);
     const uncertainty = await project.diff({ includeUncertain: true });
     assert.equal(uncertainty.changes.length, first.summary.uncertain);
     assert.ok(uncertainty.changes.every(({ kind }) => kind === 'uncertain'));
@@ -246,7 +246,7 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
   const identity = await resolveBaselineIdentity(project.root, config);
   const opts = { storageHome: project.storageHome };
   const first = await project.diff();
-  assert.equal(first.baseline.counts.unpublished, 9);
+  assert.equal(first.baseline.counts.unpublished, 4);
   const ids = await withBaseline(identity, opts, async ({ baseline, save }) => {
     const keys = Object.keys(baseline.endpoints);
     const confirmed = keys.find((id) => id.endsWith('/overview'));
@@ -273,13 +273,13 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
   assert.equal(rebuilt.baseline.counts.synced, 1);
   assert.equal(rebuilt.baseline.counts.failed, 1);
   assert.equal(rebuilt.baseline.counts.ignored, 1);
-  assert.equal(rebuilt.baseline.counts.pending, 7);
-  assert.equal(rebuilt.baseline.counts.unpublished, 5);
+  assert.equal(rebuilt.baseline.counts.pending, 4);
+  assert.equal(rebuilt.baseline.counts.unpublished, 3);
   assert.deepEqual(rebuilt.changes.map(({ id }) => id), [ids.confirmed, ids.failed].sort());
   await writeFile(project.route, project.source + '\n' + examples.laravel);
   const watched = await inspectWatchDiff(project.root, config, opts);
   assert.equal(watched.counts.synced, 2);
-  assert.equal(watched.counts.unpublished, 5);
+  assert.equal(watched.counts.unpublished, 3);
   assert.equal(watched.summary.added, 1);
   assert.equal((await project.diff()).summary.added, 1);
 });

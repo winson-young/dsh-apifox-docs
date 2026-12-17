@@ -36,6 +36,22 @@ function setup(items, methods = {}) {
   return { model, calls, data, get view() { return view; } };
 }
 
+test('同路径仅占一行，方法过滤、选择和取消仍使用准确的操作 ID', async () => {
+  const rows = ['GET', 'POST', 'PATCH'].map((method) => ({ ...row(method + ' /orders'), path: '/orders', method }));
+  const app = setup(rows);
+  await app.model.list();
+  assert.equal(app.view.total, 1);
+  assert.equal(app.view.items.length, 3);
+  assert.equal(app.view.selection.size, 3);
+  app.model.choose(app.view.items, false);
+  assert.equal(app.view.selection.size, 0);
+  await app.model.list({ methods: ['POST'] });
+  app.model.choose(app.view.items, true);
+  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
+  await app.model.list({ methods: [] });
+  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
+});
+
 test('ordinary select-page includes safe additions and edits only', async () => {
   const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
   const app = setup(rows);

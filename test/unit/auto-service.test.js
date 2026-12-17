@@ -53,8 +53,8 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const state = await until(status, (s) => s.phase === 'ready');
   assert.equal(state.code, 'WATCH_DISABLED');
   assert.equal(state.root, 'api');
-  assert.equal(state.counts.unpublished, 9);
-  assert.equal(state.counts.pending, 9);
+  assert.equal(state.counts.unpublished, 4);
+  assert.equal(state.counts.pending, 4);
   assert.equal(state.counts.changed, 0);
   assert.equal(Object.hasOwn(state, 'pending'), false);
   assert.equal(state.counts.synced, 0);
@@ -228,7 +228,7 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
     assert.equal(scans.length, before + 1);
     assert.equal(service.snapshotFor('a'), scans.at(-1));
     assert.equal(service.autoStatus('a').scan, undefined);
-    assert.equal(service.autoStatus('a').counts.pending, 9);
+    assert.equal(service.autoStatus('a').counts.pending, 4);
   assert.equal(Object.hasOwn(service.autoStatus('a'), 'pending'), false);
   }
   const state = { counts: service.autoStatus('a').counts, watching: true };
@@ -241,7 +241,7 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
   publish(state, scans[0]);
   assert.equal(service.snapshotFor('a'), scans[0]);
   publish({ waiting: true, pending: 0 });
-  assert.equal(service.autoStatus('a').counts.pending, 9, '排队事件不能用其他字段覆盖统一计数');
+  assert.equal(service.autoStatus('a').counts.pending, 4, '排队事件不能用其他字段覆盖统一计数');
   publish(state, scans[1]);
   assert.equal(service.snapshotFor('a'), scans[1]);
   service.afterTool('a', '.', 'reset');

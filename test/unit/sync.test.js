@@ -113,7 +113,8 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
     assert.equal(JSON.parse(payload.input).openapi, '3.0.3');
   }
   const { baseline } = await baselineOf(home);
-  assert.equal(Object.keys(baseline.endpoints).length, initial.baseline.counts.unpublished);
+  assert.equal(Object.keys(baseline.endpoints).length, 6);
+  assert.equal(initial.baseline.counts.unpublished, 3);
   for (const id of [readId, listId]) {
     assert.equal(baseline.confirmations[id].fingerprint, baseline.endpoints[id].fingerprint);
     assert.ok(baseline.confirmations[id].confirmedAt);
@@ -131,13 +132,13 @@ test('首次只上传部分接口，首发前新建的未选项仍待首次发�
     storageHome, scan, fetchImpl: async () => respond(200, success()),
   });
   assert.equal(result.counts.synced, 1);
-  assert.equal(result.counts.unpublished, 6);
+  assert.equal(result.counts.unpublished, 4);
   assert.equal(result.counts.changed, 0);
   const after = route('/after');
   scan.endpoints.push(after);
   const diff = await runDiff({ root }, baselineConfig, execution, { storageHome, scanShared: async () => scan });
-  assert.equal(diff.counts.unpublished, 6);
-  assert.equal(diff.counts.pending, 7);
+  assert.equal(diff.counts.unpublished, 4);
+  assert.equal(diff.counts.pending, 5);
   assert.deepEqual(diff.changes.map((entry) => entry.id), [after.id]);
 });
 
@@ -180,8 +181,8 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
   const diff = await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   assert.equal(result.failedCount, 1);
   assert.equal(result.counts.failed, 1);
-  assert.equal(result.counts.unpublished, 4);
-  assert.equal(result.counts.pending, 5);
+  assert.equal(result.counts.unpublished, 2);
+  assert.equal(result.counts.pending, 3);
   assert.deepEqual(result.counts, diff.counts);
 });
 

@@ -49,7 +49,24 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   }
 });
 
-test('300 项按三种排序逐页读取，游标绑定筛选、作用域和版本，跨页选择只保留有效项', () => {
+test('同一条路径的变更合计、待确认和选择权限按各自范围计算', () => {
+  const ops = ['GET', 'POST', 'PATCH', 'DELETE'].map((method) => route('/a', {}, method));
+  const state = fixture(ops);
+  ops[2].confidence = 'uncertain';
+  state.baseline.confirmations[ops[3].id] = snapshot({ ...ops[3], summary: '旧版' });
+  const view = buildView(state);
+  const result = listView(view);
+  assert.equal(result.total, 1);
+  assert.equal(result.allCount, 1);
+  for (const key of ['total', 'added', 'modified', 'changed', 'pending', 'safe', 'uncertain']) assert.equal(result.counts[key], 1, key);
+  assert.equal(view.operationCounts.added, 2);
+  assert.equal(result.safeSelection.length, 3);
+  assert.ok(result.safeSelection.every((row) => row.id !== ops[2].id));
+  assert.equal(listView(view, { kind: 'uncertain' }).items[0].id, ops[2].id);
+  assert.equal(catalog(view, { methods: ['post'] }).items[0].variants, undefined);
+});
+
+test('300 个方法合为 150 个路径，三种排序均整组翻页，跨页选择只保留有效项', () => {
   const endpoints = Array.from({ length: 300 }, (_, i) => route('/商品/' + (i >> 1), {}, i % 2 ? 'GET' : 'POST'));
   const state = fixture(endpoints);
   const [a, b] = endpoints;
@@ -61,14 +78,16 @@ test('300 项按三种排序逐页读取，游标绑定筛选、作用域和版�
     do {
       const page = catalog(view, { sort, cursor, limit: 50 });
       assert.equal(page.items.length, 50);
-      ids.push(...page.items.map((row) => row.id));
+      assert.equal(page.total, 150);
+      assert.ok(page.items.every((row) => row.variants.length === 1 && row.path === row.variants[0].path && !row.variants[0].canSync));
+      ids.push(...page.items.flatMap((row) => [row.id, row.variants[0].id]));
       assert.ok(ids.length <= 300);
       cursor = page.nextCursor;
     } while (cursor);
     assert.equal(new Set(ids).size, 300);
     if (sort === 'path') assert.deepEqual(ids.slice(0, 2), [b.id, a.id]);
     if (sort === 'updated') assert.equal(ids[0], a.id);
-    if (sort === 'state') assert.equal(ids.at(-1), a.id);
+    if (sort === 'state') assert.deepEqual(ids.slice(0, 2), [b.id, a.id]);
   }
   const { nextCursor: cursor, safeSelection } = catalog(view);
   assert.equal(safeSelection.length, 300);

@@ -84,7 +84,7 @@ test('单个 PHP 子目录绑定一次，新开三个会话都继承同一绑定
   assert.equal(saved.binding.source, 'directory');
   assert.ok(saved.binding.revision);
   const baseline = await ready('first', 7);
-  assert.equal(baseline.counts.unpublished, 6);
+  assert.equal(baseline.counts.unpublished, 3);
   const files = await bindingFiles();
   assert.equal(files.length, 1);
   await Promise.all(['a', 'b', 'c'].map(async (id) => {
@@ -161,13 +161,13 @@ test('两个 PHP 子目录独立选根、计数和发布，工具显式 root 不
   const select = (id, root) => call(id, 'selectRoot', { candidateId: view.candidates.find((c) => c.root === root).id });
   const api = await bind('a', await select('a', 'api'), 7);
   assert.equal(api.binding.localRoot, 'api');
-  assert.equal((await ready('a', 7)).counts.unpublished, 6);
+  assert.equal((await ready('a', 7)).counts.unpublished, 3);
   assert.equal((await tool('a', 'status', { root: 'admin' })).projectId, null);
   const admin = await select('a', 'admin');
   assert.equal(admin.binding, null);
   const saved = await bind('a', admin, 8);
   assert.equal(saved.binding.localRoot, 'admin');
-  assert.equal((await ready('a', 8)).counts.unpublished, 9);
+  assert.equal((await ready('a', 8)).counts.unpublished, 4);
   const other = await call('b');
   assert.equal(other.candidateId, null);
   // 每次显式选根会改变会话版本，跨会话比较共享的目录版本。
@@ -186,7 +186,7 @@ test('两个 PHP 子目录独立选根、计数和发布，工具显式 root 不
   assert.equal((await tool('a', 'scan')).framework, 'laravel');
   assert.deepEqual((await call('a')).binding, saved.binding);
   assert.deepEqual((await select('a', 'api')).directoryBinding, api.directoryBinding);
-  assert.equal((await ready('a', 7)).counts.unpublished, 6);
+  assert.equal((await ready('a', 7)).counts.unpublished, 3);
 });
 
 test('解除后推荐上次使用的项目，历史按当前会话与目录隔离，重开后可查', async (t) => {
