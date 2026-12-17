@@ -49,7 +49,20 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   }
 });
 
-test('同一条路径的变更合计、待确认和选择权限按各自范围计算', () => {
+test('默认选择先排除不可同步的方法，再按 POST、GET、字母顺序选一个', () => {
+  const endpoints = [
+    route('/a', { confidence: 'uncertain' }, 'POST'), route('/a'), route('/a', {}, 'DELETE'),
+    route('/b', {}, 'PUT'), route('/b', {}, 'PATCH'),
+    route('/c'), route('/c', {}, 'POST'),
+  ];
+  const state = fixture(endpoints);
+  state.baseline.meta.hasPublished = true;
+  const view = buildView(state);
+  assert.deepEqual(view.safeSelection.map(({ id }) => id).sort(), ['GET /a', 'PATCH /b', 'POST /c']);
+  assert.equal(view.counts.safe, 3);
+});
+
+test('已有确认的路径只跟踪已同步方法的契约变化', () => {
   const ops = ['GET', 'POST', 'PATCH', 'DELETE'].map((method) => route('/a', {}, method));
   const state = fixture(ops);
   ops[2].confidence = 'uncertain';
@@ -58,19 +71,19 @@ test('同一条路径的变更合计、待确认和选择权限按各自范围�
   const result = listView(view);
   assert.equal(result.total, 1);
   assert.equal(result.allCount, 1);
-  for (const key of ['total', 'added', 'modified', 'changed', 'pending', 'safe', 'uncertain']) assert.equal(result.counts[key], 1, key);
-  assert.equal(view.operationCounts.added, 2);
-  assert.equal(result.safeSelection.length, 3);
-  assert.ok(result.safeSelection.every((row) => row.id !== ops[2].id));
-  assert.equal(listView(view, { kind: 'uncertain' }).items[0].id, ops[2].id);
-  assert.equal(catalog(view, { methods: ['post'] }).items[0].variants, undefined);
+  for (const key of ['total', 'modified', 'changed', 'pending', 'safe']) assert.equal(result.counts[key], 1, key);
+  assert.equal(view.operationCounts.added, 0);
+  assert.equal(result.counts.uncertain, 0);
+  assert.deepEqual(result.safeSelection.map((row) => row.id), [ops[3].id]);
+  assert.equal(catalog(view, { methods: ['post'] }).total, 0);
 });
 
 test('300 个方法合为 150 个路径，三种排序均整组翻页，跨页选择只保留有效项', () => {
   const endpoints = Array.from({ length: 300 }, (_, i) => route('/商品/' + (i >> 1), {}, i % 2 ? 'GET' : 'POST'));
   const state = fixture(endpoints);
   const [a, b] = endpoints;
-  state.baseline.confirmations[a.id] = { ...snapshot(route(a.path, { summary: '旧值' }, a.method)), confirmedAt: when };
+  state.baseline.meta.hasPublished = true;
+  a.updatedAt = when;
   const view = buildView(state);
   for (const sort of ['path', 'state', 'updated']) {
     let cursor;
@@ -90,7 +103,8 @@ test('300 个方法合为 150 个路径，三种排序均整组翻页，跨页�
     if (sort === 'state') assert.deepEqual(ids.slice(0, 2), [b.id, a.id]);
   }
   const { nextCursor: cursor, safeSelection } = catalog(view);
-  assert.equal(safeSelection.length, 300);
+  assert.equal(safeSelection.length, 150);
+  assert.ok(safeSelection.every(({ id }) => id.startsWith('POST ')));
   const selected = [safeSelection[0], safeSelection.at(-1)];
   assert.equal(catalog(view, { cursor, selected }).validSelected.length, 2);
   for (const args of [{ scopeKey: 'other' }, { cursor, query: 'new' }, { cursor, sort: 'state' }]) {

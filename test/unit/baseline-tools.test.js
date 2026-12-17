@@ -248,7 +248,7 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
   const first = await project.diff();
   assert.equal(first.baseline.counts.unpublished, 4);
   const ids = await withBaseline(identity, opts, async ({ baseline, save }) => {
-    const keys = Object.keys(baseline.endpoints);
+    const keys = [...new Map(Object.entries(baseline.endpoints).map(([id, entry]) => [entry.contract.path, id])).values()];
     const confirmed = keys.find((id) => id.endsWith('/overview'));
     const [unchanged, failed, ignored] = keys.filter((id) => id !== confirmed);
     for (const id of [confirmed, unchanged]) {
@@ -273,13 +273,13 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
   assert.equal(rebuilt.baseline.counts.synced, 1);
   assert.equal(rebuilt.baseline.counts.failed, 1);
   assert.equal(rebuilt.baseline.counts.ignored, 1);
-  assert.equal(rebuilt.baseline.counts.pending, 4);
-  assert.equal(rebuilt.baseline.counts.unpublished, 3);
+  assert.equal(rebuilt.baseline.counts.pending, 2);
+  assert.equal(rebuilt.baseline.counts.unpublished, 0);
   assert.deepEqual(rebuilt.changes.map(({ id }) => id), [ids.confirmed, ids.failed].sort());
   await writeFile(project.route, project.source + '\n' + examples.laravel);
   const watched = await inspectWatchDiff(project.root, config, opts);
   assert.equal(watched.counts.synced, 2);
-  assert.equal(watched.counts.unpublished, 3);
+  assert.equal(watched.counts.unpublished, 0);
   assert.equal(watched.summary.added, 1);
   assert.equal((await project.diff()).summary.added, 1);
 });

@@ -65,6 +65,19 @@ test('跨页默认选择仅新增与修改，排除八类状态，显式取消�
   assert.equal(launch.mock.callCount(), 0);
 });
 
+test('同路径默认选择 POST，手动选择 GET 有效，同时提交两种方法时整次拒绝', async (t) => {
+  const { call, endpoints, launch } = await fixture(t);
+  endpoints.push({ ...route('/added'), id: 'POST /added', method: 'POST' });
+  const { items, safeSelection, version } = await call('changeList', { kind: 'added', refresh: true });
+  assert.deepEqual(safeSelection.map(({ id }) => id), ['POST /added', 'GET /modified']);
+  const [get] = items;
+  const [post] = get.variants;
+  const sync = selected => call('changePrepare', { action: 'sync', selected, expectedVersion: version });
+  assert.deepEqual((await sync([get])).plan.ids, ['GET /added']);
+  assert.equal((await sync([get, { ...post, path: '/fake' }, safeSelection[1]])).code, 'INVALID_TARGET');
+  assert.equal(launch.mock.callCount(), 0);
+});
+
 test('首次项仅显式加入，删除不能混入同步，重复选择和越权操作不可准备', async (t) => {
   const { call, prepare, launch } = await fixture(t);
   const { items: [initial] } = await call('changeList', { kind: 'unpublished' });

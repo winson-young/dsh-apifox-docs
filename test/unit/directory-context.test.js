@@ -34,7 +34,7 @@ async function fixture(t, { multi = false } = {}) {
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), join(cwd, 'api'), { recursive: true });
   if (multi) await cp(new URL('../fixtures/laravel-basic/', import.meta.url), join(cwd, 'admin'), { recursive: true });
   const load = () => registerHost(ctx, { accessToken: 'fixture-only', watch: false }, {
-    storageHome, syncOptions: { fetchImpl },
+    storageHome, inventoryReader: null, syncOptions: { fetchImpl },
     listProjects: async () => ({ projects: [{ id: 7, name: '商城' }, { id: 8, name: '后台' }] }),
   });
   load();
@@ -136,7 +136,7 @@ test('另一会话清除目录后旧计划失效，重绑同一项目也不接�
   assert.deepEqual(other.binding, saved.binding);
   await ready('b', 7);
   const { plan } = await call('a', 'publishPlan', { projectId: 7 });
-  assert.equal(plan.total, 6);
+  assert.equal(plan.total, 3);
   const cleared = await bind('b', other, null);
   assert.equal(cleared.bindingSaved, true);
   assert.equal(cleared.binding, null);
@@ -173,7 +173,7 @@ test('两个 PHP 子目录独立选根、计数和发布，工具显式 root 不
   // 每次显式选根会改变会话版本，跨会话比较共享的目录版本。
   assert.deepEqual((await select('b', 'api')).directoryBinding, api.directoryBinding);
   await ready('b', 7);
-  for (const [id, projectId, root, total] of [['a', 8, 'admin', 9], ['b', 7, 'api', 6]]) {
+  for (const [id, projectId, root, total] of [['a', 8, 'admin', 4], ['b', 7, 'api', 3]]) {
     const { plan } = await call(id, 'publishPlan', { projectId });
     assert.deepEqual([plan.projectId, plan.root, plan.total], [projectId, root, total]);
   }

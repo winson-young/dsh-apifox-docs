@@ -40,6 +40,23 @@ async function baselineOf(home) {
   return { identity, baseline };
 }
 
+test('直接同步按实际目标检查其他方法，预演不读远端', async t => {
+  const storageHome = await tempHome(t);
+  let reads = 0, uploads = 0;
+  const destinations = [];
+  const options = { storageHome, inventoryReader: async target => {
+    reads++;
+    destinations.push([target.branchId, target.moduleId]);
+    return new Map([['PUT /v2/assets/{id}', null]]);
+  }, fetchImpl: async () => { uploads++; return respond(200, success()); } };
+  const args = { root, endpointIds: [readId], branchId: 17, moduleId: 18, confirm: true };
+  assert.equal((await runSync({ ...args, dryRun: true }, config, execution, options)).ok, true);
+  assert.equal(reads, 0);
+  assert.equal((await runSync(args, config, execution, options)).code, 'PLAN_CHANGED');
+  assert.deepEqual(destinations, [[17, 18]]);
+  assert.equal(uploads, 0);
+});
+
 test('dryRun 只生成与校验，不访问网络', async (t) => {
   const home = await tempHome(t);
   let calls = 0;
@@ -132,14 +149,113 @@ test('首次只上传部分接口，首发前新建的未选项仍待首次发�
     storageHome, scan, fetchImpl: async () => respond(200, success()),
   });
   assert.equal(result.counts.synced, 1);
-  assert.equal(result.counts.unpublished, 4);
+  assert.equal(result.counts.unpublished, 3);
   assert.equal(result.counts.changed, 0);
   const after = route('/after');
   scan.endpoints.push(after);
   const diff = await runDiff({ root }, baselineConfig, execution, { storageHome, scanShared: async () => scan });
-  assert.equal(diff.counts.unpublished, 4);
-  assert.equal(diff.counts.pending, 5);
+  assert.equal(diff.counts.unpublished, 3);
+  assert.equal(diff.counts.pending, 4);
   assert.deepEqual(diff.changes.map((entry) => entry.id), [after.id]);
+});
+
+async function multiMethodScan() {
+  const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
+  scan.endpoints.find(({ id }) => id === 'POST /v2/assets').confidence = 'certain';
+  return scan;
+}
+
+test('同路径多方法整次拒绝，预演和拆批均不能绕过', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const fetchImpl = t.mock.fn();
+  const args = { root, endpointIds: [readId, listId, 'POST /v2/assets'], confirm: true };
+  for (const dryRun of [true, false]) {
+    const result = await runSync({ ...args, dryRun }, config, execution, { storageHome, scan, fetchImpl, batchSize: 1 });
+    assert.equal(result.code, 'INVALID_ENDPOINT_IDS');
+    assert.match(result.message, /同一路径/);
+  }
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+});
+
+test('直接同步拒绝另一方法，保留已确认方法的契约更新', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const fetchImpl = t.mock.fn(async () => respond(200, success()));
+  const send = (endpointIds) => runSync({ root, endpointIds, confirm: true }, config, execution, {
+    storageHome, scan, fetchImpl, batchSize: 1,
+  });
+  assert.ok((await send([listId])).ok);
+  const blocked = await send([readId, 'POST /v2/assets']);
+  assert.equal(blocked.code, 'PLAN_CHANGED');
+  assert.deepEqual(blocked.conflicts, ['POST /v2/assets']);
+  assert.equal(fetchImpl.mock.callCount(), 1);
+  scan.endpoints.find(({ id }) => id === listId).summary = '新说明';
+  assert.ok((await send([listId])).ok);
+  assert.equal(fetchImpl.mock.callCount(), 2);
+  const { baseline } = await baselineOf(storageHome);
+  assert.deepEqual(Object.keys(baseline.confirmations), [listId]);
+  assert.deepEqual(baseline.attempts, {});
+});
+
+test('远端观察到其他方法时拦截直接上传，远端已确认缺失后可补同步', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  await runDiff({ root }, baselineConfig, execution, { storageHome });
+  const { identity } = await baselineOf(storageHome);
+  const observe = (remoteMissing) => withBaseline(identity, { storageHome }, ({ baseline, save }) => {
+    const { fingerprint, contract } = baseline.endpoints[listId];
+    baseline.confirmations[listId] = { fingerprint, contract, confirmedAt: baseline.createdAt,
+      observedRemote: true, remoteIdKey: 'POST /v2/assets', ...(remoteMissing && { remoteMissing }) };
+    return save(baseline);
+  });
+  const fetchImpl = t.mock.fn(async () => respond(200, success()));
+  const send = () => runSync({ root, endpointIds: [listId], confirm: true }, config, execution, { storageHome, scan, fetchImpl });
+  await observe(false);
+  assert.equal((await send()).code, 'PLAN_CHANGED');
+  assert.equal(fetchImpl.mock.callCount(), 0);
+  await observe(true);
+  assert.ok((await send()).ok);
+  assert.equal(fetchImpl.mock.callCount(), 1);
+  assert.equal((await baselineOf(storageHome)).baseline.confirmations[listId].remoteIdKey, undefined);
+});
+
+test('同路径另一方法的未知结果不能通过单项核实绕过', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const fetchImpl = t.mock.fn(async () => { throw new Error('timeout'); });
+  await runSync({ root, endpointIds: [listId], confirm: true }, config, execution, { storageHome, fetchImpl });
+  const { baseline: expectedBaseline } = await baselineOf(storageHome);
+  const args = { root, endpointIds: ['POST /v2/assets'], confirm: true };
+  for (const options of [{}, { expectedBaseline, verifiedRemote: true }]) {
+    const result = await runSync(args, config, execution, { storageHome, scan, fetchImpl, ...options });
+    assert.equal(result.code, 'UNCONFIRMED_BATCH');
+    assert.deepEqual(result.conflicts, args.endpointIds);
+  }
+  assert.equal(fetchImpl.mock.callCount(), 1);
+});
+
+test('发送前重查兄弟方法的确认，首批之后也不能创建第二个方法', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  await runDiff({ root }, baselineConfig, execution, { storageHome });
+  const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
+  const fetchImpl = t.mock.fn(async () => respond(200, success()));
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+    storageHome, identity, expectedBaseline, fetchImpl, batchSize: 1,
+    beforeBatch: ({ index }) => index === 2 && withBaseline(identity, { storageHome }, ({ baseline, save }) => {
+      const id = 'POST /v2/assets';
+      const { fingerprint, contract } = fingerprintEndpoint(scan.endpoints.find(item => item.id === id));
+      baseline.confirmations[id] = { fingerprint, contract, confirmedAt: baseline.createdAt };
+      return save(baseline);
+    }),
+  });
+  assert.equal(result.code, 'PLAN_CHANGED');
+  assert.deepEqual(result.conflicts, [listId]);
+  assert.equal(fetchImpl.mock.callCount(), 1);
+  assert.equal(result.succeededCount, 1);
+  assert.deepEqual((await baselineOf(storageHome)).baseline.attempts, {});
 });
 
 test('重复路由不能通过显式工具确认绕过不确定状态', async (t) => {
@@ -181,8 +297,8 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
   const diff = await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   assert.equal(result.failedCount, 1);
   assert.equal(result.counts.failed, 1);
-  assert.equal(result.counts.unpublished, 2);
-  assert.equal(result.counts.pending, 3);
+  assert.equal(result.counts.unpublished, 1);
+  assert.equal(result.counts.pending, 2);
   assert.deepEqual(result.counts, diff.counts);
 });
 

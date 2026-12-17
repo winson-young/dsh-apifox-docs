@@ -893,10 +893,121 @@ test('成功上传只保留一行结果，不重复展示明细或取消入口',
   assert.ok(button(view, '查看并处理 4 项'));
 });
 
+test('首次上传按方法数汇总目录，远端核对不可用时保留本地预览', async (t) => {
+  let remoteCheck = 'unavailable';
+  const panel = await localPanel(t, {
+    autoStatus: () => ({ ...ready, remoteCheck }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, remoteCheck: 'unavailable',
+      folders: [{ path: '商店/订单', count: 2 }], total: 3, pathTotal: 2 } }),
+  }, 'zh');
+  const warning = '未能核对 Apifox 远端接口，当前显示本地结果。';
+  assert.ok(hasText(panel.view(), warning));
+  remoteCheck = 'checked';
+  await panel.tick();
+  assert.equal(hasText(panel.view(), warning), false);
+  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  await setImmediate();
+  const preview = panel.view();
+  assert.ok(hasText(preview, warning));
+  assert.ok(hasText(preview, '商店/订单'));
+  assert.ok(hasText(preview, '2 个方法'));
+  assert.ok(hasText(preview, '按现有导入规则分配目录'));
+  assert.ok(hasText(preview, '1 个方法'));
+  assert.ok(button(preview, '确认上传'));
+  assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
+});
+
+test('首次上传可一次修改多条路径，仅允许确认重新预览的方法和目录', async (t) => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ choices }) => ({ ok: true, plan: { ...initialPlan, planId: choices ? 'plan2' : 'plan1',
+      targetEndpointFolderId: undefined, folders: [{ path: choices ? '新目录' : '旧目录', count: 2 }],
+      choices: ['/assets', '/users'].map((path, index) => ({ path, selected: choices?.[index] ?? 'POST ' + path,
+        options: ['GET ' + path, 'POST ' + path] })),
+    } }),
+    publishConfirm: () => ({ ok: true, job: running }),
+  }, 'zh');
+  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  await setImmediate();
+  const select = path => find(panel.view(), node => node.type === 'select' && node.props.value.endsWith(path));
+  const oldConfirm = button(panel.view(), '确认上传').props.onClick;
+  assert.ok(hasText(panel.view(), '旧目录'));
+  for (const path of ['/assets', '/users']) {
+    assert.equal(select(path).props.value, 'POST ' + path);
+    select(path).props.onChange({ target: { value: 'GET ' + path } });
+  }
+  oldConfirm();
+  await panel.tick();
+  assert.equal(button(panel.view(), '确认上传'), undefined);
+  assert.equal(hasText(panel.view(), '旧目录'), false);
+  button(panel.view(), '重新预览').props.onClick();
+  await setImmediate();
+  assert.deepEqual([...panel.calls.at(-1)[1].choices], ['GET /assets', 'GET /users']);
+  assert.equal(select('/assets').props.value, 'GET /assets');
+  assert.ok(hasText(panel.view(), '新目录'));
+  oldConfirm();
+  button(panel.view(), '确认上传').props.onClick();
+  await setImmediate();
+  assert.deepEqual(panel.calls.filter(([method]) => method === 'publishConfirm'),
+    [['publishConfirm', { ...target, planId: 'plan2' }]]);
+});
+
+test('重新预览断网时保留草稿，重试成功前旧确认始终无效', async (t) => {
+  let attempt = 0;
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ choices }) => {
+      if (++attempt === 2) throw new Error('offline');
+      if (attempt === 3) return { ok: false, code: 'NETWORK' };
+      return { ok: true, plan: { ...initialPlan, planId: 'plan' + attempt,
+        choices: [{ path: '/assets', selected: choices?.[0] ?? 'POST /assets', options: ['GET /assets', 'POST /assets'] }] } };
+    },
+    publishConfirm: () => ({ ok: true, job: running }),
+  }, 'zh');
+  assert.ok(hasText(panel.view(), 'Apifox 中同一路径已有任一方法，就算已同步。'));
+  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  await setImmediate();
+  const oldConfirm = button(panel.view(), '确认上传').props.onClick;
+  field(panel.view(), 'select').props.onChange({ target: { value: 'GET /assets' } });
+  for (let n = 0; n < 2; n++) {
+    button(panel.view(), '重新预览').props.onClick();
+    await setImmediate();
+    oldConfirm();
+    await panel.tick();
+    assert.ok(hasText(panel.view(), '重新预览失败，已保留方法选择。请检查连接后重试。'));
+    assert.equal(field(panel.view(), 'select').props.value, 'GET /assets');
+    assert.equal(button(panel.view(), '确认上传'), undefined);
+  }
+  button(panel.view(), '重新预览').props.onClick();
+  await setImmediate();
+  assert.deepEqual([...panel.calls.at(-1)[1].choices], ['GET /assets']);
+  oldConfirm();
+  button(panel.view(), '确认上传').props.onClick();
+  await setImmediate();
+  assert.deepEqual(panel.calls.filter(([method]) => method === 'publishConfirm'),
+    [['publishConfirm', { ...target, planId: 'plan4' }]]);
+});
+
+test('重试预览未返回所选方法时禁止确认', async (t) => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, retry: true,
+      choices: [{ path: '/assets', selected: 'POST /assets', options: ['GET /assets', 'POST /assets'] }] } }),
+  }, 'zh');
+  button(panel.view(), '预览上传重试').props.onClick();
+  await setImmediate();
+  field(panel.view(), 'select').props.onChange({ target: { value: 'GET /assets' } });
+  button(panel.view(), '重新预览').props.onClick();
+  await setImmediate();
+  assert.equal(panel.calls.at(-1)[1].retry, true);
+  assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
+  assert.equal(button(panel.view(), '确认上传'), undefined);
+});
+
 test('previews destination without publishing, consumes confirmation once and permits cancellation', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ready,
-    publishPlan: () => ({ ok: true, plan: initialPlan }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, folders: [{ path: '不应显示', count: 1 }] } }),
     publishConfirm: () => ({ ok: true, job: running }),
     publishCancel: () => ({ ok: true, job: { ...running, phase: 'cancelled' } }),
   }, 'zh');
@@ -909,6 +1020,8 @@ test('previews destination without publishing, consumes confirmation once and pe
     assert.ok(hasText(preview, value), value);
   }
   assert.equal(hasText(preview, '待首次发布'), false);
+  assert.equal(hasText(preview, '不应显示'), false);
+  assert.equal(hasText(preview, '按现有导入规则分配目录'), false);
   assert.equal(metric(preview, 'uploadTotal'), 2);
   assert.deepEqual(panel.calls.slice(2), [['publishPlan', { ...target, retry: false }], ['autoStatus', { sessionId: target.sessionId }]]);
   const confirm = button(panel.view(), '确认上传').props.onClick;

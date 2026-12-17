@@ -57,7 +57,8 @@ for (const [framework, readId, createId] of samples) {
     assert.equal(get.parameters.find(({ in: location }) => location === 'path').required, true);
     assert.ok(Object.values(get.responses).some((response) => response.content?.['application/json']));
     const post = api.paths[createId.slice(5)].post;
-    assert.equal(post.requestBody.content['application/json'].schema.type, 'object');
+    assert.deepEqual(Object.keys(post.requestBody.content), ['multipart/form-data']);
+    assert.equal(post.requestBody.content['multipart/form-data'].schema.type, 'object');
     assert.equal(Object.keys(api.paths).length, 2);
     assert.equal(validateOpenApi(api).valid, true);
     if (process.platform !== 'win32') assert.equal((await stat(file.file)).mode & 0o777, 0o600);

@@ -22,10 +22,14 @@ async function until(read, check) {
   assert.fail(JSON.stringify(state));
 }
 
-async function fixture(t, respond, remote) {
+async function fixture(t, respond, remote, inventoryReader = null, multiBatch = false) {
   const home = await mkdtemp(join(tmpdir(), 'auto-host-'));
   const cwd = join(home, 'workspace');
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), join(cwd, 'api'), { recursive: true });
+  if (multiBatch) {
+    const extra = [1, 2, 3].map(n => `Route::get('/extra${n}', [AssetController::class, 'index']);`);
+    await appendFile(join(cwd, 'api/config/route.php'), '\n' + extra.join('\n'));
+  }
   const cleanups = [];
   const events = new Map();
   const registered = new Map();
@@ -47,12 +51,12 @@ async function fixture(t, respond, remote) {
   let requests = 0;
   const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args }, new AbortController().signal, { principal: { kind: 'owner' } })).value;
   const status = () => call('autoStatus');
-  options.syncOptions = { batchSize: 2, fetchImpl: async (_, request) => {
+  options.syncOptions = { batchSize: multiBatch ? 2 : 1, fetchImpl: async (_, request) => {
     const count = await respond(++requests, request);
     if (typeof count !== 'number') return count;
     return { ok: true, status: 200, text: async () => JSON.stringify({ data: { counters: { endpointCreated: count }, errors: [] } }) };
   } };
-  registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote });
+  registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote, inventoryReader });
   assert.equal((await call('bind', { mode: 'directory', revision: null, projectId: 7, previousProjectId: null })).bindingSaved, true);
   await until(status, (s) => s.phase === 'ready');
   return { call, status, home, cwd, requests: () => requests };
@@ -63,6 +67,155 @@ async function detail(call, { revision, scopeKey, job }) {
   assert.ok(result.ok, JSON.stringify(result));
   return result.operation;
 }
+
+test('手动重扫按路径恢复远端缺失的接口，保留同步历史和三级目录，离线不改确认', async (t) => {
+  const path = '/v2/assets';
+  const folder = '商城/资产/图片';
+  const rows = new Map([['GET /v2/assets/sample', folder]]);
+  let offline = false, reads = 0;
+  const sent = [];
+  const { call, status } = await fixture(t, (_, req) => {
+    const { input, options } = JSON.parse(req.body);
+    assert.equal(options.updateFolderOfChangedEndpoint, false);
+    const paths = JSON.parse(input).paths;
+    sent.push(paths);
+    for (const [url, verbs] of Object.entries(paths)) {
+      for (const [method, op] of Object.entries(verbs)) rows.set(`${method.toUpperCase()} ${url}`, op['x-apifox-folder'] ?? null);
+    }
+    return Object.values(paths).reduce((n, verbs) => n + Object.keys(verbs).length, 0);
+  }, undefined, async config => {
+    assert.equal(config.projectId, 7);
+    reads++;
+    if (offline) throw new Error('offline');
+    return new Map(rows);
+  });
+  const { revision, scopeKey } = await status();
+  const request = (method, args = {}) => call(method, { revision, scopeKey, ...args });
+  const list = (kind, refresh = true) => request('changeList', { kind, refresh });
+  const all = data => data.items.flatMap(item => [item, ...(item.variants ?? [])]);
+  const prepare = (data, item) => request('changePrepare', { action: 'sync', expectedVersion: data.version,
+    selected: [{ id: item.id, version: item.version }] });
+  const commit = (data, plan) => request('changeCommit', { planId: plan.planId, expectedVersion: data.version });
+  const id = 'POST ' + path;
+  const before = await list('uncertain');
+  assert.equal(before.remoteCheck, 'checked');
+  const item = all(before).find(row => row.id === id);
+  assert.deepEqual(item.folder, { path: folder, source: 'prefix' });
+  const preview = await prepare(before, item);
+  assert.deepEqual(preview.plan.items[0].folder, item.folder);
+  rows.set('GET /v2/assets/sample', '别的目录');
+  assert.equal((await commit(before, preview.plan)).code, 'PLAN_CHANGED');
+  assert.equal(sent.length, 0);
+  rows.set('GET /v2/assets/sample', folder);
+  const { plan } = await prepare(before, item);
+  const upload = await commit(before, plan);
+  assert.ok(upload.ok, JSON.stringify(upload));
+  const done = await until(status, s => s.job?.phase === 'completed' && s.counts.synced === 1);
+  assert.equal(sent[0][path].post['x-apifox-folder'], folder);
+  const previous = reads;
+  rows.delete(id);
+  assert.equal(all(await list('synced', false))[0].id, id);
+  assert.equal(reads, previous);
+  offline = true;
+  const local = await list('synced');
+  assert.equal(local.remoteCheck, 'unavailable');
+  assert.equal(all(local)[0].id, id);
+  offline = false;
+  await call('checkNow', { revision });
+  await until(status, s => s.scan?.phase === 'idle' && s.remoteCheck === 'checked' && s.counts.synced === 0);
+  const missing = await list('uncertain', false);
+  const restored = all(missing).find(row => row.id === id);
+  assert.ok(restored.remoteMissing && restored.canSync);
+  assert.deepEqual(restored.folder, { path: folder, source: 'previous' });
+  const past = await detail(call, done);
+  assert.equal(past.status, 'success');
+  assert.equal(past.items[0].remoteMissing, true);
+  const retry = await prepare(missing, restored);
+  assert.equal(retry.plan.items[0].folder.source, 'previous');
+  assert.ok((await commit(missing, retry.plan)).ok);
+  await until(status, s => s.job?.phase === 'completed' && s.counts.synced === 1);
+  assert.equal(sent[1][path].post['x-apifox-folder'], folder);
+  assert.equal(all(await list('synced'))[0].remoteMissing, undefined);
+});
+
+test('首发排除远端已有的路径，保留多级目录，最后一个方法删除才提示手动补发', async (t) => {
+  const folder = '管理/资产/维护';
+  const path = '/v2/assets/{id}';
+  const rows = new Map([['PATCH ' + path, folder], ['PUT ' + path, folder]]);
+  const { call, status } = await fixture(t, (_, req) => {
+    const paths = JSON.parse(JSON.parse(req.body).input).paths;
+    assert.ok(!paths[path]);
+    for (const [url, verbs] of Object.entries(paths)) {
+      assert.equal(Object.keys(verbs).length, 1);
+      for (const [method, op] of Object.entries(verbs)) rows.set(`${method.toUpperCase()} ${url}`, op['x-apifox-folder'] ?? null);
+    }
+    return 1;
+  }, undefined, async () => new Map(rows));
+  const { plan } = await call('publishPlan');
+  assert.equal(plan.total, 2);
+  assert.ok(plan.folders.some(item => item.path === folder));
+  assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
+  const { revision, scopeKey } = await until(status, s => s.job?.phase === 'completed');
+  const check = kind => call('changeList', { revision, scopeKey, kind, refresh: true });
+  rows.delete('PATCH ' + path);
+  assert.deepEqual((await check('added')).items, []);
+  assert.equal((await check('synced')).counts.synced, 3);
+  rows.delete('PUT ' + path);
+  const missing = await check('added');
+  assert.deepEqual(missing.items.map(item => item.path), [path]);
+  assert.deepEqual(missing.safeSelection, []);
+  const [first] = missing.items;
+  assert.equal(first.variants.length, 3);
+  for (const row of [first, ...first.variants]) {
+    assert.ok(row.canSync && row.remoteMissing);
+    assert.equal(row.folder.source, 'previous');
+  }
+  rows.set('GET ' + path, folder);
+  assert.deepEqual((await check('added')).items, []);
+});
+
+test('远端已有其他方法即算同步，核对不覆盖后续本地编辑，确认前出现兄弟方法会中止', async t => {
+  const rows = new Map([['OPTIONS /v2/assets/{id}', null], ['GET /v2/assets', null]]);
+  const { call, status, requests, cwd } = await fixture(t, () => 1, undefined, async () => new Map(rows));
+  const { revision, scopeKey } = await status();
+  const check = kind => call('changeList', { revision, scopeKey, kind, refresh: true });
+  const first = await check('synced');
+  assert.equal(first.counts.synced, 2);
+  assert.equal(first.counts.unpublished, 1);
+  assert.equal((await check('uncertain')).items.some(item => item.path === '/v2/assets'), false);
+  const { plan } = await call('publishPlan');
+  assert.equal(plan.total, 1);
+  rows.set('PUT /v2/fleet/status', null);
+  assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
+  assert.equal(requests(), 0);
+  const route = join(cwd, 'api/config/route.php');
+  const source = (await readFile(route, 'utf8')).split('Route::get(getenv')[0];
+  await writeFile(route, source.replace("Route::get('/assets', [AssetController::class, 'index']);", '')
+    .replace("Route::post('/assets', [AssetController::class, 'store']);", ''));
+  assert.deepEqual((await check('removed')).items, []);
+});
+
+test('首发可以改选 PUT，拒绝同路径双选，确认后扫描不再出现兄弟方法', async t => {
+  const sent = [];
+  const { call, status } = await fixture(t, (_, req) => {
+    sent.push(...Object.entries(JSON.parse(JSON.parse(req.body).input).paths));
+    return 1;
+  });
+  const path = '/v2/assets/{id}';
+  const { plan: initial } = await call('publishPlan');
+  assert.equal(initial.choices[0].selected, 'GET ' + path);
+  assert.equal((await call('publishPlan', { choices: ['GET ' + path, 'PUT ' + path] })).ok, false);
+  const { plan } = await call('publishPlan', { choices: ['PUT ' + path] });
+  assert.equal(plan.choices[0].selected, 'PUT ' + path);
+  assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
+  const { revision, scopeKey } = await until(status, s => s.job?.phase === 'completed');
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.filter(([p]) => p === path).map(([, verbs]) => Object.keys(verbs)), [['put']]);
+  const synced = await call('changeList', { revision, scopeKey, refresh: true, kind: 'synced' });
+  assert.equal(synced.counts.unpublished, 0);
+  assert.equal(synced.items.find(row => row.path === path).id, 'PUT ' + path);
+  assert.ok(synced.items.every(row => !row.variants));
+});
 
 test('待确认项只按人工勾选上传，重复路由不可选，成功后契约变化重新待确认', async (t) => {
   const sent = [];
@@ -102,13 +255,13 @@ test('待确认项只按人工勾选上传，重复路由不可选，成功后�
   const changed = await list();
   const operations = changed.items.flatMap((item) => [item, ...(item.variants ?? [])]);
   assert.ok(operations.some((row) => row.id === selected.id && row.canSync && row.kind === 'uncertain'));
-  assert.ok(operations.some((row) => row.id === blocked.id && !row.canSync));
+  assert.ok(!operations.some((row) => row.id === blocked.id && !row.canSync));
 });
 
 test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
   const { call, cwd, requests, status } = await fixture(t, () => 2);
   const { plan } = await call('publishPlan');
-  assert.equal(plan.total, 6);
+  assert.equal(plan.total, 3);
   await appendFile(join(cwd, 'api/config/route.php'), "\nRoute::get('/extra', [AssetController::class, 'index']);\n");
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
   const second = await call('publishPlan');
@@ -119,13 +272,13 @@ test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
 
 test('部分成功只重试明确失败批次，旧计划不可重复消费', async (t) => {
   const { call, status, requests } = await fixture(t, (n) => n === 3
-    ? Response.json({ data: { counters: { endpointFailed: 2 }, errors: [] } }) : 2);
+    ? Response.json({ data: { counters: { endpointFailed: 2 }, errors: [] } }) : 2, undefined, null, true);
   const { plan } = await call('publishPlan');
   assert.equal(requests(), 0);
   const reply = await call('publishConfirm', { planId: plan.planId });
   assert.ok(reply.ok, JSON.stringify(reply));
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
-  const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 3);
+  const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 4);
   assert.equal(first.job.failed, 2);
   const partial = await detail(call, first);
   assert.equal(partial.kind, 'first-publish');
@@ -139,7 +292,7 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   const retry = await call('publishPlan', { retry: true });
   assert.equal(retry.plan.total, 2);
   assert.ok((await call('publishConfirm', { planId: retry.plan.planId })).ok);
-  const done = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 3);
+  const done = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 6);
   const retried = await detail(call, done);
   assert.equal(retried.kind, 'retry');
   assert.notEqual(retried.operationId, partial.operationId);
@@ -149,10 +302,10 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
 });
 
 test('计数不完整后全局重试与普通勾选均拒绝，核实远端后只能单项再确认', async (t) => {
-  const { call, status, requests } = await fixture(t, (n) => n >= 3 ? 1 : 2);
+  const { call, status, requests } = await fixture(t, (n) => n >= 3 ? 1 : 2, undefined, null, true);
   const { plan } = await call('publishPlan');
   await call('publishConfirm', { planId: plan.planId });
-  const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 3);
+  const first = await until(status, (s) => s.job?.phase === 'partial' && s.counts?.synced === 4);
   assert.equal(first.canRetryUpload, false);
   const unknown = await detail(call, first);
   assert.equal(unknown.status, 'uncertain');
@@ -161,7 +314,7 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
   const { revision } = first;
   const list = await call('changeList', { revision, scopeKey: first.scopeKey, kind: 'failed' });
-  assert.equal(list.total, 1);
+  assert.equal(list.total, 2);
   const operations = list.items.flatMap((item) => [item, ...(item.variants ?? [])]);
   const selected = operations.map(({ id, version }) => ({ id, version }));
   assert.equal(selected.length, 2);
@@ -175,7 +328,7 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   assert.equal(retry.plan?.verifiedRemote, true, JSON.stringify(retry));
   assert.equal(requests(), 3);
   assert.ok((await call('changeCommit', { ...context, planId: retry.plan.planId })).ok);
-  const after = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 3);
+  const after = await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 5);
   assert.equal(after.counts.failed, 1);
   assert.equal((await detail(call, after)).kind, 'retry');
   assert.equal(requests(), 4);
@@ -184,7 +337,7 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
 test('首次上传期间新增的接口只进入日常变更', async (t) => {
   const api = await fixture(t, async (n) => {
     if (n === 1) await appendFile(join(api.cwd, 'api/config/route.php'), "\nRoute::get('/extra', [AssetController::class, 'index']);\n");
-    return 2;
+    return 1;
   });
   const { plan } = await api.call('publishPlan');
   assert.ok((await api.call('publishConfirm', { planId: plan.planId })).ok);
@@ -205,7 +358,7 @@ test('暂停监听保留已确认上传的进度和后续批次', { timeout: 100
   const { call, status, requests } = await fixture(t, async () => {
     entered.resolve();
     await release.promise;
-    return 2;
+    return 1;
   });
   const { plan } = await call('publishPlan');
   const { job } = await call('publishConfirm', { planId: plan.planId });
@@ -217,13 +370,13 @@ test('暂停监听保留已确认上传的进度和后续批次', { timeout: 100
   } finally { release.resolve(); }
   const result = await until(status, (s) => s.job?.phase === 'completed');
   assert.equal(result.phase, 'paused');
-  assert.equal(result.job.succeeded, 6);
+  assert.equal(result.job.succeeded, 3);
   assert.equal(requests(), 3);
 });
 
 async function publishInitial(call, status) {
   const { plan } = await call('publishPlan');
-  assert.equal(plan.total, 6);
+  assert.equal(plan.total, 3);
   assert.equal(plan.pathTotal, 3);
   assert.deepEqual(plan.counts, (await status()).counts);
   assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
@@ -231,7 +384,7 @@ async function publishInitial(call, status) {
 }
 
 test('工作台只发布勾选项，未选变化不影响确认，已选变化、重复提交和旧绑定均拒绝', async (t) => {
-  const { call, status, cwd, requests } = await fixture(t, (n) => n <= 3 ? 2 : 1);
+  const { call, status, cwd, requests } = await fixture(t, () => 1);
   await publishInitial(call, status);
   const { revision, scopeKey } = await status();
   let expectedVersion;
@@ -278,7 +431,7 @@ Route::get('/${path}', [AssetController::class, 'index']);
 });
 
 test('工作台批量忽略与解除不上传', async (t) => {
-  const { call, cwd, status, requests } = await fixture(t, () => 2);
+  const { call, cwd, status, requests } = await fixture(t, () => 1);
   await publishInitial(call, status);
   const { revision, scopeKey } = await status();
   await appendFile(join(cwd, 'api/config/route.php'), "\nRoute::get('/sample', [AssetController::class, 'index']);\n");
@@ -300,14 +453,14 @@ test('工作台精确删除仅结算已确认的远端 ID', async (t) => {
     async resolveRemote(config, ids) { return ids.map((id, i) => ({ id, remoteId: 100 + i, version: 'fixed' })); },
     async deleteRemote(config, item) { calls.push(item.remoteId); return calls.length === 1; },
   };
-  const { call, cwd, status } = await fixture(t, () => 2, remote);
+  const { call, cwd, status } = await fixture(t, () => 1, remote);
   const { revision, scopeKey } = await status();
   const route = join(cwd, 'api/config/route.php');
   const source = (await readFile(route, 'utf8')).split('Route::get(getenv')[0];
   await writeFile(route, source + ["Route::get('/first', [AssetController::class, 'index']);",
     "Route::get('/second', [AssetController::class, 'index']);"].join('\n'));
   const initial = await call('publishPlan');
-  assert.equal(initial.plan.total, 8);
+  assert.equal(initial.plan.total, 5);
   assert.ok((await call('publishConfirm', { planId: initial.plan.planId })).ok);
   await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 5);
   await writeFile(route, source);
@@ -338,7 +491,7 @@ test('取消不再发送后续批次', { timeout: 10000 }, async (t) => {
   const { call, status, requests } = await fixture(t, (_, { signal }) => {
     first.resolve();
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-  });
+  }, undefined, null, true);
   const { plan } = await call('publishPlan');
   const { job } = await call('publishConfirm', { planId: plan.planId });
   await first.promise;
@@ -351,7 +504,7 @@ test('取消不再发送后续批次', { timeout: 10000 }, async (t) => {
 });
 
 test('历史存储不可用时继续结算，恢复后补录原任务且不重复发送', async (t) => {
-  const { call, status, home, requests } = await fixture(t, () => 2);
+  const { call, status, home, requests } = await fixture(t, () => 1);
   const blocked = join(home, '.dsh', 'apifox-docs', 'history');
   await writeFile(blocked, 'blocked', { flag: 'wx' });
   await publishInitial(call, status);
@@ -379,7 +532,7 @@ test('从发送中断的操作日志恢复时，只将已发未结算批次列�
   const { call, status, home } = await fixture(t, async (n) => {
     if (n === 2) { entered.resolve(); await release.promise; }
     return 2;
-  });
+  }, undefined, null, true);
   const { scopeKey } = await status();
   const { plan } = await call('publishPlan');
   const { job } = await call('publishConfirm', { planId: plan.planId });
@@ -405,7 +558,7 @@ test('从发送中断的操作日志恢复时，只将已发未结算批次列�
 });
 
 test('本次记录快捷入口限发起会话且在清除后消失', async (t) => {
-  const { call, status } = await fixture(t, () => 2);
+  const { call, status } = await fixture(t, () => 1);
   await publishInitial(call, status);
   const { job, scopeKey, revision } = await status();
   assert.equal(job.historyAvailable, true);

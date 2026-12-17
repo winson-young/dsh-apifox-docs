@@ -45,6 +45,7 @@ class Api {
     { in: 'cookie', name: 'session', required: false, schema: {} },
   ]);
   assert.deepEqual(path.schema, {});
+  assert.equal(result.requestBody, undefined);
   assert.deepEqual(result.responses[0].schema.properties, { id: { type: 'integer' }, page: { type: 'integer' } });
   assert.equal(result.notes, undefined);
 });
@@ -86,6 +87,7 @@ class Store extends FormRequest {
 ` });
   const result = api.analyze(route('Api\\Items'), [], 'laravel');
   assert.equal(result.notes, undefined);
+  assert.equal(result.requestBody.contentType, 'multipart/form-data');
   assert.deepEqual(result.requestBody.schema.required, ['items']);
   assert.deepEqual(result.requestBody.schema.properties.items, {
     type: 'array', minItems: 1, items: { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: ['toy', 'book'] } } },
@@ -112,6 +114,7 @@ class Items { public function run($request) {
 ` });
   const result = api.analyze(route('Items', 'PATCH'), [], 'thinkphp');
   assert.equal(result.notes, undefined);
+  assert.equal(result.requestBody.contentType, 'multipart/form-data');
   assert.deepEqual(result.requestBody.schema, { type: 'object', properties: { title: { type: 'string', maxLength: 80 } }, required: ['title'] });
   assert.equal(result.responses[0].status, '202');
 });
@@ -132,6 +135,7 @@ class Api { public function run(Request $request) {
 ` });
   const result = api.analyze(route('Api'), [], 'webman');
   assert.deepEqual(result.params, []);
+  assert.equal(result.requestBody.contentType, 'multipart/form-data');
   assert.deepEqual(result.requestBody.schema, {
     type: 'object', required: ['count', 'enabled'], properties: {
       count: { type: 'integer', minimum: 1 }, tag: { type: 'string' }, enabled: { type: 'boolean' },

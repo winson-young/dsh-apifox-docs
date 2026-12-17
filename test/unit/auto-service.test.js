@@ -101,6 +101,7 @@ test('通过主会话 RPC 主动检查，合并连续请求，失败保留结果
     await rm(home, { recursive: true, force: true, maxRetries: 3 });
   });
   registerHost(ctx, { accessToken: 'fixture', watch: false }, {
+    inventoryReader: null,
     storageHome: home, listProjects: async () => ({ projects: [{ id: 7, name: 'test' }] }),
     scanOptions: { async scan(args) {
       if (++scans === 2) { entered.resolve(); await gate.promise; }
@@ -166,7 +167,9 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   };
   const unload = async () => { for (const fn of effects.splice(0).reverse()) await fn(); };
   t.after(async () => { await unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const remoteReads = [];
   const load = () => registerHost(ctx, { accessToken: 'fixture', watchDebounceMs: 300 }, {
+    inventoryReader: async config => { remoteReads.push(config.projectId); return new Map(); },
     storageHome: home, watcherOptions: { minIntervalMs: 20 },
     listProjects: async () => ({ projects: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }] }),
     scanOptions: { scan(args) { scans++; return scanProject(args); } },
@@ -188,6 +191,11 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   assert.equal(updated.counts.unpublished, updated.counts.pending);
   assert.equal(updated.counts.changed, 0);
   assert.equal(scans - before, 1);
+  assert.deepEqual(remoteReads, []);
+  await call(1, 'checkNow', { revision: a.revision });
+  await until(() => call(1), s => s.remoteCheck === 'checked' && s.scan?.phase === 'idle');
+  assert.deepEqual(remoteReads, [1]);
+
   const paused = await call(1, 'pauseWatch', { revision: a.revision });
   assert.equal(paused.phase, 'paused');
   await add(2);

@@ -96,7 +96,7 @@ test('真实 RPC 回执读取当前目录与连接缓存，轮询不拉取项目
     sessions: { get: () => undefined, list: () => [] },
     sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } } };
-  registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { storageHome, async listProjects() {
+  registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { storageHome, inventoryReader: null, async listProjects() {
     if (++requests === 2) throw Object.assign(new Error(), { code: 'NETWORK' });
     return { projects: [{ id: 1, name: 'Demo' }, { id: 2, name: 'Other' }] };
   } });

@@ -9,14 +9,14 @@ runInNewContext(readFileSync(new URL('../../lib/client.changes.js', import.meta.
   window: { __ModuleLoader__: { load: (value) => { entry = value; } } },
 });
 assert.equal(entry.chunk, 'client.changes.js');
-const { controller, filterOptions, pageItems, openSource } = entry.factory();
+const { controller, filterOptions, pageItems, openSource, syncPreview } = entry.factory();
 const target = { sessionId: 's', projectId: 2, revision: 'binding', scopeKey: 'scope' };
 const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], summary: id,
   underlyingKind: kind === 'uncertain' ? 'none' : kind === 'ignored' ? 'modified' : kind,
   canSync: ['modified', 'added'].includes(kind), canIgnore: kind !== 'ignored' && kind !== 'uncertain',
   canUnignore: kind === 'ignored', canDelete: kind === 'removed' });
 
-function setup(items, methods = {}) {
+function setup(items, methods = {}, workspaceState) {
   const data = { scopeKey: 'scope', version: 'v1', items,
     get byId() { return new Map(this.items.map((item) => [item.id, item])); },
     get safeSelection() { return selectSafe(this.items); },
@@ -32,7 +32,7 @@ function setup(items, methods = {}) {
     if (name === 'changePrepare' && result.ok) Object.assign(result.plan, { scopeKey: data.scopeKey, version: data.version,
       expiresAt: Date.now() + 60000, items: result.plan.ids.map((id) => data.byId.get(id)) });
     return result;
-  }])), target, (next) => { view = next; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]));
+  }])), target, (next) => { view = next; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]), workspaceState);
   return { model, calls, data, get view() { return view; } };
 }
 
@@ -56,20 +56,158 @@ test('待确认页手动勾选可同步项，刷新保留勾选，取消后不�
   assert.equal(app.calls.length, count);
 });
 
-test('同路径仅占一行，方法过滤、选择和取消仍使用准确的操作 ID', async () => {
-  const rows = ['GET', 'POST', 'PATCH'].map((method) => ({ ...row(method + ' /orders'), path: '/orders', method }));
-  const app = setup(rows);
+const operation = (method, path = '/orders', kind) => ({ ...row(`${method} ${path}`, kind), path, method });
+test('同路径默认只选 POST，跨筛选替换方法后全选、预览与取消都使用准确的操作 ID', async () => {
+  const rows = ['GET', 'POST', 'PATCH'].map((method) => operation(method));
+  const app = setup(rows, { changePrepare: ({ selected }) => ({ ok: true, plan: { planId: 'only', action: 'sync',
+    projectId: 2, total: selected.length, ids: selected.map(({ id }) => id) } }) });
   await app.model.list();
   assert.equal(app.view.total, 1);
   assert.equal(app.view.items.length, 3);
-  assert.equal(app.view.selection.size, 3);
-  app.model.choose(app.view.items, false);
-  assert.equal(app.view.selection.size, 0);
-  await app.model.list({ methods: ['POST'] });
+  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
+  assert.deepEqual(pageItems(app.view).map(({ id }) => id), ['POST /orders']);
+  await app.model.list({ methods: ['GET'] });
   app.model.choose(app.view.items, true);
-  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
   await app.model.list({ methods: [] });
-  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
+  assert.deepEqual([...app.view.selection.keys()], ['GET /orders']);
+  app.model.choose([app.view.items.find((item) => item.method === 'PATCH')], true);
+  app.model.choose(pageItems(app.view), true);
+  await app.model.list({}, true);
+  assert.deepEqual([...app.view.selection.keys()], ['PATCH /orders']);
+  await app.model.submit('sync');
+  assert.deepEqual(Array.from(app.calls.at(-1)[1].selected, ({ id }) => id), ['PATCH /orders']);
+  const preview = syncPreview(app.view.plan, (key) => key);
+  assert.equal(preview.length, 1);
+  assert.equal(preview[0].id, 'PATCH /orders');
+  assert.equal(preview[0].label, 'modified · importRules');
+  app.model.dismiss();
+  app.model.choose(pageItems(app.view), false);
+  await app.model.list({}, true);
+  assert.equal(app.view.selection.size, 0);
+});
+
+test('全选按路径优先 GET，再按字母，跳过不可选方法、待确认和远端缺失项', async () => {
+  const rows = [operation('PUT'), operation('DELETE'), operation('GET', '/cart'), operation('DELETE', '/cart'),
+    { ...operation('POST', '/cart'), remoteMissing: true }, operation('POST', '/orders', 'uncertain')];
+  const app = setup(rows);
+  await app.model.list({ kind: 'all' });
+  const expected = ['DELETE /orders', 'GET /cart'];
+  assert.deepEqual([...app.view.selection.keys()].sort(), expected);
+  app.model.choose(app.view.items, false);
+  app.model.choose(pageItems(app.view), true);
+  assert.deepEqual([...app.view.selection.keys()].sort(), expected);
+  app.model.choose(app.view.items.filter((row) => row.kind === 'uncertain'), true);
+  assert.deepEqual([...app.view.selection.keys()].sort(), expected);
+  app.model.choose(app.view.items.filter((row) => row.remoteMissing), true);
+  await app.model.list({}, true);
+  app.model.choose(pageItems(app.view), true);
+  await app.model.list({ methods: ['GET'] });
+  assert.equal(pageItems(app.view).length, 0);
+  assert.deepEqual([...app.view.selection.keys()].sort(), ['DELETE /orders', 'POST /cart']);
+});
+
+test('后台请求发出后切换方法，过时的响应不能恢复旧选择或代选其他方法', async () => {
+  const rows = [operation('GET'), operation('POST')];
+  const pending = Promise.withResolvers();
+  const app = setup(rows, { changeList: (args, data) => args.knownVersion ? pending.promise : listView(data, args) });
+  await app.model.list();
+  const polling = app.model.list({}, true);
+  app.model.choose(app.view.items.filter(({ method }) => method === 'GET'), true);
+  pending.resolve(listView(app.data, app.calls.at(-1)[1]));
+  await polling;
+  assert.deepEqual([...app.view.selection.keys()], ['GET /orders']);
+});
+
+test('自动勾选的方法失效时须重新确认，不自动改选同路径其他方法', async () => {
+  const rows = [operation('GET'), operation('POST')];
+  const app = setup(rows);
+  await app.model.list();
+  rows.pop();
+  app.data.version = 'v2';
+  await app.model.list({}, true);
+  assert.deepEqual([...app.view.dropped], ['POST /orders']);
+  await app.model.list({}, true);
+  assert.equal(app.view.selection.size, 0);
+  app.model.choose(pageItems(app.view), true);
+  assert.deepEqual([...app.view.selection.keys()], ['GET /orders']);
+});
+
+test('恢复时校验已有方法，过期或取消后即使有新默认方法也不重选', async () => {
+  const memory = {};
+  const rows = [operation('GET'), operation('PUT'), operation('GET', '/cancel')];
+  const first = setup(rows, {}, memory);
+  await first.model.onStatus(true);
+  first.model.choose(first.view.items.filter((row) => row.path === '/cancel'), false);
+  first.model.choose(first.view.items.filter((row) => row.method === 'PUT'), true);
+  first.model.dispose();
+  rows.push(operation('POST'), operation('POST', '/cancel'));
+  const second = setup(rows, {}, memory);
+  await second.model.onStatus(true);
+  assert.deepEqual([...second.view.selection.keys()], ['PUT /orders']);
+  rows[1] = { ...rows[1], version: 'changed' };
+  second.data.version = 'v2';
+  await second.model.list({ methods: ['POST'] });
+  assert.deepEqual([...second.view.dropped], ['PUT /orders']);
+  await second.model.list({ methods: [] });
+  assert.equal(second.view.selection.size, 0);
+});
+
+test('导入旧的多方法快照只校验一项，在全部接口详情加入其他方法会替换该项', async () => {
+  const rows = [operation('GET'), operation('POST')];
+  const memory = { snapshot: { ...target, selected: rows, seen: rows.map(({ id }) => id) } };
+  const app = setup(rows, { changeDetail: ({ id }, data) => ({ ok: true, ...data.byId.get(id) }) }, memory);
+  await app.model.onStatus(true, 'catalog');
+  assert.deepEqual(Array.from(app.calls[0][1].selected, ({ id }) => id), ['POST /orders']);
+  await app.model.detail(app.view.items.find((row) => row.method === 'GET'));
+  await app.model.include(app.view.detail);
+  assert.deepEqual([...app.view.selection.keys()], ['GET /orders']);
+});
+
+test('远端缺失需手动勾选，远端核对恢复后即使列表未变化也更新状态', async () => {
+  const item = { ...row('GET /orders', 'added'), remoteMissing: true, folder: { path: '订单', source: 'previous' } };
+  let remoteCheck = 'unavailable';
+  const app = setup([item], {
+    changeList: (args, data) => ({ ...listView(data, args), remoteCheck, safeSelection: [item] }),
+    changeDetail: () => ({ ok: true, id: item.id, version: item.version }),
+  });
+  await app.model.list();
+  assert.equal(app.view.remoteCheck, 'unavailable');
+  assert.equal(app.view.selection.size, 0);
+  assert.equal(pageItems(app.view).length, 0);
+  await app.model.detail(item);
+  assert.deepEqual(app.view.detail.folder, item.folder);
+  app.model.choose([item], true);
+  remoteCheck = 'checked';
+  await app.model.list({}, true);
+  assert.equal(app.view.remoteCheck, 'checked');
+  assert.equal(app.view.selection.get(item.id), item);
+});
+
+test('切换筛选后远端缺失项从安全集合移除时撤回跨页自动勾选', async () => {
+  const item = row('GET /orders', 'added');
+  let safeSelection = [item];
+  const app = setup([item], { changeList: (args, data) => ({ ...listView(data, args), safeSelection }) });
+  await app.model.list();
+  assert.equal(app.view.selection.size, 1);
+  safeSelection = [];
+  await app.model.list({ query: 'other' });
+  assert.equal(app.view.items.length, 0);
+  assert.equal(app.view.selection.size, 0);
+});
+
+test('同步预览保留计划中的方法、目录依据和导入规则，配置的目录优先', () => {
+  const op = (method, source, path) => ({ id: `${method} /orders/${method}`, kind: 'added', folder: path && { path, source } });
+  const items = [op('GET', 'existing', '订单'), op('POST', 'sibling', '订单'), op('PUT', 'prefix', '商店'),
+    op('PATCH', 'controller', '更新'), op('OPTIONS', 'previous', '历史'), op('DELETE')];
+  const label = (key) => key;
+  const rows = syncPreview({ items }, label);
+  assert.deepEqual(rows.map(({ id }) => id), items.map(({ id }) => id));
+  assert.deepEqual(rows.map(({ label }) => label), ['added · originalFolder · 订单',
+    'added · suggestedFolder · 订单 · samePath', 'added · suggestedFolder · 商店 · sharedPrefix',
+    'added · suggestedFolder · 更新 · sameController', 'added · suggestedFolder · 历史 · previousFolder',
+    'added · importRules']);
+  const forced = syncPreview({ items, targetEndpointFolderId: 21 }, label);
+  assert.ok(forced.every(({ label }) => label === 'added'));
 });
 
 test('ordinary select-page includes safe additions and edits only', async () => {
