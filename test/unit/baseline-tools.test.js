@@ -240,6 +240,21 @@ test('超过摘要限制时导出完整差异，JSON 摘要不超过 4 KiB', asy
   assert.equal(JSON.parse(await readFile(result.file, 'utf8')).changes.length, 60);
 });
 
+test('旧版基线阻止自动重建，显式重置后可建立当前版本', async (t) => {
+  const project = await fixture(t, 'webman');
+  const { baseline } = await project.diff();
+  const file = join(project.storageHome, '.dsh', 'apifox-docs', 'baselines', baseline.key + '.json');
+  const legacy = JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), version: 1 });
+  await writeFile(file, legacy);
+  assert.equal((await project.diff()).code, 'BASELINE_INVALID');
+  assert.equal(await readFile(file, 'utf8'), legacy);
+  assert.equal((await project.baseline({ action: 'reset' })).ok, true);
+  assert.equal((await project.status()).warning, undefined);
+  const rebuilt = await project.diff();
+  assert.equal(rebuilt.initialized, true);
+  assert.equal(rebuilt.baseline.version, baseline.version);
+});
+
 test('重建观测保留确认与失败，已确认接口发生变化只走日常差异', async (t) => {
   const project = await fixture(t, 'laravel', { staticOnly: true });
   const config = resolvePreviewConfig();

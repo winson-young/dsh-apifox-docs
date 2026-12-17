@@ -25,7 +25,7 @@ async function inventory(t, change = () => {}) {
   t.mock.method(globalThis, 'fetch', async () => Response.json(document));
   return readInventory({ projectId: 7, accessToken: 'fixture-only' });
 }
-const state = confirmations => project({ currentScan: [endpoint], confirms: confirmations }).byId.get(id).state;
+const state = confirmations => project({ currentScan: [endpoint], baseline: { confirmations } }).byId.get(id).state;
 
 test('远端已是表单时校正旧 JSON 观测，重复检查稳定且不扩大删除权限', async t => {
   const rows = await inventory(t);
@@ -52,7 +52,7 @@ test('本地只推断出 feedback_id 名称时不把远端补充的类型当作�
   const old = structuredClone(local);
   old.requestBody.contentType = json;
   const next = reconcile(baseline(old), await inventory(t), { ...scan, endpoints: [local] });
-  assert.equal(project({ currentScan: [local], confirms: next }).byId.get(id).state, 'synced');
+  assert.equal(project({ currentScan: [local], baseline: { confirmations: next } }).byId.get(id).state, 'synced');
 });
 
 test('远端字段类型、必填项、查询参数与响应结构独立比较', async t => {

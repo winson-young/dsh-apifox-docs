@@ -456,7 +456,6 @@ test('暂停监听保留已确认上传的进度和后续批次', { timeout: 100
 async function publishInitial(call, status) {
   const { plan } = await call('publishPlan');
   assert.equal(plan.total, 3);
-  assert.equal(plan.pathTotal, 3);
   assert.deepEqual(plan.counts, (await status()).counts);
   assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
   await until(status, (s) => s.job?.phase === 'completed' && s.counts?.synced === 3);

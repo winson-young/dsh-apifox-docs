@@ -48,11 +48,10 @@ test('首次十项只确认四项，剩余六项不会与之后新增的一项�
   const extra = endpoint('/extra');
   const current = [...initial, extra];
   checkCounts(summarize(baseline, current), [...partial, 'added'], '新增只计入一次待处理');
-  delete baseline.meta.initialIds;
-  checkCounts(scan(current).counts, [...partial, 'added'], '缺少初始集合时回退到观测键');
-  baseline.meta.initialIds = initial.map(({ id }) => id);
   baseline.endpoints[extra.id] = fingerprintEndpoint(extra);
   assert.equal(scan(current).byId.get(extra.id).state, 'added', '后续观测不能把新增改成首次未发布');
+  delete baseline.meta.initialIds;
+  assert.equal(scan(current).byId.get(extra.id).state, 'added', '缺少初始集合也不从观测记录推断');
 });
 
 test('空扫描仍计入唯一已确认删除项，未确认消失不算删除，部分扫描保留受影响项', () => {

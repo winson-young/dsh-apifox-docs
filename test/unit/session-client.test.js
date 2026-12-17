@@ -57,6 +57,7 @@ function setup(responses, browser = {}, language = 'en') {
       && result?.phase && !result.statusKey ? panelStatus(result) : result);
   }]));
   if (responses.subscribeStatus) api.subscribeStatus = responses.subscribeStatus;
+  api.recommend ??= async ({ candidateId }) => ({ ok: true, candidateId, candidates: [], ambiguity: false });
   let registration, counter;
   let dictionaries;
   const t = (key, params) => dictionaries[language][key].replace('{count}', params?.count);
@@ -152,7 +153,7 @@ async function openPicker(responses, language = 'en') {
 test('unique recommendation highlights the catalog project and only binds on explicit confirmation', async () => {
   const { picker, calls } = await openPicker({
     recommend: () => recommendation({ candidates: [{ ...suggested(22), name: 'Old name' }] }),
-    bind: () => snapshot(projects[1]),
+    bind: () => snapshot(projects[1], { bindingSaved: true }),
   }, 'zh');
   const view = picker.render();
   assert.deepEqual(calls, [['overview', { sessionId: 'recommend' }], ['recommend', { sessionId: 'recommend', candidateId: 'one' }]]);
@@ -340,8 +341,8 @@ test('new sessions inherit the folder with no editor and temporary overrides mus
   const main = snapshot(projects[0]);
   const { mount, calls } = setup({
     overview: () => main,
-    bind: ({ mode }) => mode === 'restore' ? main : snapshot({ ...projects[1], source: 'session-override', revision: 'override' },
-      { directoryBinding: main.binding }),
+    bind: ({ mode }) => mode === 'restore' ? { ...main, bindingSaved: true } : snapshot({ ...projects[1], source: 'session-override', revision: 'override' },
+      { bindingSaved: true, directoryBinding: main.binding }),
   }, {}, 'zh');
   for (const id of ['one', 'two', 'three']) {
     const inherited = mount(id);
@@ -540,7 +541,7 @@ test('folder choice precedes binding and switching folders never copies the old 
     overview: () => snapshot(null, { candidates, candidateId: null, ok: false, code: 'ROOT_REQUIRED' }),
     selectRoot: ({ candidateId }) => candidateId === 'one' ? snapshot(projects[0], { candidates })
       : snapshot(null, { candidates, candidateId: 'two' }),
-    bind: () => snapshot({ ...projects[1], localRoot: 'shop' }, { candidates, candidateId: 'two' }),
+    bind: () => snapshot({ ...projects[1], localRoot: 'shop' }, { candidates, candidateId: 'two', bindingSaved: true }),
   }, {}, 'zh');
   const picker = mount('folders');
   picker.render();
@@ -657,7 +658,7 @@ test('pausing refreshes the concurrency token without reporting an unrelated fol
     overview: () => snapshot({ ...projects[0], revision: paused ? 'after' : 'before', paused }, { directoryBinding: { revision: 'dir' } }),
     autoStatus: () => ({ ...ready, revision: 'before', bindingRevision: paused ? 'after' : 'before', directoryRevision: 'dir' }),
     pauseWatch: () => { paused = true; return { ...ready, phase: 'paused', revision: 'after' }; },
-    bind: () => snapshot(null),
+    bind: () => snapshot(null, { bindingSaved: true }),
   });
   button(panel.view(), 'Pause watching').props.onClick();
   await setImmediate();
@@ -709,7 +710,7 @@ const ready = { phase: 'watching', projectId: 11, root: 'api', canRetryUpload: t
   added: 1, modified: 1, removed: 1, ignored: 1, failed: 1, uncertain: 1 } };
 const initialPlan = { planId: 'plan1', projectId: 11, projectName: 'Alpha', root: 'api', branch: 'main',
   branchId: 15, moduleId: 19, targetEndpointFolderId: 21, targetSchemaFolderId: 45, overwriteBehavior: 'OVERWRITE_EXISTING',
-  retry: false, total: 2, excluded: { unpublished: 0, added: 1, modified: 1, removed: 1, synced: 1, ignored: 1, failed: 1, uncertain: 1 } };
+  retry: false, choices: [], total: 2, excluded: { unpublished: 0, added: 1, modified: 1, removed: 1, synced: 1, ignored: 1, failed: 1, uncertain: 1 } };
 const running = { jobId: 'job1', phase: 'running', succeeded: 1, failed: 0, total: 2, failures: [] };
 const target = { sessionId: 'session-local', projectId: 11 };
 
@@ -898,7 +899,7 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, remoteCheck }),
     publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, remoteCheck: 'unavailable',
-      folders: [{ path: '商店/订单', count: 2 }], total: 3, pathTotal: 2 } }),
+      folders: [{ path: '商店/订单', count: 2 }], total: 3 } }),
   }, 'zh');
   const warning = '未能核对 Apifox 远端接口，当前显示本地结果。';
   assert.ok(hasText(panel.view(), warning));
@@ -911,6 +912,7 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   assert.ok(hasText(preview, warning));
   assert.ok(hasText(preview, '商店/订单'));
   assert.ok(hasText(preview, '2 个方法'));
+  assert.ok(hasText(preview, '将上传 3 个方法'));
   assert.ok(hasText(preview, '按现有导入规则分配目录'));
   assert.ok(hasText(preview, '1 个方法'));
   assert.ok(button(preview, '确认上传'));
@@ -1071,6 +1073,17 @@ test('重试预览未返回所选方法时禁止确认', async (t) => {
   button(panel.view(), '重新预览').props.onClick();
   await setImmediate();
   assert.equal(panel.calls.at(-1)[1].retry, true);
+  assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
+  assert.equal(button(panel.view(), '确认上传'), undefined);
+});
+
+test('缺少方法选项的预览不可确认上传', async (t) => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, choices: undefined } }),
+  }, 'zh');
+  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  await setImmediate();
   assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
   assert.equal(button(panel.view(), '确认上传'), undefined);
 });

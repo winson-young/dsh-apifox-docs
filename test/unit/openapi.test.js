@@ -61,6 +61,15 @@ test('保留接口注释、来源和原始字符串，并补全只能标为必�
   assert.deepEqual(missing.warnings.map(({ code }) => code), ['MISSING_PATH_PARAMETER', 'OPTIONAL_PATH_PARAMETER']);
 });
 
+test('接口原始路径只采用 rawPath，忽略过期的顶层 raw 字段', () => {
+  const { document } = generate([
+    endpoint('GET', '/users/{id}', { rawPath: '/users/:id', raw: 'obsolete' }),
+    endpoint('GET', '/orders', { raw: 'obsolete' }),
+  ]);
+  assert.equal(document.paths['/users/{id}'].get['x-dsh-raw'], '/users/:id');
+  assert.equal(Object.hasOwn(document.paths['/orders'].get, 'x-dsh-raw'), false);
+});
+
 test('等价重复参数去重，拒绝冲突参数、重复方法路径或等价路径模板', () => {
   const trace = (name, schema) => ({ in: 'header', name, required: false, schema });
   const entries = [trace('x-trace', {}), trace('X-Trace', {})];

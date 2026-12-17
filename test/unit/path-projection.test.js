@@ -44,11 +44,11 @@ test('本地仅换方法不建议删除，整条路径消失且扫描完整才�
   assert.deepEqual(rows(project({ baseline, currentScan: [] })), [[post.id, 'removed']]);
 });
 
-test('旧账本的多份确认按实际匹配、当前存在、最近确认和固定顺序选择，不改写记录', () => {
+test('同路径多份确认按实际匹配、当前存在、最近确认和固定顺序选择，不改写记录', () => {
   const currentScan = [get, post, put];
   const confirmations = { [post.id]: confirmed(post, recent), [get.id]: confirmed(get), [put.id]: { ...confirmed(put, recent), remoteMissing: true } };
   const initial = structuredClone(confirmations);
-  const chosen = (scan) => rows(project({ currentScan: scan, confirms: confirmations }));
+  const chosen = (scan) => rows(project({ baseline: { confirmations }, currentScan: scan }));
   assert.deepEqual(chosen(currentScan), [[post.id, 'synced']]);
   assert.deepEqual(chosen([get, put]), [[get.id, 'synced']]);
   assert.deepEqual(chosen([]), [[post.id, 'removed']]);

@@ -10,7 +10,7 @@ const collect = (framework, files, config) => collectRoutes({
   framework, config,
   sources: new Map(Object.entries(files).map(([file, text]) => [file, php(text, file)])),
 });
-const ids = ({ routes }) => routes.map(({ method, path }) => method + ' ' + normalizeRoutePath(path).path).sort();
+const ids = ({ routes }) => routes.map(({ id }) => id).sort();
 
 test('normalizes Laravel, ThinkPHP and webman parameter syntax and preserves optionality', () => {
   const templates = [
@@ -143,6 +143,11 @@ test('webman handles config route groups, method lists and global suppression of
     'app/controller/UserController.php': String.raw`namespace app\controller; class UserController { public function read() {} }`,
   }, { frameworkVersion: '^2.2' });
   assert.deepEqual(ids(result), ['GET /api/users/{id}', 'PATCH /api/users/{id}']);
+  for (const route of result.routes) {
+    assert.equal(route.path, '/api/users/{id}');
+    assert.equal(route.rawPath, '/api/users[/{id:[0-9]{2}}]');
+    assert.deepEqual(route.params, [{ in: 'path', name: 'id', required: false, schema: {} }]);
+  }
   assert.equal(result.routes[0].target.className, 'app\\controller\\UserController');
   assert.deepEqual(result.diagnostics, []);
 });
@@ -172,4 +177,3 @@ test('webman recognizes official attribute groups, default method restrictions a
   assert.deepEqual(uncertain.routes, []);
   assert.ok(uncertain.diagnostics.length);
 });
-

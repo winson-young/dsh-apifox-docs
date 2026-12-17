@@ -153,13 +153,13 @@ test('恢复时校验已有方法，过期或取消后即使有新默认方法�
   const memory = {};
   const rows = [operation('GET'), operation('PUT'), operation('GET', '/cancel')];
   const first = setup(rows, {}, memory);
-  await first.model.onStatus(true);
+  await first.model.onStatus();
   first.model.choose(first.view.items.filter((row) => row.path === '/cancel'), false);
   first.model.choose(first.view.items.filter((row) => row.method === 'PUT'), true);
   first.model.dispose();
   rows.push(operation('POST'), operation('POST', '/cancel'));
   const second = setup(rows, {}, memory);
-  await second.model.onStatus(true);
+  await second.model.onStatus();
   assert.deepEqual([...second.view.selection.keys()], ['PUT /orders']);
   rows[1] = { ...rows[1], version: 'changed' };
   second.data.version = 'v2';
@@ -169,11 +169,14 @@ test('恢复时校验已有方法，过期或取消后即使有新默认方法�
   assert.equal(second.view.selection.size, 0);
 });
 
-test('导入旧的多方法快照只校验一项，在全部接口详情加入其他方法会替换该项', async () => {
+test('工作台恢复后，全部接口详情加入其他方法会替换已勾选方法', async () => {
   const rows = [operation('GET'), operation('POST')];
-  const memory = { snapshot: { ...target, selected: rows, seen: rows.map(({ id }) => id) } };
+  const memory = {};
+  const first = setup(rows, {}, memory);
+  await first.model.onStatus();
+  first.model.dispose();
   const app = setup(rows, { changeDetail: ({ id }, data) => ({ ok: true, ...data.byId.get(id) }) }, memory);
-  await app.model.onStatus(true, 'catalog');
+  await app.model.onStatus('catalog');
   assert.deepEqual(Array.from(app.calls[0][1].selected, ({ id }) => id), ['POST /orders']);
   await app.model.detail(app.view.items.find((row) => row.method === 'GET'));
   await app.model.include(app.view.detail);
@@ -244,26 +247,25 @@ test('ordinary select-page includes safe additions and edits only', async () => 
 
 test('只读列表不能改动勾选或提交，回到日常清单保留仍有效的选择', async () => {
   const app = setup([row('a'), row('b', 'added')]);
-  await app.model.onStatus(true, 'pending');
+  await app.model.onStatus('pending');
   app.model.choose([app.view.items[1]], false);
-  await app.model.onStatus(false);
-  await app.model.onStatus(true, 'catalog');
+  await app.model.onStatus('catalog');
   assert.equal(app.view.kind, 'catalog');
   app.model.choose(app.view.items, false);
   await app.model.submit('sync');
   assert.ok(app.calls.every(([method]) => method === 'changeList'));
-  await app.model.onStatus(true, 'pending');
+  await app.model.onStatus('pending');
   assert.deepEqual([...app.view.selection.keys()], ['a']);
 });
 
 test('pending entry keeps explicit selections across filters, status updates and new navigation', async () => {
   const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
   const app = setup(rows);
-  await app.model.onStatus(true);
+  await app.model.onStatus();
   assert.equal(app.view.kind, 'pending');
-  await app.model.onStatus(true, 'all');
+  await app.model.onStatus('all');
   assert.equal(app.view.total, 5);
-  await app.model.onStatus(true, 'pending');
+  await app.model.onStatus('pending');
   assert.equal(app.calls.at(-1)[1].kind, 'pending');
   assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
   assert.equal(app.view.total, 4);
@@ -271,12 +273,12 @@ test('pending entry keeps explicit selections across filters, status updates and
   app.model.choose(pageItems(app.view), false);
   app.model.choose([rows[1]], true);
   await app.model.list({ kind: 'uncertain', query: 'd' });
-  await app.model.onStatus(true, 'pending');
+  await app.model.onStatus('pending');
   assert.equal(app.view.kind, 'uncertain');
   assert.equal(app.view.query, 'd');
   assert.deepEqual(app.view.items, [rows[3]]);
-  await app.model.onStatus(false);
-  await app.model.onStatus(true, 'pending');
+  await app.model.onStatus('catalog');
+  await app.model.onStatus('pending');
   assert.equal(app.view.kind, 'pending');
   assert.equal(app.view.query, '');
   assert.deepEqual([...app.view.selection.keys()], ['b']);
@@ -286,7 +288,7 @@ test('pending filter shows daily count and offers existing uncertain and ignored
   const app = setup([row('x', 'ignored'), row('y', 'uncertain')]);
   app.data.counts = { pending: 6, changed: 0, ignored: 1, uncertain: 1 };
   app.data.allCount = 1;
-  await app.model.onStatus(true, 'pending');
+  await app.model.onStatus('pending');
   const options = () => filterOptions(app.view, (key) => key);
   assert.equal(options().find(({ key }) => key === 'pending').label, 'dailyPending (0)');
   const alternatives = () => Array.from(options().filter((option) => option.alternative), (option) => option.key);
@@ -301,7 +303,7 @@ test('pending filter shows daily count and offers existing uncertain and ignored
   app.data.items.pop();
   app.data.counts.uncertain = 0;
   app.data.allCount = 0;
-  await app.model.onStatus(true, 'all');
+  await app.model.onStatus('all');
   assert.deepEqual(alternatives(), ['ignored']);
 });
 

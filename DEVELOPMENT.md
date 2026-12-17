@@ -127,7 +127,7 @@
 | OpenAPI | `lib/openapi.js` | `EndpointDescriptor` → OpenAPI 3.0 文档（子集） |
 | Apifox 客户端 | `lib/apifox.js` | 鉴权、上传、导出、重试、响应解析、token 脱敏 |
 | 工具 | `lib/tools.js` | 注册 `apifox_docs_*` 系列工具 |
-| 日志 | `lib/log.js` | 结构化日志、脱敏、不落 token |
+| 错误脱敏 | `lib/apifox-client.js` | 清理接口错误中的令牌 |
 
 ### 3.3 目录结构（计划）
 

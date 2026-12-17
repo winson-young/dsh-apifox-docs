@@ -156,7 +156,9 @@ Under **Settings → Apifox Docs → Advanced options**, automatic incremental s
 
 Suggestions use Git and Composer metadata, folder names and past selections. Temporary overrides expire when the host releases the session or the plugin reloads. Changing a folder default invalidates affected plans and stops pending uploads. Verify any requests already sent.
 
-Folder bindings under `~/.dsh/apifox-docs/project-bindings/` contain no keys. Relink if you used only legacy global or session targets. Baselines under `~/.dsh/apifox-docs/baselines/` distinguish local repository, subdirectory, Git branch, Apifox project and target branch. Without Git, the actual folder identifies the local project. Development v1 data is replaced without migration or backup.
+Folder bindings under `~/.dsh/apifox-docs/project-bindings/` contain no keys. Relink if you used only legacy global or session targets. Baselines under `~/.dsh/apifox-docs/baselines/` distinguish local repository, subdirectory, Git branch, Apifox project and target branch. Without Git, the actual folder identifies the local project.
+
+If the baseline version is unsupported, the plugin leaves the file intact and stops automatic rebuilding. Back up the file if you need its contents. Run `apifox_docs_baseline` with `action: "reset"`, then `apifox_docs_diff` for the same folder. Previous confirmations and ignores do not migrate. Check Apifox before uploading.
 
 Local history retains up to 90 days, 1,000 operations or 10 MiB per scope, whichever comes first, with a 100 MiB global limit. Clearing history affects only the current session and scope.
 

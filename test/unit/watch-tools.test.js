@@ -80,7 +80,7 @@ test('保存合并检测，忽略后保留未发布，失败独立计数，停�
   assert.equal((await watcher.status({ root: 'missing-subproject' }, exec)).phase, 'stopped');
   assert.equal(Object.hasOwn(await watcher.status({ root: '..' }, exec), 'projectRoot'), false);
   assert.equal((await watcher.call({ action: 'start' }, wrongSession)).ok, true);
-  watcher.detach(wrongSession.agent);
+  watcher.releaseAuto(wrongSession.agent.session.header.id);
   assert.equal((await watcher.call({ action: 'start' }, child)).code, 'WATCH_SESSION_REQUIRED');
 
   const routes = join(projectRoot, 'config', 'route.php');
@@ -161,7 +161,7 @@ test('唯一已确认接口本地删除后监测到一项日常变更', async (t
   const exec = execution(cwd, 'session');
   const storage = { storageHome: home };
   const config = boundWatchConfig(35);
-  const watcher = createWatchTools({}, () => config, storage);
+  const watcher = createWatchTools({}, () => config, { ...storage, isPaused: () => false });
   t.after(async () => { watcher.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
   assert.equal((await runDiff({}, config, exec, storage)).initialized, true);
   assert.equal((await upload(exec, storage, 35, 'GET /only')).ok, true);
@@ -203,8 +203,11 @@ test('自动监听首轮补扫初始化窗口中的修改，不调用模型、�
   const onChange = (s) => changes.push(s);
   const calls = [];
   t.mock.method(globalThis, 'fetch', async () => { calls.push('fetch'); throw new Error(); });
+  let paused = false;
   const watcher = createWatchTools({}, () => config, {
     ...storage,
+    isPaused: () => paused,
+    pause: () => { paused = true; return true; },
     notifier: { available: true, notify: () => calls.push('notify') },
     prepare: () => calls.push('prepare'),
     watcherOptions: { minIntervalMs: 10 },
@@ -237,7 +240,6 @@ test('自动监听首轮补扫初始化窗口中的修改，不调用模型、�
   assert.equal(changes.at(-1).code, 'WATCH_MANUALLY_STOPPED');
   const stoppedCount = changes.length;
   watcher.releaseAuto(sessionId);
-  watcher.detach(exec.agent);
   assert.equal((await watcher.startAuto(target)).code, 'WATCH_MANUALLY_STOPPED');
   assert.equal((await watcher.call({ action: 'start', root }, exec)).code, 'WATCH_MANUALLY_STOPPED');
   assert.equal(changes.length, stoppedCount, '异步停止清理不能覆盖手动暂停通知');
@@ -254,6 +256,7 @@ test('自动监听支持取消、换绑、分支变化和停用，不遗留旧�
   await writeFile(head, 'ref: refs/heads/main\n');
   let enabled = true;
   const watcher = createWatchTools({}, () => boundWatchConfig(99, { watch: enabled }), {
+    isPaused: () => false,
     storageHome: workspace, watcherOptions: { minIntervalMs: 10 },
   });
   t.after(async () => {
@@ -362,6 +365,7 @@ test('不同目录独立运行，队列按目录 FIFO 接续并跳过已解绑�
   for (const root of ['one', 'two', 'skip', 'three', 'four']) await mkdir(join(home, root));
   const active = [];
   const watcher = createWatchTools({}, () => boundWatchConfig(1), {
+    isPaused: () => false,
     storageHome: home, maxActiveRoots: 2,
     watcherOptions: { minIntervalMs: 10 },
   });

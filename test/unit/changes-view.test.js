@@ -18,7 +18,7 @@ function fixture(endpoints, old = []) {
   const scan = { endpoints, sourceComplete: true, complete: true, adapter: 'php', framework: 'laravel' };
   const config = { projectId: 1, accessToken: 'private-test-key' };
   const baseline = {
-    meta: { initialized: true, scanScope: scanScope(scan, config) },
+    meta: { initialized: true, scanScope: scanScope(scan, config), initialIds: old.map(({ id }) => id) },
     endpoints: Object.fromEntries(old.map((item) => [item.id, snapshot(item)])),
     confirmations: {}, ignores: {}, attempts: {},
   };

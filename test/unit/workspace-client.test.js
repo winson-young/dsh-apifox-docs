@@ -44,7 +44,7 @@ test('safe selection comes from the entire projection, respects opt-outs and nev
   const rows = Array.from({ length: 43 }, (_, i) => row(String(i).padStart(2, '0'), i % 2 ? 'added' : 'modified'));
   rows.push(...['unpublished', 'removed', 'failed', 'ignored', 'uncertain', 'synced'].map((kind) => row(kind, kind)));
   const app = setup(rows);
-  await app.model.onStatus(true);
+  await app.model.onStatus();
   assert.equal(app.view.items.length, 20);
   assert.equal(app.view.selection.size, 43);
   app.model.choose([app.view.items[0]], false);
@@ -103,7 +103,7 @@ test('reopen restores lightweight picks after validation, respects cancellations
   const memory = {};
   const rows = [row('a'), row('b'), row('c')];
   const first = setup(rows, { changeDetail: () => ({ ok: true, ...rows[1], currentContract: { description: 'private' } }) }, memory);
-  await first.model.onStatus(true, 'pending');
+  await first.model.onStatus('pending');
   first.model.choose([rows[0]], false);
   await first.model.list({ query: 'b', sort: 'path' });
   await first.model.detail(rows[1]);
@@ -112,7 +112,7 @@ test('reopen restores lightweight picks after validation, respects cancellations
   first.model.dispose();
   assert.doesNotMatch(JSON.stringify(memory), /private|planId|currentContract/);
   const next = setup([rows[0], rows[1], { ...rows[2], version: 'new' }], {}, memory);
-  const loading = next.model.onStatus(true, 'pending');
+  const loading = next.model.onStatus('pending');
   assert.equal(next.view.selection.size, 0);
   await loading;
   assert.deepEqual([...next.view.selection.keys()], ['b']);
@@ -122,7 +122,7 @@ test('reopen restores lightweight picks after validation, respects cancellations
   assert.equal(next.view.plan, null);
   memory.snapshot.scopeKey = 'changed';
   const reset = setup(rows, {}, memory);
-  await reset.model.onStatus(true, 'pending');
+  await reset.model.onStatus('pending');
   assert.equal(reset.view.selection.size, 3);
   assert.equal(reset.view.query, '');
 });
@@ -131,12 +131,12 @@ test('reopening a later page restores its cursor and never sends an offset', asy
   const memory = {};
   const rows = Array.from({ length: 45 }, (_, i) => row(String(i).padStart(2, '0')));
   const first = setup(rows, {}, memory);
-  await first.model.onStatus(true);
+  await first.model.onStatus();
   await first.model.list({ page: 2 });
   await first.model.list({ page: 3 });
   first.model.dispose();
   const next = setup(rows, {}, memory);
-  await next.model.onStatus(true);
+  await next.model.onStatus();
   assert.equal(next.view.page, 3);
   assert.equal(next.view.items[0].id, '40');
   await next.model.list({ page: 2 });
@@ -161,7 +161,7 @@ test('an obsolete cursor goes back to the first page with the same filters, with
 
 test('catalog actions are explicit and unpublished endpoints must be added from current detail', async () => {
   const app = setup([row('new', 'unpublished'), row('sent', 'synced')]);
-  await app.model.onStatus(true, 'catalog');
+  await app.model.onStatus('catalog');
   assert.equal(app.view.selection.size, 0);
   const [first, synced] = app.view.items;
   await app.model.detail(synced);
@@ -211,7 +211,7 @@ test('待确认详情展开前后同一条诊断只显示一次，保留不同�
       },
     };
     const Panel = load().createPanel({}, React, {}, new Map());
-    return Panel({ ...target, status: target, open: true, focusId, t: (key) => key }).flat(Infinity).join(' ');
+    return Panel({ ...target, status: target, focusId, t: (key) => key }).flat(Infinity).join(' ');
   }
   assert.equal(render().split(message).length - 1, 1);
   const opened = render(item.id);

@@ -60,7 +60,7 @@ test('非法作用域、伪成功、无效计数和损坏的记录均不可作�
     await assert.rejects(journal.read(bad), invalid);
   }
   for (const bad of [{ phase: 'completed' }, { succeeded: 3, failed: 1 }, { total: -1 }, { total: 1.5 },
-    { jobId: 'unknown' }, { code: 'raw error' }, { failures: [{ id: '', code: 'TIMEOUT' }] }]) {
+    { jobId: 'unknown' }, { code: 'raw error' }, { failures: undefined }, { failures: [{ id: '', code: 'TIMEOUT' }] }]) {
     await assert.rejects(journal.write(key, { ...job(), ...bad }), invalid);
   }
   await journal.write(key, job());
@@ -68,6 +68,16 @@ test('非法作用域、伪成功、无效计数和损坏的记录均不可作�
     await writeFile(file, bytes);
     await assert.rejects(journal.read(key), invalid);
   }
+});
+
+test('待补录操作的版本独立校验，拒绝读写不支持的记录', async (t) => {
+  const { journal, dir } = await fixture(t);
+  const operationId = randomUUID();
+  const operation = { version: 2, scopeKey: key, operationId };
+  await assert.rejects(journal.writePending(operation), invalid);
+  await journal.write(key, job());
+  await writeFile(join(dir, `${key}.${operationId}.pending.json`), JSON.stringify({ version: 1, key, operation }));
+  await assert.rejects(journal.readPending(key, operationId), invalid);
 });
 
 test('拒绝硬链接和重定向目录，不覆写其目标', async (t) => {

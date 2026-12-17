@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { apply, Config } from '../../lib/index.js';
 import { describeConfig, resolveConfig, resolvePreviewConfig, resolveStoragePaths, resolveSyncConfig, resolveWatchConfig } from '../../lib/config.js';
 import { TARGET_FIELDS } from '../../lib/project-identity.js';
-import { createLogger } from '../../lib/log.js';
 
 const host = () => {
   const tools = new Map();
@@ -55,7 +54,7 @@ test('运行状态读取当前配置，但未绑定会话不会使用旧全局�
   assert.equal((await status.execute({})).enabled, false);
 });
 
-test('七项工具可注册，未配置时拒绝同步，且要求确认', async () => {
+test('八项工具可注册，未配置时拒绝同步，且要求确认', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
   assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'history', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
@@ -71,13 +70,4 @@ test('七项工具可注册，未配置时拒绝同步，且要求确认', async
   assert.equal((await sync.execute({ endpointIds: [], confirm: true })).code, 'INVALID_ENDPOINT_IDS');
   assert.equal((await sync.execute({ endpointIds: ['   '], confirm: true })).code, 'INVALID_ENDPOINT_IDS');
   await assert.rejects(tools.get('apifox_docs_baseline').execute({ action: 'invalid' }), /action/);
-});
-
-test('日志脱敏覆盖普通文本、嵌套字段和错误', () => {
-  const output = [];
-  const log = createLogger({ error: (...args) => output.push(args) }, () => 'local-test-token');
-  log.error('reject local-test-token', { authorization: 'Bearer opaque', nested: [new Error('use af_test_123')] });
-  assert.deepEqual(output, [['reject [redacted]', {
-    authorization: '[redacted]', nested: [{ name: 'Error', message: 'use [redacted]' }],
-  }]]);
 });

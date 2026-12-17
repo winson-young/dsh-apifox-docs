@@ -79,15 +79,16 @@ test('同一 Git 身份跨克隆复用，项目和分支隔离', async (t) => {
   assert.match(pathMismatch.warning, /身份无效/);
 });
 
-test('旧基线按空处理，成功保存才替换，取消不破坏原文件', async (t) => {
+test('不支持的基线版本发出警告，取消重建不破坏原文件', async (t) => {
   const options = await fixture(t);
   await mkdir(options.directory, { recursive: true });
-  const v1 = JSON.stringify({ version: 1, endpoints: { [endpointId]: { ...endpoint, status: 'synced' } } });
+  const v1 = JSON.stringify({ ...sample(), version: 1 });
   await writeFile(options.file, v1);
-  assert.deepEqual(await readBaseline(identity, options), { baseline: null });
+  const unsupported = '基线版本不受支持。';
+  assert.deepEqual(await readBaseline(identity, options), { baseline: null, warning: unsupported });
   await assert.rejects(withBaseline(identity, options, ({ baseline, warning, save }) => {
     assert.equal(baseline, null);
-    assert.equal(warning, undefined);
+    assert.equal(warning, unsupported);
     return save(sample(), () => { throw new Error('cancelled'); });
   }), /cancelled/);
   assert.equal(await readFile(options.file, 'utf8'), v1);
