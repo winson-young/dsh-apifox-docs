@@ -173,6 +173,47 @@ test('a slow detail request or a changed revision cannot replace the selected en
   assert.equal(app.calls.at(-1).method, 'changeList');
 });
 
+test('待确认详情展开前后同一条诊断只显示一次，保留不同字段的提示', async () => {
+  const message = '响应「响应体.data.url」类型未知';
+  const other = '响应「响应体.data.size」类型未知';
+  const item = { ...row('image', 'uncertain'), summary: '上传图片', reasons: [message, message + '。', other] };
+  const app = setup([item]);
+  await app.model.list({ kind: 'uncertain' });
+  await app.model.detail(app.view.items[0]);
+  function render(focusId) {
+    let initial = true;
+    const React = {
+      createElement: (tag, props, ...children) => typeof tag === 'function' ? tag(props) : children,
+      useEffect() {}, useRef: (current) => ({ current }),
+      useState(value) {
+        if (initial) { initial = false; value = app.view; }
+        return [value, () => {}];
+      },
+    };
+    const Panel = load().createPanel({}, React, {}, new Map());
+    return Panel({ ...target, status: target, open: true, focusId, t: (key) => key }).flat(Infinity).join(' ');
+  }
+  assert.equal(render().split(message).length - 1, 1);
+  const opened = render(item.id);
+  assert.equal(opened.split(message).length - 1, 1);
+  assert.ok(opened.includes(other));
+});
+
+test('后台刷新移出待确认项后不再保留旧警告，再次刷新也不会恢复', async () => {
+  const rows = [{ ...row('image', 'uncertain'), reasons: ['响应「响应体.data.url」类型未知'] }];
+  const app = setup(rows);
+  await app.model.list({ kind: 'uncertain' });
+  await app.model.detail(app.view.items[0]);
+  rows[0] = row('image', 'unpublished');
+  app.data.version = 'resolved';
+  for (let i = 0; i < 2; i++) {
+    await app.model.list({}, true);
+    assert.equal(app.view.total, 0);
+    assert.equal(app.view.pinned, null);
+    assert.equal(app.view.detail, null);
+  }
+});
+
 test('background refresh preserves an off-page detail as a read-only snapshot', async () => {
   const rows = Array.from({ length: 20 }, (_, i) => row(`z${i}`));
   const app = setup(rows);

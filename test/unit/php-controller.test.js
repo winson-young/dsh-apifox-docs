@@ -187,6 +187,48 @@ test('Webman 从公共函数读取 JSON，区分业务码、HTTP 状态和调用
   }
 });
 
+test('Webman 上传结果从导入的静态方法声明推断，重复分析不再提示 URL 类型未知', () => {
+  const api = index({
+    'functions.php': "function apiResponse(array $data) { return json(['data' => $data]); }",
+    'files.php': `namespace Storage; class Files {
+      public static function image($file): string { return upload($file); }
+      public static function size(): ?int { return null; }
+    }`,
+    'other.php': 'namespace Other; class Files { public static function image(): bool { return false; } }',
+    'api.php': `namespace Demo; use Storage\\Files as FeedbackService; class Api { function run($file) {
+      $url = FeedbackService::image($file);
+      return apiResponse(['url' => $url, 'size' => FeedbackService::size()]);
+    } }`,
+  });
+  for (const method of ['GET', 'POST', 'POST']) {
+    const result = api.analyze(route('Demo\\Api', method), [], 'webman');
+    assert.equal(result.notes, undefined);
+    assert.deepEqual(result.responses[0].schema.properties.data.properties, {
+      url: { type: 'string' }, size: { type: 'integer', nullable: true },
+    });
+  }
+});
+
+test('未解析或不明确的静态方法不能凭字段名猜测 URL 类型', () => {
+  for (const call of ['Unknown::image()', 'Files::unknown()', 'Files::hidden()', 'Files::instance()',
+    'Files::image(...)', 'Files::$method()', '$class::image()', 'Conflict::image()']) {
+    const api = index({
+      'files.php': `namespace Demo; class Files {
+        public static function image(): string { return upload(); }
+        public static function unknown() { return upload(); }
+        private static function hidden(): string { return upload(); }
+        public function instance(): string { return upload(); }
+      }`,
+      'other.php': 'namespace Other; class Unknown { static function image(): string {} }',
+      'one.php': 'namespace Demo; class Conflict { static function image(): string {} }',
+      'two.php': 'namespace Demo; class Conflict { static function image(): int {} }',
+      'api.php': `namespace Demo; class Api { function run() { return json(['url' => ${call}]); } }`,
+    });
+    const result = api.analyze(route('Demo\\Api'), [], 'webman');
+    assert.deepEqual(result.notes, ['响应「响应体.url」类型未知'], call);
+  }
+});
+
 test('Webman 对不唯一、被遮蔽、动态或不能绑定的包装保留待确认', () => {
   const helper = `function wrap($v = []) { return json(['data' => $v]); }`;
   for (const [definition, prefix, call] of [
