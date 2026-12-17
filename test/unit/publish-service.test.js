@@ -68,6 +68,59 @@ async function detail(call, { revision, scopeKey, job }) {
   return result.operation;
 }
 
+test('按远端文档校正格式后再次打开仍一致，预览后远端修改阻止上传', async t => {
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const { scanProject } = await import('../../lib/scan.js');
+  const { generateOpenApi } = await import('../../lib/openapi.js');
+  let doc;
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(String(url), /export-openapi$/);
+    return Response.json(doc);
+  });
+  const { call, status, cwd, requests } = await fixture(t, () => 1, undefined, readInventory);
+  const { revision, scopeKey } = await status();
+  const request = (name, args) => call(name, { revision, scopeKey, ...args });
+  const list = (kind, refresh = true) => request('changeList', { kind, refresh });
+  const scan = await scanProject({ workspace: cwd, root: 'api' });
+  const endpoint = scan.endpoints.find(e => e.id === 'PUT /v2/assets/{id}');
+  assert.equal(endpoint.confidence, 'certain');
+  doc = generateOpenApi([endpoint], { title: 'test', version: '1' }).document;
+  const body = doc.paths[endpoint.path].put.requestBody;
+  const original = body.content;
+  body.content = { 'application/json': original['multipart/form-data'] };
+  const first = await list('modified');
+  assert.equal(first.items[0]?.id, endpoint.id, JSON.stringify(first));
+  const ambiguous = { ...original, 'application/json': original['multipart/form-data'] };
+  body.content = ambiguous;
+  const partial = await list('modified');
+  assert.equal(partial.items[0]?.remoteUnverified, true);
+  assert.equal(partial.safeSelection.some(row => row.id === endpoint.id), false);
+  const saved = doc;
+  doc = null;
+  const offline = await list('modified');
+  assert.equal(offline.remoteCheck, 'unavailable');
+  assert.equal(offline.items[0]?.remoteUnverified, true);
+  assert.equal(offline.safeSelection.length, 0);
+  doc = saved;
+  body.content = { 'application/json': original['multipart/form-data'] };
+  const restored = await list('modified');
+  assert.equal(restored.items[0]?.remoteUnverified, undefined);
+  assert.equal(restored.version, first.version);
+  const { id, version } = first.items[0];
+  const expectedVersion = first.version;
+  const { plan } = await request('changePrepare', { expectedVersion, action: 'sync', selected: [{ id, version }] });
+  assert.ok(plan);
+  body.content = original;
+  const commit = await request('changeCommit', { planId: plan.planId, expectedVersion });
+  assert.equal(commit.code, 'PLAN_CHANGED');
+  assert.equal((await list('modified')).total, 0);
+  const after = await list('synced', false);
+  assert.equal(after.items[0]?.id, id);
+  const details = await request('changeDetail', { id, version: after.items[0].version, expectedVersion: after.version });
+  assert.deepEqual(details.details, []);
+  assert.equal(requests(), 0);
+});
+
 test('手动重扫按路径恢复远端缺失的接口，保留同步历史和三级目录，离线不改确认', async (t) => {
   const path = '/v2/assets';
   const folder = '商城/资产/图片';
