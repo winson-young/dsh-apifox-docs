@@ -137,6 +137,8 @@ dsh plugin --profile web add dsh-apifox-docs
 <details>
 <summary>请求体、合并策略与上传中断</summary>
 
+同一控制器可以混用 `v::input()` 和 `BaseValidator::validate()`。插件按每次调用读取参数来源和校验规则。无法确定类型的字段默认使用 `string`，不表示服务端已验证其类型；动态枚举无法求值时，不会填入猜测的选项。
+
 PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段保留 `binary` 格式。查询参数、路径参数和响应格式保持原样。如果只有旧记录显示 JSON，先[核对远端文档](#remote-check)。
 
 `Authorization` 请求头由全局鉴权管理，插件不区分大小写，比较和导出时都会跳过它。其他请求头和同名查询参数正常处理。源码位置、解析置信度和诊断信息只在本地查看，导出和同步的文档不写入 `x-dsh-*` 扩展。

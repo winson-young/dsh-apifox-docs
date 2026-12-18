@@ -127,6 +127,8 @@ For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 <details>
 <summary>Request bodies, merging and interruptions</summary>
 
+A controller can mix `v::input()` and `BaseValidator::validate()`. The scanner reads the input source and rules at each call. Unknown field types default to `string`; this does not establish a server-side constraint. Unresolved dynamic enum values are omitted.
+
 Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` format. Query parameters, path parameters and responses keep their formats. If only an old record shows JSON, [check the remote document](#remote-checks) first.
 
 Comparisons and exports skip the global `Authorization` header, regardless of case. Other headers and query parameters with the same name are unaffected. Source locations, confidence and diagnostics stay local. Exported and synced documents omit `x-dsh-*` extensions.

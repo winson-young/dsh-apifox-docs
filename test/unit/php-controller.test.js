@@ -41,8 +41,8 @@ class Api {
   assert.deepEqual(result.params, [
     { ...path, schema: { type: 'integer' }, description: '商品编号' },
     { in: 'query', name: 'page', required: false, schema: { type: 'integer' } },
-    { in: 'header', name: 'X-Trace', required: false, schema: {} },
-    { in: 'cookie', name: 'session', required: false, schema: {} },
+    { in: 'header', name: 'X-Trace', required: false, schema: { type: 'string' } },
+    { in: 'cookie', name: 'session', required: false, schema: { type: 'string' } },
   ]);
   assert.deepEqual(path.schema, {});
   assert.equal(result.requestBody, undefined);
@@ -56,7 +56,7 @@ test('短名冲突时保留路径和说明，全名仍能定位', () => {
     'b.php': 'namespace B; class Api { function run() { return json([true]); } }',
   });
   const result = api.analyze(route('Api'), [path], 'webman');
-  assert.deepEqual(result.params, [path]);
+  assert.deepEqual(result.params, [{ ...path, schema: { type: 'string' } }]);
   assert.deepEqual(result.responses, []);
   assert.match(result.notes[0], /无法唯一定位/);
   assert.deepEqual(api.analyze(route('A\\Api'), [], 'webman').responses[0].schema, { type: 'array', items: { type: 'integer' } });
@@ -159,7 +159,7 @@ class Api { public function run(int $id) {
 ` });
   const result = api.analyze(route('Api'), [path], 'laravel');
   assert.deepEqual(result.responses.map(({ status }) => status), ['404', '202']);
-  assert.deepEqual(result.responses[1].schema.properties, { id: { type: 'integer' }, unknown: {} });
+  assert.deepEqual(result.responses[1].schema.properties, { id: { type: 'integer' }, unknown: { type: 'string' } });
   assert.ok(result.notes.some((note) => /状态码无法静态确定/.test(note)));
   assert.ok(result.notes.some((note) => /unknown.+类型未知/.test(note)));
 });
@@ -259,4 +259,87 @@ test('无法识别的分支逐行提示，下载不推断为 JSON', () => {
   assert.deepEqual(result.responses, []);
   assert.match(result.notes[0], /第 3 行.*下载文件/);
   assert.match(result.notes[1], /第 4 行.*返回格式/);
+});
+
+test('Webman 按调用分别识别两个校验器、类常量枚举和非必填字段', () => {
+  const api = index({
+    'packages.php': `namespace Shop; class Packages {
+      public const YEAR = 1, BMW = 3, VW = 4, TY = 5;
+      const RELEASE = 'release', DEBUG = 'debug';
+      const VERSIONS = [self::RELEASE, self::DEBUG];
+    }`,
+    'endpoint.php': String.raw`namespace Demo;
+      use app\common\BaseValidator as Check;
+      use Respect\Validation\Validator as v;
+      use Shop\Packages as P;
+      class Api { function run(\support\Request $request) {
+        $packages = implode(',', [P::YEAR, P::BMW, P::VW, P::TY]);
+        $query = $request->get();
+        $query = Check::validate($query, [
+          'psn' => 'required|digits:8',
+          'type' => 'required|in:'.$packages,
+          'discount_code' => 'string|max:255',
+        ]);
+        v::input($request->post(), [
+          'id' => v::intVal()->positive()->setName('id'),
+          'release' => v::in(P::VERSIONS)->setName('版本'),
+          'count' => v::nullable(v::intVal()->min(0)),
+          'note' => v::optional(v::length(1, 25)),
+        ]);
+        $request->post('id', '');
+        return json(['code' => P::YEAR]);
+      } }`,
+  });
+  const result = api.analyze(route('Demo\\Api'), [], 'webman');
+  assert.equal(result.notes, undefined);
+  assert.deepEqual(result.params.map(p => [p.in, p.name, p.required, p.schema]), [
+    ['query', 'psn', true, { type: 'string', minLength: 8, maxLength: 8, pattern: '^[0-9]+$' }],
+    ['query', 'type', true, { type: 'integer', enum: [1, 3, 4, 5] }],
+    ['query', 'discount_code', false, { type: 'string', maxLength: 255 }],
+  ]);
+  const body = result.requestBody.schema;
+  assert.deepEqual(body.required, ['id', 'release']);
+  assert.deepEqual(body.properties.id, { type: 'integer', minimum: 1 });
+  assert.deepEqual(body.properties.release, { type: 'string', enum: ['release', 'debug'], description: '版本' });
+  assert.deepEqual(body.properties.count, { type: 'integer', minimum: 0, nullable: true });
+  assert.deepEqual(body.properties.note, { type: 'string', minLength: 1, maxLength: 25 });
+  assert.equal(result.responses[0].schema.properties.code.type, 'integer');
+});
+
+test('数组校验保留嵌套类型，多文件不退化成单文件或联合类型', () => {
+  const api = index({ 'api.php': String.raw`use Respect\Validation\Validator as v;
+    class Api { function run($request) {
+      v::input($request->post(), [
+        'items' => v::arrayType()->each(v::key('id', v::intVal())->key('name', v::stringType(), false)),
+        'status' => v::in(array_merge([0], [1,2])),
+      ]);
+      v::input($request->file(), ['images' => v::optional(v::arrayVal()->each(v::file()))]);
+      $request->file('images');
+      return json([]);
+    } }` });
+  const result = api.analyze(route('Api'), [], 'webman');
+  assert.equal(result.notes, undefined);
+  const fields = result.requestBody.schema.properties;
+  assert.deepEqual(fields.status.enum, [0, 1, 2]);
+  assert.deepEqual(fields.items.items, { type: 'object', required: ['id'], properties: {
+    id: { type: 'integer' }, name: { type: 'string' },
+  } });
+  assert.deepEqual(fields.images, { type: 'array', items: { type: 'string', format: 'binary' } });
+});
+
+test('动态规则不伪造枚举；保留必填前缀，未知字段用字符串，不采集内部业务校验', () => {
+  const api = index({ 'api.php': String.raw`use app\common\BaseValidator;
+    use Respect\Validation\Validator as v;
+    class Api { const LOOP = self::LOOP; function run($request) {
+      BaseValidator::validate($request->get(), ['type' => 'required|in:'.loadPackages()]);
+      BaseValidator::validate($payload, ['internal_only' => 'integer']);
+      v::input($payload, ['hidden' => v::intVal()]);
+      v::input($request->post(), ['loop' => v::in(self::LOOP)]);
+      $request->post('unknown');
+      return json(['ok' => true]);
+    } }` });
+  const result = api.analyze(route('Api'), [], 'webman');
+  assert.deepEqual(result.params, [{ in: 'query', name: 'type', required: true, schema: { type: 'string' } }]);
+  assert.deepEqual(result.requestBody.schema.properties, { loop: { type: 'string' }, unknown: { type: 'string' } });
+  assert.ok(result.notes.some(n => n.includes('枚举')));
 });
