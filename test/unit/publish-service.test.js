@@ -439,6 +439,26 @@ test('计数不完整后全局重试与普通勾选均拒绝，核实远端后�
   assert.equal(requests(), 4);
 });
 
+test('发布进度只传实际批次和数量，等待期间不提前计入，最后一批按实际大小显示', async t => {
+  const seen = [];
+  const { call, status, cwd } = await fixture(t, async n => {
+    const { job } = await status();
+    seen.push([job.succeeded, job.activity]);
+    return n === 3 ? 1 : 2;
+  }, undefined, null, true);
+  const routes = join(cwd, 'api/config/route.php');
+  await writeFile(routes, (await readFile(routes, 'utf8')).replace("Route::get('/extra3'", "//Route::get('/extra3'"));
+  const { plan } = await call('publishPlan');
+  assert.equal(plan.total, 5);
+  await call('publishConfirm', { planId: plan.planId });
+  const { job } = await until(status, s => s.job && s.job.phase !== 'running');
+  assert.deepEqual(seen, [1, 2, 3].map(index => [(index - 1) * 2,
+    { index, batchCount: 3, size: index === 3 ? 1 : 2, stage: 'waiting' }]));
+  assert.equal(job.phase, 'completed');
+  assert.equal(job.succeeded, 5);
+  assert.equal(job.activity, undefined);
+});
+
 test('上传回执到达前工作台不误报失败，结算后按实际结果更新', async t => {
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();

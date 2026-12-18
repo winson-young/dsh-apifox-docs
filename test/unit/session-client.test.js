@@ -797,6 +797,38 @@ test('status pushes coalesce during a read, stop offscreen and resume on visibil
   assert.equal(listeners, 0);
 });
 
+test('另一会话只能查看进度，接近完成也不会提前显示 100%', async t => {
+  const job = { ...running, total: 5000, succeeded: 4999, canCancel: false };
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, job }) }, 'en');
+  assert.ok(hasText(panel.view(), '99%'));
+  assert.ok(hasText(panel.view(), 'Cancel this upload in the session that started it.'));
+  assert.equal(button(panel.view(), 'Cancel upload'), undefined);
+});
+
+test('同步卡以实际回执计数，跨批次显示阶段，取消时不再显示可重复操作', async t => {
+  const job = { ...running, total: 120, succeeded: 0, activity: { stage: 'preparing', index: 1, batchCount: 3, size: 50 } };
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, job: structuredClone(job) }) }, 'zh');
+  assert.ok(hasText(panel.view(), '正在准备上传'));
+  assert.ok(hasText(panel.view(), '0%'));
+  job.activity.stage = 'waiting';
+  await panel.tick();
+  assert.ok(hasText(panel.view(), '等待 Apifox 回执'));
+  assert.equal(field(panel.view(), 'progress').props.value, 0);
+  job.succeeded = 50;
+  job.activity.index = 2;
+  await panel.tick();
+  const view = panel.view();
+  for (const text of ['批次 2 / 3', '本批 50 个接口', '已处理 50 / 120', '剩余 70', '42%']) assert.ok(hasText(view, text), text);
+  assert.equal(field(view, 'progress').props['aria-valuetext'], '已处理 50 / 120');
+  job.activity.stage = 'saving';
+  await panel.tick();
+  assert.ok(hasText(panel.view(), '正在保存同步结果'));
+  job.cancelling = true;
+  await panel.tick();
+  assert.ok(hasText(panel.view(), '正在取消上传…'));
+  assert.equal(button(panel.view(), '取消上传'), undefined);
+});
+
 test('pausing a session leaves counts, upload progress and cancellation available', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, revision: 'a', job: running }),
