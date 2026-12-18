@@ -22,7 +22,7 @@ test('仅转换传入接口，路径、方法和字段排序稳定，同一接�
   assert.deepEqual(Object.keys(all.document.paths), ['/api-sku', '/api/{sku}', '/api_sku']);
   assert.deepEqual(Object.keys(all.document.paths['/api/{sku}']), ['get', 'post']);
   assert.equal(all.document.paths['/api/{sku}'].get.summary, '查看型号');
-  assert.equal(all.document.paths['/api/{sku}'].get['x-dsh-raw'], 'api/{sku}/');
+  assert.doesNotMatch(JSON.stringify(all.document), /x-dsh-/);
   assert.equal(new Set(Object.values(all.document.paths).flatMap((item) => Object.values(item).map((op) => op.operationId))).size, 4);
   const selection = generate([{ ...first, path: '/api/{sku}', method: 'GET', name: 'renamed' }]);
   assert.deepEqual(Object.keys(selection.document.paths), ['/api/{sku}']);
@@ -31,7 +31,7 @@ test('仅转换传入接口，路径、方法和字段排序稳定，同一接�
   assert.deepEqual(generate([]).document.paths, {});
 });
 
-test('保留接口注释、来源和原始字符串，并补全只能标为必填的可选路径参数', () => {
+test('保留业务注释和示例但不暴露内部诊断，并补全只能标为必填的可选路径参数', () => {
   const raw = '</script><?php file_put_contents("/tmp/never", "x"); ?>';
   const descriptor = endpoint('GET', '/products/:id?', {
     id: 'record-1', rawPath: raw, description: '# 原始说明\n' + raw, tags: ['商品', '商店'],
@@ -44,30 +44,41 @@ test('保留接口注释、来源和原始字符串，并补全只能标为必�
   const operation = document.paths['/products/{id}'].get;
   assert.equal(operation.description, descriptor.description);
   assert.deepEqual(operation.tags, descriptor.tags);
-  assert.deepEqual(operation['x-dsh-source'], descriptor.source);
-  assert.equal(operation['x-dsh-confidence'], 'uncertain');
-  assert.deepEqual(operation['x-dsh-notes'], [raw]);
-  assert.equal(JSON.parse(JSON.stringify(document)).paths['/products/{id}'].get['x-dsh-raw'], raw);
+  assert.doesNotMatch(JSON.stringify(document), /x-dsh-/);
   assert.deepEqual(operation.parameters, [
-    { name: 'id', in: 'path', required: true, 'x-dsh-required': false, schema: { type: 'string', 'x-dsh-raw': raw }, description: raw, example: '<未知>' },
+    { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: raw, example: '<未知>' },
     { name: 'id', in: 'query', required: false, schema: { type: 'integer' } },
   ]);
   assert.deepEqual(warnings.map(({ code, endpointId }) => [code, endpointId]), [['OPTIONAL_PATH_PARAMETER', 'record-1']]);
 
   const missing = generate([endpoint('GET', '/other/{code?}')]);
   assert.deepEqual(missing.document.paths['/other/{code}'].get.parameters, [
-    { name: 'code', in: 'path', required: true, 'x-dsh-required': false, schema: {} },
+    { name: 'code', in: 'path', required: true, schema: {} },
   ]);
   assert.deepEqual(missing.warnings.map(({ code }) => code), ['MISSING_PATH_PARAMETER', 'OPTIONAL_PATH_PARAMETER']);
 });
 
-test('接口原始路径只采用 rawPath，忽略过期的顶层 raw 字段', () => {
-  const { document } = generate([
-    endpoint('GET', '/users/{id}', { rawPath: '/users/:id', raw: 'obsolete' }),
-    endpoint('GET', '/orders', { raw: 'obsolete' }),
-  ]);
-  assert.equal(document.paths['/users/{id}'].get['x-dsh-raw'], '/users/:id');
-  assert.equal(Object.hasOwn(document.paths['/orders'].get, 'x-dsh-raw'), false);
+test('导出不携带全局鉴权或插件标记，保留业务字段、示例、目录和其他扩展', () => {
+  const item = endpoint('POST', '/orders', { rawPath: '/orders/', notes: ['internal'],
+    params: [
+      { in: 'header', name: 'AUTHORIZATION', schema: { type: 'string' } },
+      { in: 'header', name: 'X-Platform', schema: { type: 'string' } },
+      query('authorization', { type: 'string' }),
+    ],
+    requestBody: { contentType: 'multipart/form-data', schema: { type: 'object', properties: {
+      'x-dsh-source': { type: 'string', raw: 'internal', 'x-dsh-raw': 'internal', 'x-business': true },
+    }, example: { 'x-dsh-source': 'user data' } } },
+  });
+  const folders = new Map([[item.id, { path: '商城/订单' }]]);
+  const { document } = generateOpenApi([item], { ...info, folders });
+  const op = document.paths['/orders'].post;
+  assert.equal(op['x-apifox-folder'], '商城/订单');
+  assert.deepEqual(op.parameters.map(p => p.name), ['X-Platform', 'authorization']);
+  const schema = op.requestBody.content['multipart/form-data'].schema;
+  assert.deepEqual(schema.properties['x-dsh-source'], { type: 'string', 'x-business': true });
+  assert.deepEqual(schema.example, { 'x-dsh-source': 'user data' });
+  assert.doesNotMatch(JSON.stringify(document), /internal|routes.php|x-dsh-raw/);
+  assert.equal(item.source.file, 'routes.php');
 });
 
 test('等价重复参数去重，拒绝冲突参数、重复方法路径或等价路径模板', () => {
@@ -149,14 +160,14 @@ test('无效或递归 schema 局部降级，JSON 数据保留普通属性且不�
   assert.ok(warnings.every(({ code, endpointId }) => code === 'INVALID_SCHEMA' && endpointId === 'GET /damaged'));
 });
 
-test('GET、HEAD 和 DELETE 请求体写入扩展并警告，POST 使用标准字段', () => {
+test('GET、HEAD 和 DELETE 请求体省略并警告，POST 使用标准字段', () => {
   const requestBody = { contentType: 'application/json', required: false, schema: { type: 'string' } };
   const selected = ['GET', 'HEAD', 'DELETE', 'POST'].map((method) => endpoint(method, '/orders', { requestBody }));
   const { document, warnings } = generate(selected);
   const item = document.paths['/orders'];
   for (const method of ['get', 'head', 'delete']) {
     assert.equal(Object.hasOwn(item[method], 'requestBody'), false);
-    assert.deepEqual(item[method]['x-dsh-requestBody'], item.post.requestBody);
+    assert.equal(Object.hasOwn(item[method], 'x-dsh-requestBody'), false);
   }
   assert.deepEqual(item.post.requestBody, { required: false, content: { 'application/json': { schema: { type: 'string' } } } });
   assert.deepEqual(warnings.map(({ code, endpointId }) => [code, endpointId]), [

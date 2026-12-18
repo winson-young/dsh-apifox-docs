@@ -52,6 +52,7 @@ for (const [framework, readId, createId] of samples) {
     assert.equal(raw, await readFile(second.file, 'utf8'));
     assert.equal(file.summary.byteSize, Buffer.byteLength(raw));
     const api = JSON.parse(raw);
+    assert.doesNotMatch(raw, /x-dsh-/);
     assert.deepEqual(api.info, { title: '验收项目', version: '2.0' });
     const get = api.paths[readId.slice(4)].get;
     assert.equal(get.parameters.find(({ in: location }) => location === 'path').required, true);

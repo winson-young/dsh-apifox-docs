@@ -129,6 +129,8 @@ For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 
 Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` format. Query parameters, path parameters and responses keep their formats. If only an old record shows JSON, [check the remote document](#remote-checks) first.
 
+Comparisons and exports skip the global `Authorization` header, regardless of case. Other headers and query parameters with the same name are unaffected. Source locations, confidence and diagnostics stay local. Exported and synced documents omit `x-dsh-*` extensions.
+
 All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Batches of 50 run in sequence. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically.
 
 </details>

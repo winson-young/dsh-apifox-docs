@@ -139,6 +139,8 @@ dsh plugin --profile web add dsh-apifox-docs
 
 PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段保留 `binary` 格式。查询参数、路径参数和响应格式保持原样。如果只有旧记录显示 JSON，先[核对远端文档](#remote-check)。
 
+`Authorization` 请求头由全局鉴权管理，插件不区分大小写，比较和导出时都会跳过它。其他请求头和同名查询参数正常处理。源码位置、解析置信度和诊断信息只在本地查看，导出和同步的文档不写入 `x-dsh-*` 扩展。
+
 上传前会重新扫描。所选 ID 未全部命中时，整次上传停止。每批 50 个接口依次上传，部分失败时 `ok` 为 `false`，详情见 `errors`。已完成的批次不会回滚。
 
 默认使用 `AUTO_MERGE` 合并策略，不删除 Apifox 中的其他接口，也不改动已有目录归属。`overwriteBehavior` 还可选 `OVERWRITE_EXISTING`、`KEEP_EXISTING` 或 `CREATE_NEW`。`folderId`、`schemaFolderId`、`branchId`、`moduleId` 可用于为本次同步指定项目内目标。

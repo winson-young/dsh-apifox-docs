@@ -28,7 +28,7 @@ test('规范化无关顺序、文档空白和扫描元数据', () => {
     confidence: 'uncertain', notes: ['尚待核实'],
     source: { file: 'app/CreateUser.php', line: 119, framework: 'webman' },
     params: [
-      { ...before.params[1], name: 'x-version', schema: { enum: ['v2', 'v1'], type: 'string', raw: 'source only', nullable: false } },
+      { ...before.params[1], name: 'x-version', schema: { enum: ['v2', 'v1'], type: 'string', raw: 'source only', 'x-dsh-notes': ['local'], nullable: false } },
       before.params[0],
     ],
     requestBody: {
@@ -53,11 +53,20 @@ test('契约变化和文档语义变化会改变指纹', () => {
   assert.notEqual(fingerprint(endpoint({ description: 'Use `A  B`.' })), fingerprint(endpoint({ description: 'Use `A B`.' })));
 });
 
+test('全局鉴权头不参与指纹，同名查询参数和其他请求头仍参与', () => {
+  const base = endpoint();
+  const auth = { in: 'header', name: 'AUTHORIZATION', required: true, schema: { type: 'string' } };
+  const withParam = param => fingerprint(endpoint({ params: [...base.params, param] }));
+  assert.equal(withParam(auth), fingerprint(base));
+  assert.notEqual(withParam({ ...auth, in: 'query' }), fingerprint(base));
+  assert.notEqual(withParam({ ...auth, name: 'X-Authorization' }), fingerprint(base));
+});
+
 test('契约索引经 JSON 往返后保留字段名和类型，敏感内容只用摘要表示', () => {
   const privateExample = { token: 'secret-token-value', payload: ['full request data', 2] };
   const value = endpoint({
     description: 'Do not publish secret-token-value.',
-    params: [{ in: 'header', name: 'Authorization', required: true, schema: { type: 'string' }, example: privateExample }],
+    params: [{ in: 'header', name: 'X-Custom', required: true, schema: { type: 'string' }, example: privateExample }],
     requestBody: { contentType: 'application/json', required: true, schema: {
       type: 'object', raw: 'raw source value', example: privateExample,
       properties: { token: { type: 'string', default: 'secret-token-value', enum: ['secret-token-value'] } },

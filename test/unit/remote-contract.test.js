@@ -27,6 +27,21 @@ async function inventory(t, change = () => {}) {
 }
 const state = confirmations => project({ currentScan: [endpoint], baseline: { confirmations } }).byId.get(id).state;
 
+test('路径与操作级授权头及组件引用均忽略，远端业务请求头仍会产生差异', async t => {
+  const rows = await inventory(t, (op, doc) => {
+    doc.components = { parameters: { Auth: { in: 'header', name: 'Authorization' } } };
+    doc.paths[path].parameters = [{ $ref: '#/components/parameters/Auth' }];
+    op.parameters.push({ in: 'header', name: 'aUtHoRiZaTiOn', schema: { oneOf: [] } });
+  });
+  const unverified = new Set();
+  const next = reconcile(baseline(endpoint), rows, scan, unverified);
+  assert.equal(unverified.size, 0);
+  assert.equal(state(next), 'synced');
+  assert.deepEqual(next[id].contract.params, fingerprintEndpoint(endpoint).contract.params);
+  const business = await inventory(t, op => op.parameters.push({ in: 'header', name: 'X-Platform', schema: { type: 'string' } }));
+  assert.equal(state(reconcile(baseline(endpoint), business, scan)), 'modified');
+});
+
 test('远端已是表单时校正旧 JSON 观测，重复检查稳定且不扩大删除权限', async t => {
   const rows = await inventory(t);
   const before = baseline();

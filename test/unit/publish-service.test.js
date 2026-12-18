@@ -299,7 +299,7 @@ test('待确认项只按人工勾选上传，重复路由不可选，成功后�
   assert.equal((await status()).job.phase, 'completed');
   assert.equal(sent.length, 1);
   assert.deepEqual(Object.keys(sent[0]), ['/v2/assets']);
-  assert.equal(sent[0]['/v2/assets'].post['x-dsh-confidence'], 'uncertain');
+  assert.doesNotMatch(JSON.stringify(sent[0]), /x-dsh-|AssetController.php/);
   assert.equal(sent[0]['/v2/assets'].get, undefined);
   const synced = await request('changeList', { kind: 'synced', refresh: true });
   assert.deepEqual(synced.items.map((item) => item.id), [selected.id]);

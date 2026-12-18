@@ -148,6 +148,29 @@ test('接口库列表仅供阅读，首次项可显式选择，未知结果继�
   for (const { id, kind } of result.items) assert.ok(listView(view, { kind }).items.some((row) => row.id === id));
 });
 
+test('历史确认带授权头时离线比较不误报，不掩盖真正的请求头变化，也不改写历史', () => {
+  const item = route('/developer/resource/compile', { params: [] }, 'POST');
+  const state = fixture([item]);
+  const auth = { in: 'header', name: 'authorization', required: true, schema: { type: 'string' } };
+  const old = snapshot(item);
+  old.contract.params.push(auth);
+  old.fingerprint = '1234abcd';
+  state.baseline.confirmations[item.id] = { ...old, confirmedAt: when };
+  const saved = structuredClone(state.baseline);
+  const same = buildView(state);
+  assert.equal(same.byId.get(item.id).kind, 'synced');
+  assert.deepEqual(same.details.get(item.id).details, []);
+  item.params.push({ ...auth, name: 'X-Platform' });
+  const changed = buildView(state).details.get(item.id);
+  assert.equal(changed.kind, 'modified');
+  assert.match(changed.reasons.join(), /x-platform/i);
+  assert.doesNotMatch(JSON.stringify([changed.reasons, changed.details]), /authorization/i);
+  assert.deepEqual(state.baseline, saved);
+  state.scan.endpoints = [];
+  state.baseline.ignores[item.id] = { fingerprint: 'removed:1234abcd', ignoredAt: when };
+  assert.equal(buildView(state).byId.get(item.id).kind, 'ignored');
+});
+
 test('只在详情输出当前契约，保留必填、示例和嵌套类型，清除凭据、源码和历史结构', () => {
   const id = 'GET /details';
   const old = route('/details', { description: 'old documentation', requestBody: { schema: { properties: { old: { type: 'integer' } } } } });
@@ -171,7 +194,8 @@ test('只在详情输出当前契约，保留必填、示例和嵌套类型，�
   assert.equal(detail.confirmedContractDigest, snapshot(old).fingerprint);
   assert.equal(detail.confirmedAt, when);
   const { params, requestBody, responses } = detail.currentContract;
-  assert.equal(params[1].schema.minimum, 0);
+  assert.deepEqual(params.map(p => p.name), ['page']);
+  assert.equal(params[0].schema.minimum, 0);
   assert.deepEqual(requestBody.schema.required, ['token', 'age']);
   assert.deepEqual(requestBody.schema.properties.age.enum, [0, 1]);
   assert.equal(requestBody.schema.properties.age.example, null);
