@@ -311,6 +311,7 @@ test('数组校验保留嵌套类型，多文件不退化成单文件或联合�
     class Api { function run($request) {
       v::input($request->post(), [
         'items' => v::arrayType()->each(v::key('id', v::intVal())->key('name', v::stringType(), false)),
+        'str' => v::optional(v::arrayType()->each(v::length(1, 50)->setName('str'))),
         'status' => v::in(array_merge([0], [1,2])),
       ]);
       v::input($request->file(), ['images' => v::optional(v::arrayVal()->each(v::file()))]);
@@ -320,6 +321,8 @@ test('数组校验保留嵌套类型，多文件不退化成单文件或联合�
   const result = api.analyze(route('Api'), [], 'webman');
   assert.equal(result.notes, undefined);
   const fields = result.requestBody.schema.properties;
+  assert.deepEqual(result.requestBody.schema.required, ['items', 'status']);
+  assert.deepEqual(fields.str, { type: 'array', items: { type: 'string', minLength: 1, maxLength: 50 } });
   assert.deepEqual(fields.status.enum, [0, 1, 2]);
   assert.deepEqual(fields.items.items, { type: 'object', required: ['id'], properties: {
     id: { type: 'integer' }, name: { type: 'string' },

@@ -132,3 +132,64 @@ test('本地引用可核对，但不保存远端文案、默认值或示例', as
   assert.deepEqual(next[id].contract, fingerprintEndpoint(endpoint).contract);
   assert.doesNotMatch(JSON.stringify(next), /private-/);
 });
+
+const item = { type: 'string' };
+const list = { type: 'array', items: item };
+function withFields(properties, required = [], contentType = form) {
+  return { ...endpoint, requestBody: { contentType, required: false,
+    schema: { type: 'object', properties, required } } };
+}
+const indexed = { 'str[0]': item, 'str[1]': item };
+
+test('历史表单数字下标和空下标均可表示数组，未声明必填时保持可选', () => {
+  const local = withFields({ str: list });
+  for (const fields of [indexed, { 'str[]': item }, { 'str[]': list }, { 'str[7]': item }]) {
+    const saved = baseline(withFields(fields));
+    const copy = structuredClone(saved);
+    const row = project({ baseline: saved, currentScan: [local] }).byId.get(id);
+    assert.equal(row.state, 'synced');
+    assert.deepEqual(row.previous.contract.requestBody, row.contract.requestBody);
+    assert.deepEqual(saved, copy);
+  }
+});
+
+test('已有一个索引必填只说明数组必填，其他索引不是固定字段；真正的必填变化仍可见', () => {
+  const local = withFields({ str: list });
+  const saved = baseline(withFields(indexed, ['str[0]']));
+  const optional = project({ baseline: saved, currentScan: [local] }).byId.get(id);
+  assert.equal(optional.state, 'modified');
+  assert.deepEqual(optional.previous.contract.requestBody.schema.required, ['str']);
+  assert.deepEqual(optional.previous.contract.requestBody.schema.properties, [['str', list]]);
+  const required = withFields({ str: list }, ['str']);
+  assert.equal(project({ baseline: saved, currentScan: [required] }).byId.get(id).state, 'synced');
+  assert.equal(project({ baseline: baseline(withFields(indexed)), currentScan: [required] }).byId.get(id).state, 'modified');
+});
+
+test('远端导出按下标展开时保留已确认的元素约束，类型变化仍提示', async t => {
+  const local = withFields({ str: { type: 'array', items: { type: 'string', maxLength: 50 } } }, ['str']);
+  const snapshot = baseline(local);
+  const rows = await inventory(t, op => {
+    op.requestBody.content[form].schema = withFields(indexed, ['str[0]']).requestBody.schema;
+  });
+  const current = { ...scan, endpoints: [local] };
+  const next = reconcile(snapshot, rows, current);
+  assert.deepEqual(next[id].contract, snapshot.confirmations[id].contract);
+  const changed = withFields({ str: { type: 'array', items: { type: 'integer' } } }, ['str']);
+  assert.equal(project({ baseline: { confirmations: next }, currentScan: [changed] }).byId.get(id).state, 'modified');
+});
+
+test('标量、JSON 字面键、混合类型及同名字段冲突不折叠，真实删除仍显示', () => {
+  for (const [previous, current] of [
+    [withFields(indexed), withFields({ str: item })],
+    [withFields(indexed, [], json), withFields({ str: list }, [], json)],
+    [withFields({ ...indexed, 'str[1]': { type: 'integer' } }), withFields({ str: list })],
+    [withFields({ str: list, ...indexed }), withFields({ str: list })],
+    [withFields({ 'str[key]': item }), withFields({ str: list })],
+    [withFields(indexed), withFields({})],
+  ]) {
+    const saved = baseline(previous);
+    const row = project({ baseline: saved, currentScan: [current] }).byId.get(id);
+    assert.equal(row.state, 'modified');
+    assert.deepEqual(row.previous.contract, saved.confirmations[id].contract);
+  }
+});
