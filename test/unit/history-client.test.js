@@ -34,6 +34,24 @@ test('history filters, paging and refresh retain the session, scope and binding,
   assert.deepEqual(app.calls[2], { method: 'historyList', ...target, status: [], kind: ['delete'] });
 });
 
+test('核对上传先请求当前绑定的远端复扫，离线不伪造成功，不重复提交', async () => {
+  for (const available of [true, false]) {
+    const upload = { ...op, kind: 'sync' };
+    const verification = { status: available ? 'confirmed' : 'still-unknown' };
+    const app = setup({
+      historyDetail: () => ({ ok: true, operation: upload }),
+      changeList: () => ({ ok: true, scopeKey: target.scopeKey, remoteCheck: available ? 'checked' : 'unavailable' }),
+      historyVerify: () => ({ ok: true, operation: { ...upload, verification } }),
+    });
+    await app.model.detail(op.operationId);
+    await Promise.all([app.model.detail(op.operationId, true), app.model.detail(op.operationId, true)]);
+    assert.deepEqual(app.calls.map(c => c.method), ['historyDetail', 'changeList', 'historyVerify']);
+    assert.deepEqual(app.calls[1], { method: 'changeList', ...target, refresh: true, limit: 1 });
+    assert.equal(app.view.unavailable, !available);
+    assert.equal(app.view.operation.verification, verification);
+  }
+});
+
 test('verify preserves the original result, refreshes the matching row and cannot replay', async () => {
   const verification = { status: 'confirmed', checkedAt: new Date().toISOString() };
   const app = setup({ historyVerify: () => ({ ok: true, operation: { ...op, verification }, verification }) });

@@ -354,6 +354,58 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
 });
 
+test('回执不完整时重扫逐条比对远端；只恢复同版本、同方法的上传，不重发也不改写历史', async t => {
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const doc = { openapi: '3.0.0', info: { title: 'test', version: '1' }, paths: {} };
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(String(url), /export-openapi$/);
+    return Response.json(doc);
+  });
+  const { call, status, requests } = await fixture(t, (n, request) => {
+    Object.assign(doc.paths, JSON.parse(JSON.parse(request.body).input).paths);
+    return n === 3 ? 1 : 2;
+  }, undefined, readInventory, true);
+  const { plan } = await call('publishPlan');
+  await call('publishConfirm', { planId: plan.planId });
+  const first = await until(status, s => s.job?.phase === 'partial' && s.counts?.synced === 4);
+  const { scopeKey, revision, job } = first;
+  assert.equal(job.unconfirmed, 2);
+  const initial = await detail(call, first);
+  const verify = () => call('historyVerify', { revision, scopeKey, operationId: job.jobId });
+  const reload = () => call('changeList', { revision, scopeKey, kind: 'failed', refresh: true });
+  const [one, two] = initial.items.filter(row => row.result === 'uncertain');
+  const key = two.method.toLowerCase();
+  const operation = doc.paths[two.path][key];
+  doc.paths[two.path] = { [key === 'post' ? 'get' : 'post']: operation };
+  const partial = await reload();
+  assert.equal(partial.remoteCheck, 'checked', JSON.stringify(partial));
+  assert.deepEqual(partial.items.map(row => row.id), [two.endpointId]);
+  assert.equal(partial.items[0].uploadIssue, 'checkAbsent');
+  const current = await status();
+  assert.equal(current.job.succeeded, 5);
+  assert.equal(current.job.unconfirmed, 1);
+  assert.equal((await verify()).verification.status, 'still-unknown');
+  doc.paths[two.path] = { [key]: { ...operation, summary: 'other version' } };
+  assert.equal((await reload()).items[0].uploadIssue, 'checkText');
+  doc.paths[two.path] = { [key]: { ...operation, responses: {} } };
+  assert.equal((await reload()).items[0].uploadIssue, 'checkIncomplete');
+  doc.paths[two.path] = { [key]: { ...operation, parameters: [...(operation.parameters ?? []),
+    { in: 'header', name: 'Content-Type', schema: { type: 'string' } }] } };
+  assert.equal((await reload()).total, 0);
+  const done = await status();
+  assert.equal(done.job.phase, 'completed');
+  assert.equal(done.job.failed, 0);
+  assert.equal(done.job.succeeded, job.total);
+  assert.deepEqual(done.job.failures, []);
+  assert.equal(done.counts.synced, job.total);
+  const result = await verify();
+  assert.equal(result.verification.status, 'confirmed');
+  assert.deepEqual(result.operation.summary, initial.summary);
+  assert.equal(result.operation.items.find(i => i.endpointId === one.endpointId).result, 'uncertain');
+  assert.equal((await reload()).total, 0);
+  assert.equal(requests(), 3);
+});
+
 test('计数不完整后全局重试与普通勾选均拒绝，核实远端后只能单项再确认', async (t) => {
   const { call, status, requests } = await fixture(t, (n) => n >= 3 ? 1 : 2, undefined, null, true);
   const { plan } = await call('publishPlan');

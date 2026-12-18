@@ -63,7 +63,7 @@ Saving a source file triggers a local check of routes, parameters, validation ru
 | Added or modified | Review and sync, or ignore locally until the definition changes again. |
 | Uncertain | Check for missing dynamic parameters or response fields. Select manually if the route and handler are known. Resolve duplicate routes, incomplete scans and remote conflicts first. |
 | Removed locally | Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. |
-| Failed | Review the operation in sync history. Check Apifox before retrying an unknown outcome. |
+| Failed or unconfirmed | Review confirmed failures separately from unknown outcomes. Use **Check Apifox** before retrying. |
 
 ## Remote checks
 
@@ -73,7 +73,7 @@ Saving a source file triggers a local check of routes, parameters, validation ru
 | --- | --- | --- |
 | Save a PHP file | Local source and saved records | Review edits as you work |
 | Rescan / Check now | Local source and the target’s [OpenAPI export](https://apifox-openapi.apifox.cn/api-173411997) | Check a teammate’s remote edit or a stale comparison |
-| Sync history → Refresh status | Local records for that operation | Check an upload outcome without resending it |
+| Sync history → Check Apifox | The bound project’s export and local upload records | Verify each outcome without resending or deleting endpoints |
 
 Suppose the scanner infers `multipart/form-data` for `POST /api/orders`. The plugin checks whether the path exists, then compares the request format, parameters, required fields, types and response structure for unambiguous endpoints with **the same method and path**.
 
@@ -98,7 +98,7 @@ Open **Sync history** in the workbench or under **More actions** in the session 
 
 ![Dark theme showing dated sync operations, outcome counts and filters](docs/images/history-en.png)
 
-History reflects the outcome at the time of each operation. **Refresh status** checks local records without resending a request. Verify any remaining unknown outcomes in Apifox before retrying individually. For known failures, use **More actions → Preview failed uploads**.
+History preserves the original outcome. For unconfirmed uploads, use **Rescan** or **Check Apifox** in sync history. Only an unchanged local version with a matching remote method, path and document can be confirmed. Verification is shown separately. Check the workbench for discrepancies. If the export is unavailable, verification uses local records only. Verify in Apifox before retrying individually. For known failures, use **More actions → Preview failed uploads**.
 
 ## Tool reference
 

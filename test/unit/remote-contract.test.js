@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fingerprintEndpoint } from '../../lib/fingerprint.js';
 import { readInventory } from '../../lib/changes/inventory.js';
 import { reconcile } from '../../lib/changes/reconcile.js';
+import { uploadDifference } from '../../lib/changes/remote-contract.js';
 import { project } from '../../lib/endpoint-state/projector.js';
 import { generateOpenApi } from '../../lib/openapi.js';
 
@@ -26,6 +27,24 @@ async function inventory(t, change = () => {}) {
   return readInventory({ projectId: 7, accessToken: 'fixture-only' });
 }
 const state = confirmations => project({ currentScan: [endpoint], baseline: { confirmations } }).byId.get(id).state;
+
+test('未知上传的核对不借用旧快照：参数、约束、响应和说明缺失均不能确认', () => {
+  const { document } = generateOpenApi([endpoint], { title: 'test', version: '1' });
+  const operation = document.paths[path].post;
+  assert.equal(uploadDifference(endpoint, { operation }), null);
+  for (const [issue, change] of [
+    ['checkParams', op => { op.parameters = []; }],
+    ['checkBody', op => { op.requestBody.content[form].schema.properties.feedback_id.minimum = 2; }],
+    ['checkBody', op => { delete op.requestBody; }],
+    ['checkResponse', op => { delete op.responses['200'].content; }],
+    ['checkText', op => { delete op.summary; }],
+    ['checkIncomplete', op => { op.requestBody = { $ref: '#/components/requestBodies/missing' }; }],
+  ]) {
+    const copy = structuredClone(operation);
+    change(copy);
+    assert.equal(uploadDifference(endpoint, { operation: copy }), issue);
+  }
+});
 
 test('路径与操作级授权头及组件引用均忽略，远端业务请求头仍会产生差异', async t => {
   const rows = await inventory(t, (op, doc) => {

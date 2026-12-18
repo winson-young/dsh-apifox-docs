@@ -1088,6 +1088,17 @@ test('缺少方法选项的预览不可确认上传', async (t) => {
   assert.equal(button(panel.view(), '确认上传'), undefined);
 });
 
+test('待核实上传不同时计入失败，也不提示网络故障', async t => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ({ ...ready, job: { ...running, phase: 'failed', succeeded: 0, failed: 2, unconfirmed: 2,
+      code: 'UNCONFIRMED_BATCH', failures: ['a', 'b'].map(id => ({ id, code: 'UNCONFIRMED_BATCH' })) } }),
+  }, 'zh');
+  assert.ok(hasText(panel.view(), '上传结果待核实'));
+  assert.equal(metric(panel.view(), 'pendingCheck'), 2);
+  assert.equal(metric(panel.view(), 'uploadFailures'), 0);
+  assert.equal(hasText(panel.view(), '上传失败，请核对目标和网络连接。'), false);
+});
+
 test('previews destination without publishing, consumes confirmation once and permits cancellation', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ready,
@@ -1100,7 +1111,7 @@ test('previews destination without publishing, consumes confirmation once and pe
   await panel.tick();
   const preview = find(panel.view(), (node) => node.props.className?.includes('apifox-session-picker__publish'));
   for (const value of ['Alpha (#11)', 'api', 'main', 15, 19, 21, 45, '覆盖已有内容', '待确认', '新增', '修改',
-    '本地已移除', '已确认同步', '已忽略', '操作失败']) {
+    '本地已移除', '已确认同步', '已忽略', '失败或待核实']) {
     assert.ok(hasText(preview, value), value);
   }
   assert.equal(hasText(preview, '待首次发布'), false);
