@@ -119,6 +119,34 @@ test('从本地详情进入工作台只定位当前方法、状态和路径，�
   }
 });
 
+test('待同步和兼容入口默认全不选，轮询、筛选和重新核对都不自动加入新变化', async () => {
+  for (const kind of ['sync', 'pending', 'all']) {
+    const manual = row('GET /orders'), other = row('POST /cart', 'added');
+    const app = setup([manual, other]);
+    await app.model.onStatus(kind);
+    assert.equal(app.view.kind, kind);
+    assert.equal(app.data.safeSelection.length, 2);
+    assert.equal(app.view.selection.size, 0);
+    await app.model.submit('sync');
+    assert.equal(app.calls.length, 1);
+    app.model.choose([manual], true);
+    app.data.items.push(row('GET /new', 'added'));
+    app.data.version = 'v2';
+    await app.model.onStatus(kind);
+    assert.equal(app.calls.at(-1)[1].knownVersion, 'v1');
+    assert.equal(app.view.items.length, 3);
+    assert.deepEqual([...app.view.selection.keys()], [manual.id]);
+    await app.model.list({ query: '/new' });
+    assert.deepEqual([...app.view.selection.keys()], [manual.id]);
+    app.model.choose([manual], false);
+    app.data.items.push(row('GET /another'));
+    app.data.version = 'v3';
+    await app.model.list({ query: '', refresh: true });
+    assert.equal(app.view.items.length, 4);
+    assert.equal(app.view.selection.size, 0);
+  }
+});
+
 test('待确认页手动勾选可同步项，刷新保留勾选，取消后不再提交', async () => {
   const manual = { ...row('POST /image', 'uncertain'), canSync: true };
   const blocked = row('GET /conflict', 'uncertain');
@@ -140,15 +168,17 @@ test('待确认页手动勾选可同步项，刷新保留勾选，取消后不�
 });
 
 const operation = (method, path = '/orders', kind) => ({ ...row(`${method} ${path}`, kind), path, method });
-test('同路径默认只选 POST，跨筛选替换方法后全选、预览与取消都使用准确的操作 ID', async () => {
+test('同路径手动全选优先 POST，跨筛选替换方法后全选、预览与取消都使用准确的操作 ID', async () => {
   const rows = ['GET', 'POST', 'PATCH'].map((method) => operation(method));
   const app = setup(rows, { changePrepare: ({ selected }) => ({ ok: true, plan: { planId: 'only', action: 'sync',
     projectId: 2, total: selected.length, ids: selected.map(({ id }) => id) } }) });
   await app.model.list();
   assert.equal(app.view.total, 1);
   assert.equal(app.view.items.length, 3);
-  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
+  assert.equal(app.view.selection.size, 0);
   assert.deepEqual(pageItems(app.view).map(({ id }) => id), ['POST /orders']);
+  app.model.choose(pageItems(app.view), true);
+  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
   await app.model.list({ methods: ['GET'] });
   app.model.choose(app.view.items, true);
   await app.model.list({ methods: [] });
@@ -172,6 +202,8 @@ test('同路径默认只选 POST，跨筛选替换方法后全选、预览与取
 test('筛选隐藏其他已选方法时，列表与单项详情提示将替换的方法，清空后提示消失', async () => {
   const { hiddenMethod, selectionSummary } = entry.factory();
   const app = setup([operation('GET'), operation('POST'), operation('GET', '/cart')]);
+  await app.model.list();
+  app.model.choose(pageItems(app.view), true);
   await app.model.list({ methods: ['GET'] });
   const hidden = () => hiddenMethod(app.view.items.filter((item) => item.path === '/orders'),
     Map.groupBy(app.view.selection.values(), (item) => item.id.split(' ')[1]));
@@ -192,8 +224,8 @@ test('全选按路径优先 GET，再按字母，跳过不可选方法、待确�
   const app = setup(rows);
   await app.model.list({ kind: 'all' });
   const expected = ['DELETE /orders', 'GET /cart'];
-  assert.deepEqual([...app.view.selection.keys()].sort(), expected);
-  app.model.choose(app.view.items, false);
+  assert.equal(app.view.selection.size, 0);
+  assert.deepEqual(pageItems(app.view).map(({ id }) => id).sort(), expected);
   app.model.choose(pageItems(app.view), true);
   assert.deepEqual([...app.view.selection.keys()].sort(), expected);
   app.model.choose(app.view.items.filter((row) => row.kind === 'uncertain'), true);
@@ -211,6 +243,8 @@ test('后台请求发出后切换方法，过时的响应不能恢复旧选择�
   const pending = Promise.withResolvers();
   const app = setup(rows, { changeList: (args, data) => args.knownVersion ? pending.promise : listView(data, args) });
   await app.model.list();
+  app.model.choose(pageItems(app.view), true);
+  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
   const polling = app.model.list({}, true);
   app.model.choose(app.view.items.filter(({ method }) => method === 'GET'), true);
   pending.resolve(listView(app.data, app.calls.at(-1)[1]));
@@ -218,10 +252,12 @@ test('后台请求发出后切换方法，过时的响应不能恢复旧选择�
   assert.deepEqual([...app.view.selection.keys()], ['GET /orders']);
 });
 
-test('自动勾选的方法失效时须重新确认，不自动改选同路径其他方法', async () => {
+test('手动勾选的方法失效时须重新确认，不自动改选同路径其他方法', async () => {
   const rows = [operation('GET'), operation('POST')];
   const app = setup(rows);
   await app.model.list();
+  app.model.choose(pageItems(app.view), true);
+  assert.deepEqual([...app.view.selection.keys()], ['POST /orders']);
   rows.pop();
   app.data.version = 'v2';
   await app.model.list({}, true);
@@ -232,11 +268,13 @@ test('自动勾选的方法失效时须重新确认，不自动改选同路径�
   assert.deepEqual([...app.view.selection.keys()], ['GET /orders']);
 });
 
-test('恢复时校验已有方法，过期或取消后即使有新默认方法也不重选', async () => {
+test('恢复时校验已有方法，过期或取消后即使有新建议方法也不重选', async () => {
   const memory = {};
   const rows = [operation('GET'), operation('PUT'), operation('GET', '/cancel')];
   const first = setup(rows, {}, memory);
   await first.model.onStatus();
+  first.model.choose(pageItems(first.view), true);
+  assert.deepEqual([...first.view.selection.keys()].sort(), ['GET /cancel', 'GET /orders']);
   first.model.choose(first.view.items.filter((row) => row.path === '/cancel'), false);
   first.model.choose(first.view.items.filter((row) => row.method === 'PUT'), true);
   first.model.dispose();
@@ -257,6 +295,7 @@ test('工作台恢复后，全部接口详情加入其他方法会替换已勾�
   const memory = {};
   const first = setup(rows, {}, memory);
   await first.model.onStatus();
+  first.model.choose(pageItems(first.view), true);
   first.model.dispose();
   const app = setup(rows, { changeDetail: ({ id }, data) => ({ ok: true, ...data.byId.get(id) }) }, memory);
   await app.model.onStatus('catalog');
@@ -286,16 +325,18 @@ test('远端缺失需手动勾选，远端核对恢复后即使列表未变化�
   assert.equal(app.view.selection.get(item.id), item);
 });
 
-test('切换筛选后远端缺失项从安全集合移除时撤回跨页自动勾选', async () => {
-  const item = row('GET /orders', 'added');
-  let safeSelection = [item];
-  const app = setup([item], { changeList: (args, data) => ({ ...listView(data, args), safeSelection }) });
-  await app.model.list();
-  assert.equal(app.view.selection.size, 1);
-  safeSelection = [];
+test('旧快照只恢复手选项，不把自动勾选项送去校验或跨筛选重新勾选', async () => {
+  const manual = row('GET /orders'), auto = row('GET /cart', 'added');
+  const memory = { snapshot: { ...target, selected: [manual, auto], automatic: [auto.id] } };
+  const app = setup([manual, auto], {}, memory);
+  await app.model.onStatus('sync');
+  assert.deepEqual(Array.from(app.calls[0][1].selected, ({ id }) => id), [manual.id]);
+  assert.deepEqual([...app.view.selection.keys()], [manual.id]);
+  app.data.items[1] = { ...auto, remoteMissing: true };
+  app.data.version = 'v2';
   await app.model.list({ query: 'other' });
   assert.equal(app.view.items.length, 0);
-  assert.equal(app.view.selection.size, 0);
+  assert.deepEqual([...app.view.selection.keys()], [manual.id]);
 });
 
 test('同步预览保留计划中的方法、目录依据和导入规则，配置的目录优先', () => {
@@ -317,7 +358,9 @@ test('ordinary select-page includes safe additions and edits only', async () => 
   const rows = [row('a'), row('b', 'removed'), row('c', 'added'), row('d', 'uncertain'), { ...row('e'), kind: 'failed' }];
   const app = setup(rows);
   await app.model.list();
+  assert.equal(app.view.selection.size, 0);
   assert.deepEqual(pageItems(app.view), [rows[0], rows[2]]);
+  app.model.choose(pageItems(app.view), true);
   assert.deepEqual([...app.view.selection.keys()], ['a', 'c']);
   app.model.choose(rows, true);
   assert.equal(app.view.selection.size, 4);
@@ -331,6 +374,7 @@ test('ordinary select-page includes safe additions and edits only', async () => 
 test('只读列表不能改动勾选或提交，回到日常清单保留仍有效的选择', async () => {
   const app = setup([row('a'), row('b', 'added')]);
   await app.model.onStatus('pending');
+  app.model.choose(pageItems(app.view), true);
   app.model.choose([app.view.items[1]], false);
   await app.model.onStatus('catalog');
   assert.equal(app.view.kind, 'catalog');
@@ -353,6 +397,7 @@ test('pending entry keeps explicit selections across filters, status updates and
   assert.equal(app.calls.at(-1)[1].knownVersion, undefined);
   assert.equal(app.view.total, 4);
   assert.deepEqual(pageItems(app.view), [rows[0], rows[2]]);
+  app.model.choose(pageItems(app.view), true);
   app.model.choose(pageItems(app.view), false);
   app.model.choose([rows[1]], true);
   await app.model.list({ kind: 'uncertain', query: 'd' });
@@ -374,10 +419,14 @@ test('按任务筛选：需处理按具体原因查询，已忽略仍能从全�
   await app.model.onStatus('issues');
   assert.equal(app.view.total, 2);
   assert.equal(app.view.selection.size, 0);
+  const counts = { responseUnknown: 1, uploadUnknown: 1 };
+  assert.deepEqual(app.view.options.issueCounts, counts);
   await app.model.list({ issue: 'responseUnknown' });
+  assert.deepEqual(app.view.options.issueCounts, counts);
   assert.deepEqual(app.view.items, [rows[2]]);
   await app.model.onStatus('catalog');
   assert.equal(app.view.issue, '');
+  assert.equal(app.view.options.issueCounts, undefined);
   await app.model.list({ states: ['ignored'] });
   assert.equal(app.view.items[0].id, 'b');
   await app.model.onStatus('sync');
@@ -429,10 +478,14 @@ test('cross-page selection survives polling and failed uploads, expired versions
     changeList: (args, data) => args.refresh ? { ok: true, scopeKey: 'other' } : listView(data, args),
   });
   await app.model.list();
-  assert.equal(app.view.selection.size, 21);
-  app.model.choose([...app.view.selection.values()], false);
+  assert.equal(app.view.selection.size, 0);
+  app.model.choose(pageItems(app.view), true);
+  assert.equal(app.view.selection.size, 20);
+  assert.equal(app.view.selection.has('20'), false);
+  app.model.choose(pageItems(app.view), false);
   app.model.choose([app.view.items[0]], true);
   await app.model.list({ page: 2 });
+  assert.deepEqual([...app.view.selection.keys()], ['00']);
   app.model.choose(app.view.items, true);
   await app.model.list({}, true);
   assert.equal(app.calls.at(-1)[1].knownVersion, 'v1');

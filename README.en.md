@@ -19,7 +19,7 @@ Open **Session panel → Apifox Docs**. The workbench starts on **Local changes*
 | Needs attention | Review uncertain endpoints, failed operations and unconfirmed outcomes. |
 | All endpoints | Browse in read-only mode, including synced and ignored paths. Removed paths are hidden by default. |
 
-Use **More filters** to search or narrow the list by HTTP method, status or reason. For example, in **Needs attention**, show only POST endpoints with unknown responses. **First publish** has its own card outside these views.
+In **Needs attention**, select a reason to filter by it, then select it again to clear it. Use **More filters** to narrow the results by HTTP method and other criteria. **First publish** has its own card outside these views.
 
 <details>
 <summary>Example field change (older interface; follow the navigation above)</summary>
@@ -76,18 +76,19 @@ For example, if an unpublished endpoint goes from 3 parameters to 9, the details
 
 Saving a source file triggers a local check of routes, parameters, validation rules, response shapes and documentation comments. Formatting or logging changes alone usually produce no entries. Saving, opening a notification and previewing are all read-only with respect to Apifox.
 
-1. Open **To sync** to review additions and modifications. You can ignore an endpoint locally until its definition changes again.
-2. Open a path to inspect the field changes, request, response and source. Select the method to publish.
-3. To send only the order endpoint, click **Clear selection**, select that path and verify that the count across pages is **1**.
-4. Click **Preview sync**, check the destination, folders and full selection, then click **Confirm sync**.
+1. Open **To sync** and review added or modified fields under **Overview and changes**. **Nothing is selected by default.** New changes also stay unselected.
+2. Choose individual endpoints or click **Select safe on page**. Use **Selected method** to switch methods. Only one method per path can be selected.
+3. Check the count across pages, click **Preview sync**, review the destination, folders and endpoints, then click **Confirm sync**.
 
-> **Filters and pagination preserve selections on other pages.** Eligible additions and modifications start selected across pages. Select an endpoint again if its version changes.
+> Filtering, changing pages or reopening the same workbench preserves your valid selections. Select an endpoint again if its version changes. You can ignore an endpoint until its definition changes again.
 
 **Locally removed paths** are not deleted by an upload. Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. Ignoring a removal only affects local records.
 
 ### Endpoints that need attention
 
-- **Uncertain:** Check for missing dynamic parameters or response fields. Select manually only when review is allowed. Resolve duplicate routes, missing handlers, incomplete scans and remote conflicts first.
+Each reason counts distinct paths. Different methods on a path can have different issues, so the counts may overlap.
+
+- **Incomplete source scan:** Checking Apifox cannot fill in missing request or response fields. Review the source and the recognized fields before selecting an endpoint manually. Resolve duplicate routes, missing handlers, incomplete scans and remote conflicts first.
 - **Failed or unconfirmed:** Inspect the original operation in [Sync history](#sync-history). If the outcome is unknown, use **Check Apifox** before retrying.
 
 ## Remote checks
@@ -107,7 +108,7 @@ Suppose the scanner infers `multipart/form-data` for `POST /api/orders`. The plu
 | Already a form, all other fields match | The plugin corrects its local record and clears the format change. No upload is needed. |
 | Still `application/json` | The format change remains. Preview and confirm only if you want to switch to a form. |
 | Already a form, but missing `note` | The format change clears. The new field stays visible for review. |
-| Export failed or part of the contract could not be read | The plugin retains earlier records for unverified fields and leaves affected endpoints unselected. Check permissions, connectivity and the remote definition. |
+| Export failed or part of the contract could not be read | The plugin retains earlier records for unverified fields. Check permissions, connectivity and the remote definition. |
 
 If a selected remote structure changes after preview, the plan expires. Rescan, review the changes and preview again.
 

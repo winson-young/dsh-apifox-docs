@@ -12,7 +12,7 @@ function load(overrides = {}) {
   runInNewContext(source, { window: { __ModuleLoader__: { load(entry) { module = entry.factory(); } } }, ...overrides });
   return module;
 }
-const { controller, validPlan, showValue } = load();
+const { controller, validPlan, showValue, pageItems } = load();
 const target = { sessionId: 'session', projectId: 3, revision: 'binding', scopeKey: 'scope' };
 const row = (id, kind = 'added') => ({ id, method: 'GET', path: `/${id}`, version: `v${id}`, kind, underlyingKind: kind,
   canSync: ['added', 'modified', 'unpublished', 'failed'].includes(kind), canIgnore: ['added', 'modified', 'removed'].includes(kind),
@@ -42,17 +42,26 @@ function setup(rows, overrides = {}, workspaceState) {
   return { model, data, calls, get view() { return state; } };
 }
 
-test('safe selection comes from the entire projection, respects opt-outs and never silently reselects changed versions', async () => {
+test('待同步默认不选，跨页手选后刷新只保留版本有效的选择，不追加新变化', async () => {
   const rows = Array.from({ length: 43 }, (_, i) => row(String(i).padStart(2, '0'), i % 2 ? 'added' : 'modified'));
   rows.push(...['unpublished', 'removed', 'failed', 'ignored', 'uncertain', 'synced'].map((kind) => row(kind, kind)));
   const app = setup(rows);
-  await app.model.onStatus();
+  await app.model.onStatus('sync');
   assert.equal(app.view.items.length, 20);
-  assert.equal(app.view.selection.size, 43);
+  assert.equal(app.data.safeSelection.length, 43);
+  assert.equal(app.view.selection.size, 0);
+  await app.model.submit('sync');
+  assert.equal(app.calls.at(-1).method, 'changeList');
+  app.model.choose(pageItems(app.view), true);
+  assert.equal(app.view.selection.size, 20);
   app.model.choose([app.view.items[0]], false);
   await app.model.list({ page: 2 });
   assert.ok(app.calls.at(-1).cursor);
+  assert.equal(app.view.selection.size, 19);
+  app.model.choose(pageItems(app.view), true);
   app.model.choose([app.view.items[0]], false);
+  await app.model.list({ page: 3 });
+  app.model.choose(pageItems(app.view), true);
   await app.model.list({ query: '42', methods: ['GET'] });
   assert.equal(app.calls.at(-1).cursor, undefined);
   assert.equal(app.view.selection.size, 41);
@@ -61,19 +70,17 @@ test('safe selection comes from the entire projection, respects opt-outs and nev
   app.data.items.push(row('new'));
   await app.model.list({}, true);
   assert.deepEqual([...app.view.dropped], ['03']);
-  assert.equal(app.view.added, 1);
-  assert.equal(app.view.selection.size, 41);
+  assert.equal(app.view.selection.size, 40);
   await app.model.list({ query: '' });
-  for (const id of ['00', '20', '03']) assert.ok(!app.view.selection.has(id));
-  assert.ok(app.view.selection.has('new'));
+  for (const id of ['00', '20', '03', 'new']) assert.ok(!app.view.selection.has(id));
   assert.ok(app.calls.every(({ method }) => method === 'changeList'));
   await app.model.submit('sync');
   const prepared = app.calls.at(-1);
   assert.equal(prepared.method, 'changePrepare');
   assert.equal(prepared.expectedVersion, 'second');
   assert.equal(prepared.scopeKey, 'scope');
-  assert.equal(prepared.selected.length, 41);
-  assert.ok(!prepared.selected.some(({ id }) => ['00', '20', '03'].includes(id)));
+  assert.deepEqual(Array.from(prepared.selected, ({ id }) => id),
+    rows.slice(0, 43).map(({ id }) => id).filter(id => !['00', '20', '03'].includes(id)));
   app.data.version = 'third';
   await app.model.list({}, true);
   assert.equal(app.view.plan, null);
@@ -85,6 +92,11 @@ test('跨页操作栏区分可同步数量和隐藏选择，混合选择仍需�
   const { selectionSummary } = load();
   const app = setup([...Array.from({ length: 21 }, (_, i) => row(`item${i}`)), row('z', 'removed')]);
   await app.model.list();
+  assert.equal(app.view.selection.size, 0);
+  app.model.choose(pageItems(app.view), true);
+  await app.model.list({ page: 2 });
+  app.model.choose(pageItems(app.view), true);
+  await app.model.list({ page: 1 });
   let stats = selectionSummary(app.view);
   assert.equal(stats.ready, 21);
   assert.equal(stats.offPage, 1);
@@ -106,7 +118,8 @@ test('reopen restores lightweight picks after validation, respects cancellations
   const rows = [row('a'), row('b'), row('c')];
   const first = setup(rows, { changeDetail: () => ({ ok: true, ...rows[1], currentContract: { description: 'private' } }) }, memory);
   await first.model.onStatus('pending');
-  first.model.choose([rows[0]], false);
+  first.model.choose(first.view.items, true);
+  first.model.choose([first.view.items[0]], false);
   await first.model.list({ query: 'b', sort: 'path' });
   await first.model.detail(rows[1]);
   await first.model.submit('sync');
@@ -125,7 +138,7 @@ test('reopen restores lightweight picks after validation, respects cancellations
   memory.snapshot.scopeKey = 'changed';
   const reset = setup(rows, {}, memory);
   await reset.model.onStatus('pending');
-  assert.equal(reset.view.selection.size, 3);
+  assert.equal(reset.view.selection.size, 0);
   assert.equal(reset.view.query, '');
 });
 
@@ -134,15 +147,19 @@ test('reopening a later page restores its cursor and never sends an offset', asy
   const rows = Array.from({ length: 45 }, (_, i) => row(String(i).padStart(2, '0')));
   const first = setup(rows, {}, memory);
   await first.model.onStatus();
+  first.model.choose([first.view.items[0]], true);
   await first.model.list({ page: 2 });
   await first.model.list({ page: 3 });
+  first.model.choose([first.view.items[0]], true);
   first.model.dispose();
   const next = setup(rows, {}, memory);
   await next.model.onStatus();
   assert.equal(next.view.page, 3);
   assert.equal(next.view.items[0].id, '40');
+  assert.deepEqual([...next.view.selection.keys()], ['00', '40']);
   await next.model.list({ page: 2 });
   assert.equal(next.view.items[0].id, '20');
+  assert.deepEqual([...next.view.selection.keys()], ['00', '40']);
   assert.ok(next.calls.every((call) => call.cursor && !('page' in call)));
 });
 
@@ -177,6 +194,8 @@ test('任务切换保留手动选择，预览仅发送当前任务，未发布�
   const rows = [row('change'), row('retry', 'failed'), row('new', 'unpublished')];
   const app = setup(rows);
   await app.model.onStatus('sync');
+  assert.equal(app.view.selection.size, 0);
+  app.model.choose(app.view.items, true);
   await app.model.onStatus('issues');
   const summary = () => load().selectionSummary(app.view);
   assert.equal(summary().ready, 0);
@@ -249,9 +268,10 @@ function renderLocal(view, props = {}, language = 'zh') {
   return { text, buttons };
 }
 
-test('混合通知分组只读取当前列表，来回切换保留取消勾选并隔离绑定', async () => {
-  const { data } = setup([row('changed')]);
-  const workspaceState = { snapshot: { ...target, entryKind: 'sync', selected: [], focusId: 'old',
+test('混合通知只读取当前列表，丢弃旧快照自动勾选，切换保留手选与取消并隔离绑定', async () => {
+  const { data } = setup([row('changed'), row('other', 'modified')]);
+  const workspaceState = { snapshot: { ...target, entryKind: 'sync', selected: data.safeSelection, focusId: 'old',
+    automatic: ['changed', 'other'], seenPaths: ['/changed', '/other'],
     filters: { kind: 'catalog', query: 'old', page: 3, methods: ['POST'], cursors: [] } } };
   const calls = [];
   const api = new Proxy({}, { get: (_, method) => ['icon', 'uiCss'].includes(method) ? undefined : (args) => {
@@ -274,7 +294,7 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
   const Panel = load().createPanel(ctx, React, api, new Map());
   const props = { ...target, workspaceState, initialKind: 'mixed',
     t: key => ({ localChanges: 'Local changes', toSync: 'To sync', issues: 'Needs attention', catalog: 'All endpoints' })[key] ?? key,
-    status: { ...target, counts: { sync: 1, issues: 7, catalog: 10 }, localChanges: { total: 2 } } };
+    status: { ...target, counts: { sync: 2, issues: 7, catalog: 10 }, localChanges: { total: 3 } } };
   const mixed = Panel(props), outer = [];
   assert.notEqual(mixed.props.key, Panel({ ...props, projectId: 4 }).props.key);
   assert.notEqual(mixed.props.key, Panel({ ...props, status: { ...props.status, revision: 'next' } }).props.key);
@@ -293,7 +313,7 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
     assert.equal(groups.props['aria-label'], 'Endpoint workspace');
     const [local, daily] = groups.children;
     assert.deepEqual(groups.children.map(button => button.children.at(-1).children.map(node => node.children?.[0] ?? node)),
-      [['Local changes', 2], ['To sync', 1], ['Needs attention', 7], ['All endpoints', 10]]);
+      [['Local changes', 3], ['To sync', 2], ['Needs attention', 7], ['All endpoints', 10]]);
     const list = elements.find(node => node.props?.view?.selection);
     return { daily, local, list: list?.props, close() { dispose.forEach(fn => fn()); } };
   }
@@ -307,8 +327,9 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
   assert.equal(first.list.view.query, '');
   assert.equal(first.list.view.page, 1);
   assert.equal(first.list.view.methods.length, 0);
-  assert.equal(first.list.view.selection.size, 1);
-  first.list.model.choose(first.list.view.items, false);
+  assert.equal(first.list.view.selection.size, 0);
+  first.list.model.choose(first.list.view.items, true);
+  first.list.model.choose([first.list.view.items[0]], false);
   await first.list.model.list({ query: 'changed' });
   first.local.props.onClick(); first.close();
   const second = await mountGroup();
@@ -316,7 +337,7 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
   assert.equal(second.list, undefined);
   second.daily.props.onClick(); second.close();
   const third = await mountGroup();
-  assert.equal(third.list.view.selection.size, 0);
+  assert.deepEqual([...third.list.view.selection.keys()], ['other']);
   assert.equal(third.list.view.query, 'changed');
   third.close();
   assert.deepEqual(calls, ['localList', 'changeList', 'changeList', 'localList', 'changeList']);
@@ -434,6 +455,7 @@ test('后台刷新移出待确认项后不再保留旧警告，再次刷新也�
 test('已选修改项完成同步后清除旧差异，不再显示已移出当前页', async () => {
   const app = setup([row('order', 'modified')]);
   await app.model.list();
+  app.model.choose(app.view.items, true);
   await app.model.detail(app.view.items[0]);
   assert.ok(app.view.selection.has('order'));
   await app.model.setJob({ jobId: 'sync', phase: 'running' });
@@ -484,6 +506,7 @@ test('unknown result needs a separate remote check before preparing exactly one 
   const uncertain = { ...row('timeout', 'failed'), uncertainResult: true, canRetryVerified: true, canSync: false };
   const app = setup([row('safe'), uncertain]);
   await app.model.list();
+  app.model.choose(pageItems(app.view), true);
   await app.model.detail(uncertain);
   const item = app.view.detail;
   await app.model.submit('sync', undefined, { item });
@@ -500,10 +523,11 @@ test('unknown result needs a separate remote check before preparing exactly one 
   assert.ok(!app.calls.some(({ method }) => method === 'changeCommit'));
 });
 
-test('job cancellation is single shot, partial success removes completed and default failed picks', async () => {
-  const job = { jobId: 'job', phase: 'running', succeeded: 0, failed: 0, failures: [], total: 3 };
-  const app = setup([row('a'), row('b'), row('c')], { changeCommit: () => ({ ok: true, job }), publishCancel: () => ({ ok: true }) });
+test('取消仅发送一次，部分成功后移除已完成和结果未知项，保留普通失败和未处理的手选', async () => {
+  const job = { jobId: 'job', phase: 'running', succeeded: 0, failed: 0, failures: [], total: 4 };
+  const app = setup([row('a'), row('b'), row('c'), row('d')], { changeCommit: () => ({ ok: true, job }), publishCancel: () => ({ ok: true }) });
   await app.model.list();
+  app.model.choose(app.view.items, true);
   await app.model.submit('sync');
   await app.model.submit('sync', 'plan');
   const commit = app.calls.find(({ method }) => method === 'changeCommit');
@@ -511,10 +535,12 @@ test('job cancellation is single shot, partial success removes completed and def
   assert.equal(commit.expectedVersion, 'first');
   await Promise.all([app.model.cancel('job'), app.model.cancel('job')]);
   assert.equal(app.calls.filter(({ method }) => method === 'publishCancel').length, 1);
-  app.data.items = [row('b', 'failed'), row('c')];
+  app.data.items = [{ ...row('b', 'failed'), version: 'unknown', uncertainResult: true, canSync: false }, row('c'), row('d', 'failed')];
   app.data.version = 'new';
-  await app.model.setJob({ ...job, phase: 'cancelled', succeeded: 1, failed: 1, failures: [{ id: 'b', code: 'TIMEOUT' }] });
-  assert.deepEqual([...app.view.selection.keys()], ['c']);
+  await app.model.setJob({ ...job, phase: 'cancelled', succeeded: 1, failed: 2,
+    failures: [{ id: 'b', code: 'TIMEOUT' }, { id: 'd', code: 'REJECTED' }] });
+  assert.deepEqual([...app.view.selection.keys()], ['c', 'd']);
+  assert.equal(app.view.selection.get('d').kind, 'failed');
   assert.equal(app.view.job.failures[0].id, 'b');
   assert.equal(app.calls.filter(({ method }) => method === 'changeCommit').length, 1);
 });
@@ -525,6 +551,7 @@ test('a prepare conflict preserves unchanged picks, lists conflicts and does not
     return { ok: false, code: 'PLAN_CHANGED', conflicts: ['a'] };
   } });
   await app.model.list();
+  app.model.choose(app.view.items, true);
   app.data.items = app.data.items.map((item) => ({ ...item }));
   await app.model.submit('sync');
   assert.deepEqual([...app.view.conflicts], ['a']);
@@ -543,6 +570,7 @@ test('history links require a readable job and disappear after clearing, includi
   await app.model.list();
   await app.model.setJob(job);
   assert.equal(recordId(app.view), 'job');
+  app.model.choose(app.view.items, true);
   await app.model.submit('ignore');
   await app.model.submit('ignore', 'plan');
   assert.equal(recordId(app.view), 'ignore');

@@ -65,6 +65,10 @@ test('先按稳定问题码筛选再按路径合并，四个入口各自去重�
   assert.equal(view.counts.issues, 4);
   assert.equal(view.operationCounts.uncertain, 5);
   assert.equal(issues().total, 4);
+  const counts = { paramsUnknown: 2, responseUnknown: 1, parseUnknown: 2 };
+  assert.deepEqual(issues().filterOptions.issueCounts, counts);
+  assert.deepEqual(issues({ methods: ['PATCH'], issue: 'paramsUnknown' }).filterOptions.issueCounts, { responseUnknown: 1 });
+  assert.deepEqual(issues({ query: '/b' }).filterOptions.issueCounts, { paramsUnknown: 1 });
   assert.equal(listView(view, { kind: 'sync' }).total, 2);
   assert.equal(issues().items[0].variants[0].method, 'POST');
   assert.deepEqual(issues({ issue: 'parseUnknown' }).items.map(row => row.path), ['/c', '/d']);
@@ -75,6 +79,7 @@ test('先按稳定问题码筛选再按路径合并，四个入口各自去重�
   assert.equal(issues({ issue: 'paramsUnknown', methods: ['patch'] }).total, 0);
   const first = issues({ limit: 1, issue: 'paramsUnknown' });
   assert.equal(first.items[0].id, 'POST /a');
+  assert.deepEqual(first.filterOptions.issueCounts, counts);
   assert.equal(issues({ limit: 1, issue: 'paramsUnknown', cursor: first.nextCursor }).items[0].path, '/b');
   assert.throws(() => issues({ limit: 1, issue: 'responseUnknown', cursor: first.nextCursor }), { code: 'PLAN_CHANGED' });
   assert.equal(issues({ limit: 1, issue: '', cursor: issues({ limit: 1 }).nextCursor }).items[0].path, '/b');
@@ -148,6 +153,17 @@ test('300 个方法合为 150 个路径，三种排序均整组翻页，跨页�
   const updated = buildView(state);
   assert.throws(() => catalog(updated, { cursor }), { code: 'PLAN_CHANGED' });
   assert.deepEqual(catalog(updated, { selected }).validSelected.map((item) => item.id), [selected[0].id]);
+});
+
+test('问题数量按路径去重，跨页提供各原因数量，不影响待同步的筛选项', () => {
+  const partial = { confidence: 'uncertain', diagnosticCodes: ['body_unknown'] };
+  const state = fixture([route('/a', partial), route('/a', partial, 'POST'), route('/b')]);
+  state.baseline.attempts['GET /b'] = { code: 'UNCONFIRMED_BATCH', at: when, fingerprint: 'previous' };
+  const view = buildView(state);
+  const page = listView(view, { kind: 'issues', issue: 'uploadUnknown', limit: 1 });
+  assert.equal(page.total, 1);
+  assert.deepEqual(page.filterOptions.issueCounts, { paramsUnknown: 1, uploadUnknown: 1 });
+  assert.equal(listView(view, { kind: 'sync' }).filterOptions.issueCounts, undefined);
 });
 
 test('接口库列表仅供阅读，首次项可显式选择，未知结果继续计入失败且单独核实', () => {
