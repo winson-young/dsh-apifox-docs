@@ -131,6 +131,7 @@ test('删除最后一个接口失败保留确认，仅能显式重试删除，�
   assert.equal(retry.counts.safe, 0);
   const [item] = retry.items;
   assert.equal(item.kind, 'failed');
+  assert.equal(item.issue, 'deleteFailed');
   assert.equal(item.underlyingKind, 'removed');
   assert.ok(item.canDelete && item.canIgnore && !item.canSync);
   assert.deepEqual((await commit(retry)).deleted, ids);
@@ -144,6 +145,20 @@ test('删除最后一个接口失败保留确认，仅能显式重试删除，�
   assert.equal((await list()).counts.added, 1);
 });
 
+test('删除预检不可用保留原码，不假称已删除失败，明确重试权限不变', async t => {
+  const { commit, list, read, route } = await workbench(t, () => {
+    throw Object.assign(new Error(), { code: 'DELETE_UNAVAILABLE' });
+  });
+  assert.equal((await commit(await list())).code, 'DELETE_UNAVAILABLE');
+  assert.equal((await read()).attempts[route.id].code, 'DELETE_UNAVAILABLE');
+  const { items: [item], counts } = await list('issues');
+  assert.equal(item.issue, 'remoteUnverified');
+  assert.equal(counts.failed, 1);
+  assert.match(item.reasons.join(), /尚未发起删除/);
+  assert.doesNotMatch(item.reasons.join(), /删除失败/);
+  assert.ok(item.canDelete && item.canIgnore && !item.canSync);
+});
+
 test('删除时远端身份不匹配转为不确定，保留确认并阻止进一步操作', async t => {
   const { commit, list, read, route } = await workbench(t, () => {
     throw Object.assign(new Error(), { code: 'REMOTE_MISMATCH' });
@@ -153,6 +168,7 @@ test('删除时远端身份不匹配转为不确定，保留确认并阻止进�
   assert.equal(counts.uncertain, 1);
   assert.equal(counts.pending, 0);
   assert.equal(counts.failed, 0);
+  assert.equal(items[0].issue, 'remoteMismatch');
   assert.ok(!items[0].canDelete && !items[0].canSync && !items[0].canIgnore);
   assert.ok((await read()).confirmations[route.id]);
 });
@@ -161,6 +177,10 @@ test('重新打开历史后仍可核实断线记录，不重发删除或将同�
   const remove = t.mock.fn(() => { throw Object.assign(new Error(), { code: 'DELETE_UNCONFIRMED' }); });
   const { list, commit, workspace, identity, read } = await workbench(t, remove);
   const { operationId } = await commit(await list());
+  const { items: [item] } = await list('issues');
+  assert.equal(item.issue, 'remoteUnverified');
+  assert.match(item.reasons.join(), /删除结果未确认/);
+  assert.ok(!item.canDelete && !item.canSync && !item.canIgnore);
   const history = createHistory({ storageHome: workspace });
   const args = { operationId, sessionId: 'test' };
   const before = await read();

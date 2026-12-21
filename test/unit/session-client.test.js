@@ -26,6 +26,7 @@ const hasText = (view, text) => Boolean(find(view, (node) => node.children?.incl
 const field = (view, type) => find(view, (node) => node.type === type);
 const metric = (view, key) => find(view, (node) => node.type === 'dd' && node.props.key === key + '-value')?.children[0];
 const initialCounts = { total: 5, pending: 5, changed: 0, actionable: 5, safe: 0, unpublished: 5, synced: 0,
+  sync: 0, issues: 0, catalog: 5,
   added: 0, modified: 0, removed: 0, ignored: 0, failed: 0, uncertain: 0 };
 
 function setup(responses, browser = {}, language = 'en', loadChanges) {
@@ -440,7 +441,7 @@ test('the session-scoped slot routes reads and writes to its own sessionId', asy
   ]);
 });
 
-async function localPanel(t, responses, language, loadChanges) {
+async function localPanel(t, responses, language, loadChanges, navigation) {
   let timer, observe, visibility;
   const browser = {
     setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
@@ -461,7 +462,7 @@ async function localPanel(t, responses, language, loadChanges) {
   picker.render();
   await setImmediate();
   const component = find(picker.render(), (node) => typeof node.type === 'function');
-  if (loadChanges) Object.assign(component.props, { expanded: true, route: {} });
+  if (loadChanges || navigation) Object.assign(component.props, { expanded: true, route: {}, ...navigation });
   const local = mount(component.props.key, component);
   local.render();
   await setImmediate();
@@ -505,13 +506,13 @@ test('local baseline reads status while visible and watches for changes after in
   await panel.tick();
   const view = panel.view();
   assert.ok(hasText(view, 'Watching'));
-  assert.ok(hasText(view, '5 endpoints ready for initial upload'));
+  assert.ok(hasText(view, 'First publish 5'));
   assert.equal(field(view, 'dl'), undefined);
   assert.equal(metric(panel.diagnostics(), 'total'), 5);
   assert.equal(metric(panel.diagnostics(), 'pending'), 5);
   assert.equal(metric(panel.diagnostics(), 'synced'), 0);
   assert.equal(metric(panel.diagnostics(), 'changed'), 0);
-  assert.ok(button(view, 'Preview initial upload (5)'));
+  assert.ok(button(view, 'Review and publish'));
   assert.equal(field(view, 'time').props.dateTime, '2026-12-15T02:03:00.000Z');
   assert.equal(panel.delay(), 1000);
   await panel.intersect(false);
@@ -522,20 +523,22 @@ test('local baseline reads status while visible and watches for changes after in
   await panel.hide(false);
   assert.equal(metric(panel.diagnostics(), 'pending'), 2);
   assert.equal(metric(panel.diagnostics(), 'synced'), 3);
-  assert.ok(button(panel.view(), 'Preview initial upload (2)'));
+  assert.ok(hasText(panel.view(), 'First publish 2'));
+  assert.ok(button(panel.view(), 'Review and publish'));
 });
 
 test('the last removed endpoint remains pending without an initial upload', async (t) => {
-  const counts = { ...initialCounts, total: 1, pending: 1, actionable: 1, changed: 1, unpublished: 0, removed: 1 };
+  const counts = { ...initialCounts, total: 1, sync: 1, catalog: 0, pending: 1, actionable: 1, changed: 1, unpublished: 0, removed: 1 };
   const panel = await localPanel(t, { autoStatus: () => ({ projectId: 11, phase: 'watching', counts }) }, 'zh');
   const view = panel.view();
-  assert.ok(hasText(view, '本地已移除 1'));
-  assert.ok(button(view, '查看并处理 1 项'));
+  assert.ok(button(view, '全部接口 0'));
+  assert.ok(button(view, '待同步 1'));
   assert.equal(metric(panel.diagnostics(), 'total'), 1);
   assert.equal(metric(panel.diagnostics(), 'removed'), 1);
   assert.equal(metric(panel.diagnostics(), 'pending'), 1);
   assert.equal(metric(panel.diagnostics(), 'changed'), 1);
-  assert.equal(button(view, '预览首次上传 (1)'), undefined);
+  assert.equal(hasText(view, '首次发布 0'), false);
+  assert.equal(button(view, '查看并发布'), undefined);
   assert.equal(hasText(view, '没有符合本次上传条件的接口。'), false);
 });
 
@@ -642,7 +645,7 @@ test('an override reloads a changed directory default and dismisses the stale re
     autoStatus: () => ({ ...ready, projectId: 22, bindingRevision: 'override', directoryRevision: directoryBinding.revision }),
     publishPlan: () => ({ ok: true, plan: { ...initialPlan, projectId: 22 } }),
   });
-  button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  button(panel.view(), 'Review and publish').props.onClick();
   await setImmediate();
   button(panel.picker(), 'Restore folder default').props.onClick();
   assert.ok(button(panel.picker(), 'Confirm restore'));
@@ -680,7 +683,7 @@ test('rebinding the same ID invalidates previous counts and upload plans', async
     autoStatus: () => ({ ...ready, bindingRevision: version }),
     publishPlan: () => ({ ok: true, plan: initialPlan }),
   });
-  button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  button(panel.view(), 'Review and publish').props.onClick();
   await setImmediate();
   const confirm = button(panel.view(), 'Confirm upload').props.onClick;
   version = 'v2';
@@ -710,6 +713,7 @@ test('stale poll cannot overwrite a newer retry or show another project’s coun
 
 const ready = { phase: 'watching', projectId: 11, root: 'api', canRetryUpload: true, counts: { ...initialCounts,
   total: 9, pending: 6, changed: 4, actionable: 6, safe: 2, unpublished: 2, synced: 1,
+  sync: 3, issues: 2, catalog: 8,
   added: 1, modified: 1, removed: 1, ignored: 1, failed: 1, uncertain: 1 } };
 const initialPlan = { planId: 'plan1', projectId: 11, projectName: 'Alpha', root: 'api', branch: 'main',
   branchId: 15, moduleId: 19, targetEndpointFolderId: 21, targetSchemaFolderId: 45, overwriteBehavior: 'OVERWRITE_EXISTING',
@@ -749,45 +753,92 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   assert.equal(button(panel.view(), '立即检查').props.disabled, false);
   assert.ok(hasText(panel.view(), '刚刚检查'));
   assert.equal(field(panel.view(), 'progress'), undefined);
-  assert.ok(hasText(panel.view(), '有 5 个接口待首次发布'));
+  assert.ok(hasText(panel.view(), '首次发布 5'));
   assert.equal(hasText(panel.view(), '上次结果可能已过期'), false);
   assert.equal(metric(panel.diagnostics(), 'pending'), 5);
 });
 
-test('本地入口按路径计数，独立跳转，不与暂无变化并列', async t => {
+test('会话面板以本地路径数为主入口，其他分类直达，首次发布独立于更多操作', async t => {
   const panel = await localPanel(t, { autoStatus: () => ({ ...ready, scopeKey: 'scope',
-    counts: { ...initialCounts, pending: 0, unpublished: 0, actionable: 0, synced: 5 },
+    counts: { ...ready.counts, sync: 2, issues: 1, catalog: 7 },
     localChanges: { total: 1, operations: 2 } }) }, 'zh');
-  assert.equal(hasText(panel.view(), '暂无接口变化'), false);
-  button(panel.view(), '本地变化 1').props.onClick();
-  const [action, opened] = panel.calls.at(-1);
-  assert.equal(action, 'openContent');
-  assert.equal(opened.initialKind, 'local');
-  assert.equal(opened.route.scopeKey, 'scope');
-  assert.equal(opened.route.sessionId, 'session-local');
+  const view = panel.view();
+  assert.match(button(view, '本地变化 1').props.className, /aps-main/);
+  const more = field(view, 'details');
+  assert.ok(hasText(view, '首次发布 2'));
+  assert.ok(button(view, '查看并发布'));
+  assert.equal(button(more, '查看并发布'), undefined);
+  assert.ok(button(more, '同步历史'));
+  for (const [label, kind] of [['本地变化 1', 'local'], ['待同步 2', 'sync'], ['需处理 1', 'issues'], ['全部接口 7', 'catalog']]) {
+    assert.equal(button(more, label), undefined);
+    button(view, label).props.onClick();
+    const [action, opened] = panel.calls.at(-1);
+    assert.equal(action, 'openContent');
+    assert.equal(opened.initialKind, kind);
+    assert.equal(opened.route.scopeKey, 'scope');
+    assert.equal(opened.route.sessionId, 'session-local');
+  }
+  assert.equal(panel.calls.some(([name]) => name.startsWith('publish')), false);
 });
 
 test('本地记录暂不可用时，卡片说明原因，保留首次发布计数', async t => {
   const panel = await localPanel(t, { autoStatus: () => ({ ...ready, counts: initialCounts,
     localChanges: { total: 0, operations: 0, code: 'LOCAL_STORAGE' } }) });
   assert.ok(hasText(panel.view(), 'Cannot access local changes. Check storage and permissions.'));
-  assert.ok(hasText(panel.view(), '5 endpoints ready for initial upload'));
+  assert.ok(hasText(panel.view(), 'First publish 5'));
   assert.ok(button(panel.view(), 'Local changes 0'));
+  assert.ok(button(panel.view(), 'All endpoints 5'));
+  assert.ok(button(panel.view(), 'To sync 0'));
+  assert.ok(button(panel.view(), 'Needs attention 0'));
 });
 
-test('只有待确认项时不显示暂无变化，点击数量直接定位待确认列表', async t => {
+test('只有待确认项时可以直接进入需处理列表', async t => {
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, scopeKey: 'scope', counts: { ...initialCounts, pending: 0, unpublished: 0,
-      actionable: 0, synced: 3, uncertain: 2 } }),
+      actionable: 0, synced: 3, uncertain: 2, issues: 2 } }),
   }, 'zh');
   assert.equal(hasText(panel.view(), '暂无接口变化'), false);
-  button(panel.view(), '查看 2 项待确认接口').props.onClick();
+  button(panel.view(), '需处理 2').props.onClick();
   const [action, opened] = panel.calls.at(-1);
   assert.equal(action, 'openContent');
-  assert.equal(opened.initialKind, 'uncertain');
+  assert.equal(opened.initialKind, 'issues');
   assert.equal(opened.route.scopeKey, 'scope');
   assert.equal(opened.route.projectId, 11);
 });
+
+test('工作台默认进入本地，旧通知优先本地再按日常分类定位，后续刷新不跳转', async t => {
+  const route = { signature: 'notice' };
+  const local = { ...ready, localChanges: { total: 1 } };
+  const issues = { ...ready, counts: { ...initialCounts, unpublished: 0, failed: 1, issues: 1 } };
+  for (const [navigation, status, expected] of [
+    [{}, ready, 'local'], [{ route }, local, 'local'], [{ route }, ready, 'sync'], [{ route }, issues, 'issues'],
+    [{ route }, { ...ready, counts: { modified: 2, failed: 1 } }, 'sync'],
+    [{ route }, { ...ready, counts: { uncertain: 1 } }, 'issues'],
+    [{ route }, { ...ready, counts: initialCounts }, 'catalog'],
+    [{ route, initialKind: 'catalog' }, local, 'catalog'], [{ route, initialKind: 'history' }, local, 'history'],
+  ]) {
+    let snapshot = status;
+    const panel = await localPanel(t, { autoStatus: () => snapshot }, 'zh', undefined, navigation);
+    const entry = () => find(panel.view(), node => node.type?.name === 'ChangeSection').props;
+    assert.equal(entry().fromNotice, navigation.route === route);
+    assert.equal(entry().initialKind, expected);
+    snapshot = expected === 'local' ? issues : local;
+    await panel.tick();
+    assert.equal(entry().initialKind, expected);
+  }
+});
+test('本地工作台复用上传进度、取消和未确认结果警告', async t => {
+  let job = running;
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, job }),
+    publishCancel: () => ({ ok: true, job: job = { ...job, phase: 'partial', failed: 1, unconfirmed: 1 } }),
+  }, 'zh', undefined, { initialKind: 'local' });
+  const feedback = () => find(panel.view(), node => node.type?.name === 'ChangeSection').props.uploadFeedback();
+  assert.equal(field(feedback(), 'progress').props.value, 1);
+  button(feedback(), '取消上传').props.onClick();
+  await setImmediate();
+  assert.ok(hasText(feedback(), '已发送的请求可能已在 Apifox 生效，重试前请先核对。'));
+});
+
 
 test('重新扫描只展示当前阶段，远端核对优先于旧的排队原因，再次检查不沿用上次的阶段', async t => {
   let state = { ...ready, revision: 'r1', scan: { phase: 'queued', queueReason: 'remote' } };
@@ -978,7 +1029,7 @@ test('a failed status read keeps stale counts and retries in one second even wit
   push();
   await setImmediate();
   assert.equal(hasText(panel.view(), 'Previous results may be out of date'), false);
-  assert.ok(button(panel.view(), 'Review 4 changes'));
+  assert.ok(button(panel.view(), 'To sync 3'));
 });
 
 test('waiting sessions can pause and resume without retrying a busy watcher', async (t) => {
@@ -993,7 +1044,7 @@ test('waiting sessions can pause and resume without retrying a busy watcher', as
   await setImmediate();
   assert.ok(hasText(panel.view(), 'Watching paused'));
   assert.equal(hasText(panel.view(), 'Change local folder'), false);
-  assert.equal(button(panel.view(), 'Preview initial upload (2)'), undefined);
+  assert.equal(button(panel.view(), 'Review and publish'), undefined);
   button(panel.view(), 'Resume watching').props.onClick();
   await setImmediate();
   assert.ok(hasText(panel.view(), 'Watching'));
@@ -1008,7 +1059,7 @@ test('成功上传只保留一行结果，不重复展示明细或取消入口',
   assert.equal(field(view, 'dl'), undefined);
   assert.equal(field(view, 'progress'), undefined);
   assert.equal(button(view, '取消上传'), undefined);
-  assert.ok(button(view, '查看并处理 4 项'));
+  assert.ok(button(view, '待同步 3'));
 });
 
 test('首次上传按方法数汇总目录，远端核对不可用时保留本地预览', async (t) => {
@@ -1023,7 +1074,7 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   remoteCheck = 'checked';
   await panel.tick();
   assert.equal(hasText(panel.view(), warning), false);
-  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
   const preview = panel.view();
   assert.ok(hasText(preview, warning));
@@ -1046,7 +1097,7 @@ test('上千条待选路径按页展示，搜索和翻页只影响可见行，�
     } }),
     publishConfirm: () => ({ ok: true, job: running }),
   });
-  button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  button(panel.view(), 'Review and publish').props.onClick();
   await setImmediate();
   const method = path => find(panel.view(), node => node.type === 'select' && node.props['aria-label'] === path);
   const search = value => field(panel.view(), 'input').props.onChange({ target: { value } });
@@ -1087,7 +1138,7 @@ test('重新生成预览时保留方法草稿和弹窗，禁止重复请求或�
     autoStatus: () => ready,
     publishPlan: ({ choices }) => choices ? wait.promise : { ok: true, plan: { ...initialPlan, choices: [choice] } },
   }, 'zh');
-  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
   const stale = button(panel.view(), '确认上传').props.onClick;
   field(panel.view(), 'select').props.onChange({ target: { value: 'GET /items' } });
@@ -1117,7 +1168,7 @@ test('首次上传可一次修改多条路径，仅允许确认重新预览的�
     } }),
     publishConfirm: () => ({ ok: true, job: running }),
   }, 'zh');
-  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
   const select = path => find(panel.view(), node => node.type === 'select' && node.props.value.endsWith(path));
   const oldConfirm = button(panel.view(), '确认上传').props.onClick;
@@ -1154,9 +1205,9 @@ test('重新预览断网时保留草稿，重试成功前旧确认始终无效',
     },
     publishConfirm: () => ({ ok: true, job: running }),
   }, 'zh');
-  assert.ok(hasText(panel.view(), 'Apifox 中同一路径已有任一方法，就算已同步。'));
-  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
+  assert.ok(hasText(panel.view(), 'Apifox 中同一路径已有任一方法，就算已发布。'));
   const oldConfirm = button(panel.view(), '确认上传').props.onClick;
   field(panel.view(), 'select').props.onChange({ target: { value: 'GET /assets' } });
   for (let n = 0; n < 2; n++) {
@@ -1199,7 +1250,7 @@ test('缺少方法选项的预览不可确认上传', async (t) => {
     autoStatus: () => ready,
     publishPlan: () => ({ ok: true, plan: { ...initialPlan, choices: undefined } }),
   }, 'zh');
-  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
   assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
   assert.equal(button(panel.view(), '确认上传'), undefined);
@@ -1223,15 +1274,15 @@ test('previews destination without publishing, consumes confirmation once and pe
     publishConfirm: () => ({ ok: true, job: running }),
     publishCancel: () => ({ ok: true, job: { ...running, phase: 'cancelled' } }),
   }, 'zh');
-  button(panel.view(), '预览首次上传 (2)').props.onClick();
+  button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
   await panel.tick();
   const preview = find(panel.view(), (node) => node.props.className?.includes('apifox-session-picker__publish'));
   for (const value of ['Alpha (#11)', 'api', 'main', 15, 19, 21, 45, '覆盖已有内容', '待确认', '新增', '修改',
-    '本地已移除', '已确认同步', '已忽略', '失败或待核实']) {
+    '源码已移除', '已同步', '已忽略', '失败或待核实']) {
     assert.ok(hasText(preview, value), value);
   }
-  assert.equal(hasText(preview, '待首次发布'), false);
+  assert.equal(hasText(preview, '未发布'), false);
   assert.equal(hasText(preview, '不应显示'), false);
   assert.equal(hasText(preview, '按现有导入规则分配目录'), false);
   assert.equal(metric(preview, 'uploadTotal'), 2);
@@ -1274,7 +1325,8 @@ test('failed deletions point to the workbench when no upload can be retried', as
     autoStatus: () => ({ ...ready, canRetryUpload: false, counts: { ...ready.counts, total: 7, pending: 4, actionable: 4, unpublished: 0 } }),
   }, 'zh');
   assert.equal(button(panel.view(), '预览上传重试'), undefined);
-  assert.ok(hasText(panel.view(), '请在变更工作台逐项核对远端结果或删除失败的接口。'));
+  button(panel.view(), '去「需处理」逐项核对远端结果').props.onClick();
+  assert.equal(panel.calls.at(-1)[1].initialKind, 'issues');
   assert.equal(button(panel.view(), '确认上传'), undefined);
 });
 
@@ -1285,7 +1337,7 @@ test('dismissing a preview or changing folders invalidates its old confirm actio
     publishPlan: () => ({ ok: true, plan: initialPlan }),
   });
   for (const dismiss of [true, false]) {
-    button(panel.view(), 'Preview initial upload (2)').props.onClick();
+    button(panel.view(), 'Review and publish').props.onClick();
     await setImmediate();
     const confirm = button(panel.view(), 'Confirm upload').props.onClick;
     if (dismiss) button(panel.view(), 'Dismiss preview').props.onClick();
@@ -1306,7 +1358,7 @@ test('lost preview and confirmation responses report distinct remote risks', asy
     },
     publishConfirm: () => { throw new Error('offline'); },
   });
-  const preview = () => button(panel.view(), 'Preview initial upload (2)').props.onClick();
+  const preview = () => button(panel.view(), 'Review and publish').props.onClick();
   preview();
   await setImmediate();
   const alert = () => find(panel.view(), (node) => node.props.role === 'alert').children.join('');

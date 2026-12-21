@@ -10,9 +10,25 @@
 
 [Quick start](#quick-start) · [Local changes](#local-changes) · [Daily changes](#daily-changes) · [Remote checks](#remote-checks) · [Sync history](#sync-history) · [Tool reference](#tool-reference) · [Offline demo in Chinese](docs/demo.html)
 
+Open **Session panel → Apifox Docs**. The workbench starts on **Local changes**. Choose any other view directly, without setting a filter first.
+
+| View | When to use it |
+| --- | --- |
+| Local changes | Review edits since tracking began, even before the first upload. |
+| To sync | Preview additions and modifications, or check paths removed locally. |
+| Needs attention | Review uncertain endpoints, failed operations and unconfirmed outcomes. |
+| All endpoints | Browse in read-only mode, including synced and ignored paths. Removed paths are hidden by default. |
+
+Use **More filters** to search or narrow the list by HTTP method, status or reason. For example, in **Needs attention**, show only POST endpoints with unknown responses. **First publish** has its own card outside these views.
+
+<details>
+<summary>Example field change (older interface; follow the navigation above)</summary>
+
 ![The workbench shows four selected paths and an order quantity changing from string to integer](docs/images/workbench-en.png)
 
-The order endpoint now accepts `items[].quantity` as an `integer` instead of a `string`. Check the source location and field changes on the right before deciding what to publish. All screenshots show the plugin components with fictional store data.
+The order quantity `items[].quantity` changed from a `string` to an `integer`. Screenshots and the offline demo use fictional data.
+
+</details>
 
 ## Quick start
 
@@ -38,42 +54,41 @@ Other main sessions in `store-api` inherit this choice. Each folder, clone and w
 
 ### 3. Preview the initial upload
 
-Linking a folder starts a scan and creates a local baseline. **If the project already has documentation, click Check now first** to compare existing paths. Choose **Preview initial upload**. When daily changes take priority, find the initial preview under **More actions**.
+Linking a folder starts a scan and creates a local baseline. **If the project already has documentation, click Check now first** to compare existing paths. On the **First publish** card in the session panel, choose **Review and publish**. This opens a preview without uploading anything.
 
 ![Initial upload preview with four paths, their selected methods, the main branch and automatic merge](docs/images/publish-en.png)
 
 - **Check the destination.** Verify the project ID, Git branch and write mode. Expand the branch, module and folder IDs to verify the Apifox target. Automatic merge preserves existing folder assignments.
 - **Choose one method per path.** For `/api/v2/orders/create`, POST takes priority over GET. Other methods follow in alphabetical order. Preview again after changing a method.
-- **Confirm upload** within five minutes. Preview again if the target or content changes. Remaining unpublished paths stay on the initial list. Review uncertain endpoints separately.
+- **Confirm upload** within five minutes. Preview again if the target or content changes. Remaining initial paths stay on this list. After the first successful upload, new eligible paths appear in **To sync**. Review uncertain endpoints in **Needs attention**.
 
 ## Local changes
 
-**No upload is required to see what changed.** After linking a folder, the first complete, stable scan starts tracking silently. Existing unpublished and uncertain endpoints do not trigger alerts. Open **Local changes** in the session panel to see **Tracking since**. When the list is empty, find it under **More actions**.
+**No upload is required to see what changed.** After linking a folder, the first complete, stable scan starts tracking silently. Existing unpublished and uncertain endpoints do not trigger alerts. Open **Local changes** to see **Tracking since**.
 
 For example, if an unpublished endpoint goes from 3 parameters to 9, the details show the 6 additions. The endpoint stays unpublished, not a daily modification. Edits accumulate from the start of the outstanding change. Restoring the original definition clears the net change.
 
 - Review additions, modifications, removals and items that need review by method and path. Details distinguish the last trusted local version from the last confirmed remote version. An unknown response does not hide reliable parameter changes. Missing information is not evidence of deletion, and a matching remote path does not prove the definitions match.
 - **Mark handled locally** closes only that version. It neither syncs nor ignores the endpoint. A later edit can appear again. A successful upload of the matching version can clear the entry. Viewing, previewing, a failed upload or a successful upload of an older version cannot clear newer edits.
-- The local list cannot preselect, upload or delete endpoints. If a sync record is available, choose **Review in workbench**. Use the initial upload or [daily changes](#daily-changes) workflow as appropriate. Review uncertain endpoints manually first.
+- The local list does not preselect, upload or delete endpoints. If a sync record is available, its status determines which action appears: **Review sync changes**, **Review issue** or **View endpoint**.
 
 ## Daily changes
 
 Saving a source file triggers a local check of routes, parameters, validation rules, response shapes and documentation comments. Formatting or logging changes alone usually produce no entries. Saving, opening a notification and previewing are all read-only with respect to Apifox.
 
-1. Click **Review … changes** in the session panel or the Apifox badge in the session header. If you see two groups, choose **Daily changes**.
+1. Open **To sync** to review additions and modifications. You can ignore an endpoint locally until its definition changes again.
 2. Open a path to inspect the field changes, request, response and source. Select the method to publish.
-3. To send only the order endpoint shown above, click **Clear selection**, select that path and verify that the count across pages is **1**.
+3. To send only the order endpoint, click **Clear selection**, select that path and verify that the count across pages is **1**.
 4. Click **Preview sync**, check the destination, folders and full selection, then click **Confirm sync**.
 
 > **Filters and pagination preserve selections on other pages.** Eligible additions and modifications start selected across pages. Select an endpoint again if its version changes.
 
-| State | Next step |
-| --- | --- |
-| Unpublished | Use the initial preview. New paths found after the first successful upload appear as additions. |
-| Added or modified | Review and sync, or ignore locally until the definition changes again. |
-| Uncertain | Check for missing dynamic parameters or response fields. Select manually if the route and handler are known. Resolve duplicate routes, incomplete scans and remote conflicts first. |
-| Removed locally | Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. |
-| Failed or unconfirmed | Review confirmed failures separately from unknown outcomes. Use **Check Apifox** before retrying. |
+**Locally removed paths** are not deleted by an upload. Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. Ignoring a removal only affects local records.
+
+### Endpoints that need attention
+
+- **Uncertain:** Check for missing dynamic parameters or response fields. Select manually only when review is allowed. Resolve duplicate routes, missing handlers, incomplete scans and remote conflicts first.
+- **Failed or unconfirmed:** Inspect the original operation in [Sync history](#sync-history). If the outcome is unknown, use **Check Apifox** before retrying.
 
 ## Remote checks
 
@@ -125,7 +140,7 @@ Try asking DSH to scan the current PHP project and export the order endpoint as 
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
 | `apifox_docs_sync` | Pass one method ID per path. Validate offline with `dryRun: true`. |
 
-`apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. Pass `nextOffset` as `offset` and the top-level list `version` as `expectedVersion` for the next page. If a version expires, reload and check the item again. Open the panel for truncated details.
+`apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. To filter `list`, use `query`, `method`, `kind` and `issue` for search text, uppercase HTTP method, local status and parsing issue, e.g. `{"method":"POST","issue":"responseUnknown"}`. Keep the same filters on the next page, passing `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload and check the item again. Open the panel for truncated details.
 
 For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 
@@ -153,13 +168,13 @@ All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserve
 <details>
 <summary>Counts and notifications</summary>
 
-**The session header badge counts distinct paths across unpublished, daily and local work.** Daily changes include additions, modifications, removals and failures. The session panel heading still counts only unpublished and daily work. An asterisk indicates a possibly stale count. Synced, ignored and uncertain paths do not count as sync tasks on their own, but can have outstanding local changes.
+**The session header badge counts distinct paths** across unpublished endpoints, additions, modifications, removals, failures and local changes. The session panel heading does not count local changes separately. An asterisk indicates a possibly stale count. Uncertain endpoints appear in **Needs attention** but do not count as sync tasks on their own. The views overlap, so their counts cannot be added together.
 
 Enable **Settings → Apifox Docs → Change notifications → Notify me of new changes** and grant permission for desktop alerts. They are off by default. If permission is denied or notifications are unavailable, supported session headers still show the badge.
 
 The unread dot and desktop alerts cover new daily and local changes. If the same method and path appear in both, only the daily category is reported. Alerts show only the project ID and nonzero category counts. The same version does not trigger repeat alerts. Sessions sharing a folder and target share a 45-second cooldown by default.
 
-**Opening a current notification marks it read without closing tasks.** Local changes alone open the local list. When both kinds are present, you can choose a group. Even a single new item needing review makes the badge visible.
+**Opening a current notification marks it read without closing tasks.** If local changes are present, the local list opens first. Otherwise, daily changes open **To sync**, or **Needs attention** if only failures remain. If only unpublished paths remain, the badge opens **All endpoints**. Start the upload from **First publish** in the session panel.
 
 Desktop alerts require a connected client with a mounted session header. A blank session may have no header. Background checks can continue without a client, but delivery is not guaranteed. Check `capability`, `lastDeliveryResult` and `lastFailureCode` with `apifox_docs_watch` (`status`). A delivery result of `desktop` means the client accepted the notification, not that the OS displayed it.
 
@@ -170,7 +185,7 @@ Desktop alerts require a connected client with a mounted session header. A blank
 
 Bound sessions share directory watchers. Up to eight directories are watched with two concurrent scans. Extra directories queue. Saves are grouped over 400 ms by default, up to five seconds. Automatic scans of one folder start at least two seconds apart. A pause persists across reloads until you click **Resume watching**.
 
-Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files from 100 candidate files onward. **Statistics and diagnostics** shows timings and cache hits. Clearing the scan cache preserves confirmations and ignores.
+Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files from 100 candidate files onward. Open **More actions → Statistics and diagnostics** in the session panel to check timings and cache hits. Clearing the scan cache preserves confirmations and ignores.
 
 </details>
 
@@ -203,4 +218,4 @@ dsh plugin --profile web add .
 
 [Development notes](DEVELOPMENT.md) · [Baseline design](docs/auto-baseline-design.md) · [UX design](docs/ux-redesign/README.md) · [Endpoint counts](docs/ux-redesign/04-endpoint-state-and-metrics.md) · [MIT license](LICENSE)
 
-Download the [offline HTML demo](docs/demo.html) and open it in a browser. Chapter 4 shows how to clear a stale format change. Chapters 5–7 cover adding a field, previewing a sync and checking history. Jump to a chapter, press Space to pause, or use ← / → to step through the demo. The simulation uses fictional data and makes no network requests.
+In the [offline demo](docs/demo.html), try different remote results in chapter 4. Chapters 5–7 cover local changes, filters, the four views, sync confirmation and history. Download it and open it in a browser. Press Space to pause or ← / → to step through it. It makes no network requests.

@@ -20,7 +20,8 @@ function checkCounts(counts, expected, context) {
   const groups = Object.fromEntries(states.map((state) => [state, expected.filter((value) => value === state).length]));
   const changed = groups.added + groups.modified + groups.removed + groups.failed;
   const pending = groups.unpublished + changed;
-  const metrics = { ...groups, total: expected.length, pending, changed, actionable: pending, safe: groups.added + groups.modified };
+  const metrics = { ...groups, total: expected.length, pending, changed, actionable: pending, safe: groups.added + groups.modified,
+    sync: groups.added + groups.modified + groups.removed, issues: groups.failed + groups.uncertain, catalog: expected.length - groups.removed };
   assert.deepEqual(counts, metrics, context);
 }
 

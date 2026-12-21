@@ -36,17 +36,18 @@ test('本地变化 RPC 校验绑定、分页和条目版本，仅转发主会话
   assert.equal((await rpc('localDismiss', row, 'guest')).code, 'ACCESS_DENIED');
   assert.equal((await rpc('localList', { sessionId: 'side' })).code, 'SESSION_UNAVAILABLE');
   for (const args of [{ sessionId: '' }, { projectId: 0 }, { revision: 'invalid' }, { scopeKey: 'wrong' }, { root: '..' },
+    { kind: 'sync' }, { issue: 'other' }, { query: 'x'.repeat(201) }, { method: 'get' },
     { limit: 101 }, { limit: 0 }, { offset: -1 }, { offset: 1.5 }, { expectedVersion: 'old' }, row]) {
     assert.equal((await rpc('localList', args)).code, 'INVALID_TARGET');
   }
   for (const method of ['localDetail', 'localDismiss']) {
     for (const args of [{ id: row.id }, { ...row, version: 'old' }, { ...row, id: ' ' }, { ...row, id: 'x'.repeat(4097) },
-      { ...row, offset: 0 }, { ...row, delete: true }]) {
+      { ...row, offset: 0 }, { ...row, delete: true }, { ...row, query: 'foo' }]) {
       assert.equal((await rpc(method, args)).code, 'INVALID_TARGET');
     }
   }
   assert.equal(requests.length, 0);
-  const page = { offset: 1, limit: 100, expectedVersion: 'c'.repeat(64) };
+  const page = { query: 'foo', method: 'POST', kind: 'reviewRequired', issue: 'responseUnknown', offset: 1, limit: 100, expectedVersion: 'c'.repeat(64) };
   for (const [method, args] of [['localList', {}], ['localList', page], ['localDetail', row], ['localDismiss', row]]) {
     assert.deepEqual(await rpc(method, args), { ok: false, code: 'PLAN_CHANGED' });
     assert.deepEqual(requests.pop(), [method, { ...target, ...args }, process.cwd(), signal]);

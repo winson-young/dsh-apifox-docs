@@ -34,6 +34,7 @@ test('旧观测路径换方法时显示当前源码和唯一的阻止原因，�
   const view = buildView(state);
   assert.deepEqual(view.items.map(item => item.id), [now.id]);
   const item = view.details.get(now.id);
+  assert.equal(item.issue, 'remoteUnverified');
   assert.equal(item.remoteUnverified, true);
   assert.equal(item.canSync, false);
   assert.equal(item.canDelete, false);
@@ -54,6 +55,7 @@ test('请求解析不完整时保留已读字段，不将分页、约束或请�
   const view = buildView(state);
   const detail = view.details.get(old.id);
   assert.equal(detail.kind, 'uncertain');
+  assert.equal(detail.issue, 'paramsUnknown');
   assert.deepEqual(detail.reasons, ['请核对公共规则']);
   assert.deepEqual(detail.details, []);
   assert.deepEqual(detail.currentContract.completeness, partial.completeness);
@@ -73,6 +75,7 @@ test('响应未知仍列出可核实的请求变化，旧版待确认记录不�
   const state = fixture([now]);
   state.baseline.confirmations[now.id] = snapshot(old);
   const detail = buildView(state).details.get(now.id);
+  assert.equal(detail.issue, 'responseUnknown');
   assert.deepEqual(detail.reasons, ['请核对下载格式', '请求参数变更：新增 query.start_time']);
   assert.ok(detail.details.some(d => d.path === 'query.start_time' && d.operation === 'added'));
   assert.ok(detail.details.every(d => d.area !== 'response'));
@@ -87,6 +90,7 @@ test('仅匹配到同路径时不能将本地指纹展示为远端确认，也�
   const view = buildView(state);
   const detail = view.details.get(now.id);
   assert.equal(detail.kind, 'uncertain');
+  assert.equal(detail.issue, 'remoteUnverified');
   assert.equal(detail.remoteUnverified, true);
   assert.equal(detail.remoteOnly, true);
   assert.equal(detail.confirmedAt, null);
@@ -178,6 +182,38 @@ test('日常待处理按 changed 筛选，首次待发布、已同步、不确�
   assert.deepEqual(result.validSelected, selected.map(selection));
   assert.equal(listView(view, { kind: 'pending', query: '/modified' }).total, 1);
   assert.equal(listView(view).total, 5);
+  assert.equal(result.allCount, 5);
+  for (const [kind, expected] of [['sync', 3], ['issues', 2], ['catalog', 7]]) {
+    assert.equal(result.counts[kind], expected);
+    assert.equal(listView(view, { kind }).total, expected);
+  }
+  assert.deepEqual(listView(view, { kind: 'sync' }).items.map(row => row.kind), ['added', 'modified', 'removed']);
+  assert.deepEqual(listView(view, { kind: 'issues' }).items.map(row => row.issue), ['uploadFailed', 'parseUnknown']);
+  assert.equal(listView(view, { kind: 'sync', states: ['removed'] }).items[0].canDelete, true);
+  assert.equal(listView(view, { kind: 'issues', issue: 'uploadFailed' }).items[0].canSync, true);
+});
+
+test('核对上传时只用本次匹配的远端差异，未尝试、导出不完整和过期信息不推断失败或不一致', () => {
+  const now = route('/upload');
+  const state = fixture([now]);
+  const { fingerprint } = snapshot(now);
+  const attempt = { operationId: 'current', fingerprint, code: 'REVIEW_REQUIRED' };
+  state.baseline.attempts[now.id] = attempt;
+  const detail = () => buildView(state).details.get(now.id);
+  assert.equal(detail().issue, undefined);
+  assert.equal(detail().lastFailure, null);
+  attempt.code = 'UNCONFIRMED_BATCH';
+  for (const issue of ['checkLocal', 'checkIncomplete', 'checkAbsent', 'checkParams', 'checkResponse', 'checkText']) {
+    const check = { ...attempt, issue };
+    state.issues = new Map([[now.id, check]]);
+    assert.equal(detail().issue, ['checkLocal', 'checkIncomplete', 'checkAbsent'].includes(issue) ? 'uploadUnknown' : 'remoteMismatch');
+    assert.ok(detail().canRetryVerified && !detail().canSync);
+    check.operationId = 'older';
+    assert.equal(detail().issue, 'uploadUnknown');
+    check.operationId = attempt.operationId;
+    check.fingerprint = 'older';
+    assert.equal(detail().issue, 'uploadUnknown');
+  }
 });
 
 test('识别疑似迁移、删除和不确定接口，范围或完整性变化时不推断删除', () => {

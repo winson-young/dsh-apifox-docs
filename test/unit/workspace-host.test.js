@@ -53,7 +53,7 @@ test('workbench uses a single native tab, with isolated state per session, bindi
   host.props.close();
   assert.ok(closed && !full);
   assert.equal(api.openWorkspace({ route }), true);
-  assert.equal(local(show('a')).initialKind, 'pending');
+  assert.equal(local(show('a')).initialKind, 'local');
   assert.equal(local(show('a')).workspaceState, state);
   for (const delta of [{ revision: 'changed' }, { scopeKey: 'other' }, { projectId: 22 }]) {
     const before = local(show('a')).workspaceState;

@@ -16,13 +16,13 @@ test('工具默认只查列表；只有显式指定条目及其版本才能处�
   const calls = [];
   const local = tool((...args) => { calls.push(args); return { ok: false, code: 'PLAN_CHANGED' }; });
   const exec = { agent: { session: { header: { id: 'one', cwd: process.cwd() } } } };
-  const page = { offset: 5, limit: 10, expectedVersion: version };
+  const page = { query: '/keys', method: 'GET', kind: 'reviewRequired', issue: 'paramsUnknown', offset: 5, limit: 10, expectedVersion: version };
   for (const [args, method, params] of [[{}, 'localList', {}], [{ action: 'list', ...page }, 'localList', page],
     [{ action: 'detail', ...row }, 'localDetail', row], [{ action: 'dismiss', ...row }, 'localDismiss', row]]) {
     assert.deepEqual(await local.execute(args, exec), { ok: false, code: 'PLAN_CHANGED' });
     assert.deepEqual(calls.splice(0), [[method, params, exec]]);
   }
-  for (const args of [{ root: '..' }, { offset: -1 }, { action: 'detail', id: row.id }, { action: 'dismiss', version },
+  for (const args of [{ query: 'x'.repeat(201) }, { method: 'Get' }, { root: '..' }, { offset: -1 }, { action: 'detail', id: row.id }, { action: 'dismiss', version },
     { action: 'dismiss', ...row, sessionId: 'other' }, { action: 'dismiss', ...row, projectId: 1 }, row]) {
     assert.equal((await local.execute(args, exec)).code, 'INVALID_TARGET');
   }

@@ -49,6 +49,40 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   }
 });
 
+test('先按稳定问题码筛选再按路径合并，四个入口各自去重，游标绑定问题分类', () => {
+  const uncertain = (...diagnosticCodes) => ({ confidence: 'uncertain', diagnosticCodes, notes: ['不依赖提示文案'] });
+  const state = fixture([
+    route('/a'), route('/a', uncertain('validation_rules_dynamic', 'response_format_unknown'), 'POST'),
+    route('/a', uncertain('download_type_unknown'), 'PATCH'), route('/b', uncertain('body_unknown')),
+    route('/c', uncertain('route_unknown', 'request_unknown')), route('/d', uncertain('handler_unknown')),
+    route('/e', {}, 'POST'), route('/e'),
+  ]);
+  state.baseline.meta.hasPublished = true;
+  const view = buildView(state);
+  const issues = (args = {}) => listView(view, { kind: 'issues', ...args });
+  assert.equal(view.counts.catalog, 5);
+  assert.equal(view.counts.sync, 2);
+  assert.equal(view.counts.issues, 4);
+  assert.equal(view.operationCounts.uncertain, 5);
+  assert.equal(issues().total, 4);
+  assert.equal(listView(view, { kind: 'sync' }).total, 2);
+  assert.equal(issues().items[0].variants[0].method, 'POST');
+  assert.deepEqual(issues({ issue: 'parseUnknown' }).items.map(row => row.path), ['/c', '/d']);
+  const response = issues({ issue: 'responseUnknown' }).items;
+  assert.equal(response.length, 1);
+  assert.equal(response[0].method, 'PATCH');
+  assert.equal(response[0].variants, undefined);
+  assert.equal(issues({ issue: 'paramsUnknown', methods: ['patch'] }).total, 0);
+  const first = issues({ limit: 1, issue: 'paramsUnknown' });
+  assert.equal(first.items[0].id, 'POST /a');
+  assert.equal(issues({ limit: 1, issue: 'paramsUnknown', cursor: first.nextCursor }).items[0].path, '/b');
+  assert.throws(() => issues({ limit: 1, issue: 'responseUnknown', cursor: first.nextCursor }), { code: 'PLAN_CHANGED' });
+  assert.equal(issues({ limit: 1, issue: '', cursor: issues({ limit: 1 }).nextCursor }).items[0].path, '/b');
+  for (const issue of [null, false, {}, [], ['paramsUnknown'], 'unknown', 'paramsUnknown ', '__proto__']) {
+    assert.throws(() => issues({ issue }), { code: 'INVALID_TARGET' });
+  }
+});
+
 test('默认选择先排除不可同步的方法，再按 POST、GET、字母顺序选一个', () => {
   const endpoints = [
     route('/a', { confidence: 'uncertain' }, 'POST'), route('/a'), route('/a', {}, 'DELETE'),
@@ -140,6 +174,7 @@ test('接口库列表仅供阅读，首次项可显式选择，未知结果继�
   assert.ok(view.details.get(ignored.id).reasons.includes('暂不纳入'));
   for (const endpoint of [unknown, ledger]) {
     const row = view.details.get(endpoint.id);
+    assert.equal(row.issue, 'uploadUnknown');
     assert.ok(row.uncertainResult && row.canRetryVerified && !row.canSync && !row.canIgnore);
     assert.deepEqual(row.lastFailure, { code: attempts[endpoint.id].code, at: when, uncertain: true });
   }

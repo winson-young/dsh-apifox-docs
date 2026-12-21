@@ -9,7 +9,7 @@ runInNewContext(readFileSync(new URL('../../lib/client.changes.js', import.meta.
   window: { __ModuleLoader__: { load: (value) => { entry = value; } } },
 });
 assert.equal(entry.chunk, 'client.changes.js');
-const { controller, filterOptions, pageItems, openSource, syncPreview } = entry.factory();
+const { controller, pageItems, openSource, syncPreview } = entry.factory();
 const target = { sessionId: 's', projectId: 2, revision: 'binding', scopeKey: 'scope' };
 const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], summary: id,
   underlyingKind: kind === 'uncertain' ? 'none' : kind === 'ignored' ? 'modified' : kind,
@@ -367,27 +367,35 @@ test('pending entry keeps explicit selections across filters, status updates and
   assert.deepEqual([...app.view.selection.keys()], ['b']);
 });
 
-test('pending filter shows daily count and offers existing uncertain and ignored groups when empty', async () => {
-  const app = setup([row('x', 'ignored'), row('y', 'uncertain')]);
-  app.data.counts = { pending: 6, changed: 0, ignored: 1, uncertain: 1 };
-  app.data.allCount = 1;
-  await app.model.onStatus('pending');
-  const options = () => filterOptions(app.view, (key) => key);
-  assert.equal(options().find(({ key }) => key === 'pending').label, 'dailyPending (0)');
-  const alternatives = () => Array.from(options().filter((option) => option.alternative), (option) => option.key);
-  assert.deepEqual(alternatives(), ['uncertain', 'ignored']);
-  for (const kind of alternatives()) {
-    await app.model.list({ kind, page: 1 });
-    assert.equal(app.view.items[0].kind, kind);
-    assert.deepEqual(alternatives(), []);
-  }
-  await app.model.list({ kind: 'pending', query: 'no-match' });
-  assert.deepEqual(alternatives(), []);
-  app.data.items.pop();
-  app.data.counts.uncertain = 0;
-  app.data.allCount = 0;
-  await app.model.onStatus('all');
-  assert.deepEqual(alternatives(), ['ignored']);
+test('按任务筛选：需处理按具体原因查询，已忽略仍能从全部接口找回', async () => {
+  const rows = [row('a'), row('b', 'ignored'), { ...row('c', 'uncertain'), issue: 'responseUnknown' },
+    { ...row('d', 'failed'), issue: 'uploadUnknown' }];
+  const app = setup(rows);
+  await app.model.onStatus('issues');
+  assert.equal(app.view.total, 2);
+  assert.equal(app.view.selection.size, 0);
+  await app.model.list({ issue: 'responseUnknown' });
+  assert.deepEqual(app.view.items, [rows[2]]);
+  await app.model.onStatus('catalog');
+  assert.equal(app.view.issue, '');
+  await app.model.list({ states: ['ignored'] });
+  assert.equal(app.view.items[0].id, 'b');
+  await app.model.onStatus('sync');
+  assert.deepEqual(app.view.items, [rows[0]]);
+});
+
+test('本地搜索和翻页保持同一筛选，清空后不带旧游标', async () => {
+  const calls = [];
+  const model = entry.factory().localController({ localList(args) {
+    calls.push({ ...args });
+    return { ok: true, items: [row('GET /keys')], version: 'v' };
+  } }, target, () => {});
+  const filters = { query: 'keys', method: 'GET', kind: 'reviewRequired', issue: 'paramsUnknown' };
+  await model.filter(filters);
+  await model.list(20, 'v');
+  await model.filter();
+  assert.deepEqual(calls, [{ ...target, ...filters, offset: 0, limit: 20 },
+    { ...target, ...filters, offset: 20, limit: 20, expectedVersion: 'v' }, { ...target, offset: 0, limit: 20 }]);
 });
 
 test('offline blocks network previews and commits but allows local ignore and restore', async () => {
@@ -470,11 +478,11 @@ test('search and polling keep workspace counts separate from matching rows', asy
   const app = setup([row('a'), row('b', 'uncertain'), row('c', 'ignored'), { ...row('d'), kind: 'failed' }]);
   app.data.counts = { total: 6, unpublished: 2, synced: 0, modified: 1, added: 0, removed: 0, failed: 1, ignored: 1,
     uncertain: 1, pending: 4, changed: 2, actionable: 4, safe: 1 };
-  app.data.allCount = 3;
+  Object.assign(app.data.counts, { sync: 1, issues: 2, catalog: 6 });
   await app.model.list({ query: 'd' });
   await app.model.list({}, true);
   assert.equal(app.view.total, 1);
-  assert.equal(app.view.allCount, 3);
+  assert.equal(app.view.counts.issues, 2);
   assert.deepEqual(app.view.counts, app.data.counts);
   assert.equal(pageItems(app.view).length, 0);
 });

@@ -97,6 +97,77 @@ test('同范围会话共享列表，按路径计数、按操作翻页；已读�
   assert.equal((await b.list()).code, 'NOT_READY');
 });
 
+test('本地筛选先匹配再分页，按路径去重，全量方法、列表和条目版本不受筛选影响', async t => {
+  const { open, session, writes } = await setup(t);
+  const a = session(open());
+  await a.accept([endpoint('a'), endpoint('a', 'DELETE', '/old')], 1);
+  await a.accept([endpoint('b'), endpoint('b', 'POST'), endpoint('b', 'PUT', '/files/new'), endpoint('b', 'POST', '/other')], 2);
+  const all = await a.list();
+  assert.deepEqual(await a.list({ query: '', method: '', kind: '', issue: '' }), all);
+  const filter = { query: ' /FILES ', limit: 1, expectedVersion: all.version };
+  const first = await a.list(filter);
+  assert.equal(first.total, 2);
+  assert.equal(first.operations, 3);
+  assert.equal(first.version, all.version);
+  assert.deepEqual(first.methods, ['DELETE', 'GET', 'POST', 'PUT']);
+  assert.deepEqual(first.items, all.items.filter(row => row.kind === 'localModified'));
+  assert.equal(first.nextOffset, 1);
+  const next = await a.list({ ...filter, offset: first.nextOffset, limit: 2 });
+  assert.deepEqual(next.items.map(row => row.id), ['POST /files', 'PUT /files/new']);
+  assert.equal(next.nextOffset, undefined);
+  const added = await a.list({ ...filter, method: 'POST', kind: 'localAdded' });
+  assert.equal(added.operations, 1);
+  assert.deepEqual(added.items, [next.items[0]]);
+  assert.deepEqual((await a.list({ query: 'post /FILES' })).items, added.items);
+  assert.equal((await a.list({ kind: 'localRemoved' })).items[0].id, 'DELETE /old');
+  const empty = await a.list({ ...filter, kind: 'localRemoved' });
+  assert.equal(empty.total, 0);
+  assert.equal(empty.operations, 0);
+  assert.deepEqual(empty.methods, all.methods);
+  assert.equal(a.member.status.operations, 5);
+  assert.equal(writes.length, 2);
+});
+
+test('本地待核对按静态诊断和完整度归因，保留原诊断，详情与筛选一致', async t => {
+  const { open, session } = await setup(t);
+  const a = session(open());
+  await a.accept([], 1);
+  const complete = { params: 'complete', requestBody: 'complete', responses: 'complete' };
+  const cases = [
+    ['paramsUnknown', ['validation_rules_dynamic']],
+    ['responseUnknown', ['download_type_unknown']],
+    ['parseUnknown', ['handler_unknown']],
+    ['paramsUnknown', [], { ...complete, requestBody: 'partial' }],
+    ['responseUnknown', [], { ...complete, responses: 'unknown' }],
+    ['parseUnknown', []],
+  ];
+  const reviews = cases.map(([, diagnosticCodes, completeness], i) => ({ ...endpoint('a', 'GET', `/review/${i}`),
+    confidence: 'uncertain', diagnosticCodes, completeness }));
+  await a.accept([endpoint('a'), ...reviews], 2);
+  for (const issue of new Set(cases.map(([key]) => key))) {
+    const page = await a.list({ issue, kind: 'reviewRequired' });
+    assert.deepEqual(page.items.map(row => row.id), reviews.filter((_, i) => cases[i][0] === issue).map(row => row.id));
+    for (const { id, version, reasons, issue: actual } of page.items) {
+      assert.equal(actual, issue);
+      assert.deepEqual(reasons, reviews.find(row => row.id === id).diagnosticCodes);
+      assert.equal((await a.request('localDetail', { id, version })).issue, issue);
+    }
+  }
+  assert.equal((await a.list({ issue: 'parseUnknown' })).operations, 2);
+});
+
+test('拒绝无效筛选；搜索按 Unicode 字符限制为 200，不改动本地记录', async t => {
+  const { open, session, writes } = await setup(t);
+  const a = session(open());
+  await a.accept([], 1);
+  assert.ok((await a.list({ query: '🔍'.repeat(200) })).ok);
+  for (const filter of [{ query: 'a'.repeat(201) }, { query: null }, { method: 'get' }, { method: ['POST'] },
+    { kind: 'added' }, { issue: 'remoteMissing' }, { issue: false }]) {
+    assert.equal((await a.list(filter)).code, 'INVALID_TARGET');
+  }
+  assert.equal(writes.length, 1);
+});
+
 test('后发扫描、切换分支或取消会使即将替换文件的结果失效；不同范围各自起算', async t => {
   const { open, session, writes, store, identity } = await setup(t);
   const service = open();
@@ -173,6 +244,8 @@ test('解析器升级后保留旧待办而非把识别提升当作编辑，旧�
   const page = await next.list();
   assert.equal(page.code, 'LOCAL_UPGRADED');
   assert.equal(page.operations, 1);
+  assert.deepEqual(page.methods, ['GET']);
+  assert.deepEqual(await next.list({ method: 'GET', kind: 'localModified', query: '/files' }), page);
   assert.ok(page.items[0].legacy);
   assert.equal((await next.dismiss(prior)).code, 'PLAN_CHANGED');
   assert.equal((await next.dismiss(page.items[0])).ok, true);

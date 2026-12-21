@@ -161,6 +161,40 @@ test('an obsolete cursor goes back to the first page with the same filters, with
   assert.equal(app.calls.at(-1).cursor, undefined);
 });
 
+test('浏览目录不自动勾选，加入一个接口后不会一并预览其他安全建议', async () => {
+  const app = setup([row('one'), row('two')]);
+  await app.model.onStatus('catalog');
+  assert.equal(app.view.selection.size, 0);
+  await app.model.detail(app.view.items[1]);
+  await app.model.include(app.view.detail);
+  await app.model.list({}, true);
+  assert.equal(app.view.kind, 'sync');
+  await app.model.submit('sync');
+  assert.deepEqual([...app.view.plan.ids], ['two']);
+});
+
+test('任务切换保留手动选择，预览仅发送当前任务，未发布不混入日常', async () => {
+  const rows = [row('change'), row('retry', 'failed'), row('new', 'unpublished')];
+  const app = setup(rows);
+  await app.model.onStatus('sync');
+  await app.model.onStatus('issues');
+  const summary = () => load().selectionSummary(app.view);
+  assert.equal(summary().ready, 0);
+  await app.model.submit('sync');
+  assert.equal(app.calls.at(-1).method, 'changeList');
+  app.model.choose(app.view.items, true);
+  await app.model.onStatus('catalog');
+  await app.model.detail(app.view.items.find(item => item.id === 'new'));
+  await app.model.include(app.view.detail);
+  for (const [kind, id] of [['unpublished', 'new'], ['sync', 'change'], ['issues', 'retry']]) {
+    await app.model.onStatus(kind);
+    assert.equal(summary().ready, 1);
+    await app.model.submit('sync');
+    assert.deepEqual([...app.view.plan.ids], [id]);
+    app.model.dismiss();
+  }
+});
+
 test('catalog actions are explicit and unpublished endpoints must be added from current detail', async () => {
   const app = setup([row('new', 'unpublished'), row('sent', 'synced')]);
   await app.model.onStatus('catalog');
@@ -197,7 +231,7 @@ test('a slow detail request or a changed revision cannot replace the selected en
 
 function renderLocal(view, props = {}, language = 'zh') {
   const buttons = new Map();
-  let initial = true;
+  let slot = 0;
   const React = {
     createElement(tag, options, ...children) {
       if (tag === 'button') buttons.set(children.at(-1), options);
@@ -205,7 +239,7 @@ function renderLocal(view, props = {}, language = 'zh') {
     },
     useEffect() {}, useRef: (current) => ({ current }),
     useState(value) {
-      if (initial) { initial = false; value = view; }
+      if (slot++ === 1) value = view;
       return [value, () => {}];
     },
   };
@@ -217,7 +251,7 @@ function renderLocal(view, props = {}, language = 'zh') {
 
 test('混合通知分组只读取当前列表，来回切换保留取消勾选并隔离绑定', async () => {
   const { data } = setup([row('changed')]);
-  const workspaceState = { snapshot: { ...target, entryKind: 'pending', selected: [], focusId: 'old',
+  const workspaceState = { snapshot: { ...target, entryKind: 'sync', selected: [], focusId: 'old',
     filters: { kind: 'catalog', query: 'old', page: 3, methods: ['POST'], cursors: [] } } };
   const calls = [];
   const api = new Proxy({}, { get: (_, method) => ['icon', 'uiCss'].includes(method) ? undefined : (args) => {
@@ -238,8 +272,9 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
   };
   const ctx = { locale: { getSnapshot: () => ({ active: 'en' }) } };
   const Panel = load().createPanel(ctx, React, api, new Map());
-  const props = { ...target, workspaceState, initialKind: 'mixed', t: key => key === 'localChanges' ? 'Local changes' : key,
-    status: { ...target, counts: { changed: 1, pending: 7 }, localChanges: { total: 2 } } };
+  const props = { ...target, workspaceState, initialKind: 'mixed',
+    t: key => ({ localChanges: 'Local changes', toSync: 'To sync', issues: 'Needs attention', catalog: 'All endpoints' })[key] ?? key,
+    status: { ...target, counts: { sync: 1, issues: 7, catalog: 10 }, localChanges: { total: 2 } } };
   const mixed = Panel(props), outer = [];
   assert.notEqual(mixed.props.key, Panel({ ...props, projectId: 4 }).props.key);
   assert.notEqual(mixed.props.key, Panel({ ...props, status: { ...props.status, revision: 'next' } }).props.key);
@@ -255,16 +290,20 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
     const nodes = node => node?.children ? [node, ...node.children.flatMap(nodes)] : [];
     const elements = nodes(tree);
     const groups = elements.find(node => node.props?.role === 'group');
-    assert.equal(groups.props['aria-label'], 'Change groups');
-    const [daily, local] = groups.children;
+    assert.equal(groups.props['aria-label'], 'Endpoint workspace');
+    const [local, daily] = groups.children;
     assert.deepEqual(groups.children.map(button => button.children.at(-1).children.map(node => node.children?.[0] ?? node)),
-      [['Daily changes', 1], ['Local changes', 2]]);
+      [['Local changes', 2], ['To sync', 1], ['Needs attention', 7], ['All endpoints', 10]]);
     const list = elements.find(node => node.props?.view?.selection);
     return { daily, local, list: list?.props, close() { dispose.forEach(fn => fn()); } };
   }
+  const start = await mountGroup();
+  assert.equal(start.local.props['aria-pressed'], true);
+  assert.deepEqual(calls, ['localList']);
+  start.daily.props.onClick(); start.close();
   const first = await mountGroup();
   assert.equal(first.daily.props['aria-pressed'], true);
-  assert.equal(first.list.view.kind, 'pending');
+  assert.equal(first.list.view.kind, 'sync');
   assert.equal(first.list.view.query, '');
   assert.equal(first.list.view.page, 1);
   assert.equal(first.list.view.methods.length, 0);
@@ -280,7 +319,7 @@ test('混合通知分组只读取当前列表，来回切换保留取消勾选�
   assert.equal(third.list.view.selection.size, 0);
   assert.equal(third.list.view.query, 'changed');
   third.close();
-  assert.deepEqual(calls, ['changeList', 'changeList', 'localList', 'changeList']);
+  assert.deepEqual(calls, ['localList', 'changeList', 'changeList', 'localList', 'changeList']);
 });
 
 test('本地列表区分立即检查与重新读取，显示当前进度和可重试的失败状态', () => {
@@ -315,7 +354,7 @@ test('扫描降级时保留上次记录，未知诊断不暴露内部码，不�
     reasons: ['unexpected_code'], details: [] };
   const panel = renderLocal({ items: [item], row: item, detail: item, code: 'LOCAL_INCOMPLETE', startedAt: '2026-01-01' });
   assert.match(panel.text, /开始跟踪 .*LOCAL_INCOMPLETE .*部分内容无法确认/);
-  assert.doesNotMatch(panel.text, /unexpected_code|在工作台核对|预览远端删除/);
+  assert.doesNotMatch(panel.text, /unexpected_code|查看接口详情|核对问题|查看待同步详情|预览远端删除/);
   assert.equal(panel.buttons.get('标记为本地已处理').disabled, true);
 });
 
@@ -334,8 +373,8 @@ test('本地详情按参数合并新增属性、保留单独变化，区分本�
   assert.match(text, /相较本地上次可信版本 · 6/);
   assert.equal(text.match(/query\.\w+/g).length, 6);
   assert.match(text, /本地上次可信版本 .*abc12345 .*远端最近确认版本 .*def56789/);
-  assert.match(text, /在工作台核对 .*标记为本地已处理/);
-  assert.doesNotMatch(text, /input |预览同步|预览远端删除/);
+  assert.match(text, /查看接口详情 .*标记为本地已处理/);
+  assert.doesNotMatch(text, /预览同步|预览远端删除/);
   assert.match(render(fieldChanges({ params: [param('vin')] }, { params: [param('vin', true)] }, {})), /query\.vin\.required/);
 });
 
@@ -347,17 +386,17 @@ test('待确认详情展开前后同一条诊断只显示一次，保留不同�
   await app.model.list({ kind: 'uncertain' });
   await app.model.detail(app.view.items[0]);
   function render(focusId) {
-    let initial = true;
+    let slot = 0;
     const React = {
       createElement: (tag, props, ...children) => typeof tag === 'function' ? tag(props) : children,
       useEffect() {}, useRef: (current) => ({ current }),
       useState(value) {
-        if (initial) { initial = false; value = app.view; }
+        if (slot++ === 1) value = app.view;
         return [value, () => {}];
       },
     };
     const Panel = load().createPanel({}, React, {}, new Map());
-    return Panel({ ...target, status: target, focusId, t: (key) => key }).flat(Infinity).join(' ');
+    return Panel({ ...target, status: target, initialKind: 'issues', focusId, t: (key) => key }).flat(Infinity).join(' ');
   }
   assert.equal(render().split(message).length - 1, 1);
   const opened = render(item.id);
