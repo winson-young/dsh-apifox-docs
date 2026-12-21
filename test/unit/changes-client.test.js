@@ -36,6 +36,22 @@ function setup(items, methods = {}, workspaceState, fromLocal) {
   return { model, calls, data, get view() { return view; } };
 }
 
+test('核对请求不会因状态推送丢失结果，完成后结束动画并保留最新原因', async () => {
+  const remote = Promise.withResolvers();
+  const app = setup([row('GET /check')], { changeList: async (args, data) => {
+    if (args.refresh) await remote.promise;
+    return { ...listView(data, args), ...(args.refresh && { checkReport: { pending: 1, reasons: { checkFields: 1 } } }) };
+  } });
+  await app.model.list();
+  const pending = app.model.list({ refresh: true });
+  assert.equal(app.view.verifying, true);
+  await app.model.list({}, true);
+  remote.resolve();
+  await pending;
+  assert.equal(app.view.verifying, false);
+  assert.equal(app.view.checkReport.reasons.checkFields, 1);
+});
+
 test('本地列表校验分页版本，旧详情不能覆盖新选择，查看不写入', async () => {
   const a = row('GET /keys'), b = row('POST /keys');
   const wait = Promise.withResolvers();

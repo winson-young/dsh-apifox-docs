@@ -32,10 +32,17 @@ test('未知上传的核对不借用旧快照：参数、约束、响应和说�
   const { document } = generateOpenApi([endpoint], { title: 'test', version: '1' });
   const operation = document.paths[path].post;
   assert.equal(uploadDifference(endpoint, { operation }), null);
+  const defaults = structuredClone(operation);
+  defaults.responses['200'].content[json].schema.additionalProperties = true;
+  assert.equal(uploadDifference(endpoint, { operation: defaults }), null);
   for (const [issue, change] of [
     ['checkParams', op => { op.parameters = []; }],
     ['checkBody', op => { op.requestBody.content[form].schema.properties.feedback_id.minimum = 2; }],
     ['checkBody', op => { delete op.requestBody; }],
+    ['checkTags', op => { op.tags = ['remote']; }],
+    ['checkResponseText', op => { op.responses['200'].description = 'changed'; }],
+    ['checkRequired', op => { op.requestBody.required = true; }],
+    ['checkFields', op => { delete op.requestBody.content[form].schema.required; }],
     ['checkResponse', op => { delete op.responses['200'].content; }],
     ['checkText', op => { delete op.summary; }],
     ['checkIncomplete', op => { op.requestBody = { $ref: '#/components/requestBodies/missing' }; }],

@@ -28,7 +28,7 @@ const metric = (view, key) => find(view, (node) => node.type === 'dd' && node.pr
 const initialCounts = { total: 5, pending: 5, changed: 0, actionable: 5, safe: 0, unpublished: 5, synced: 0,
   added: 0, modified: 0, removed: 0, ignored: 0, failed: 0, uncertain: 0 };
 
-function setup(responses, browser = {}, language = 'en') {
+function setup(responses, browser = {}, language = 'en', loadChanges) {
   const source = readFileSync(new URL('../../lib/client.session-picker.js', import.meta.url), 'utf8');
   let bundle;
   runInNewContext(source, { ...browser, window: { __ModuleLoader__: { load: (value) => { bundle = value; } } } });
@@ -74,7 +74,7 @@ function setup(responses, browser = {}, language = 'en') {
         else counter = { options, render };
       },
     },
-  }, { createElement: h, useEffect, useRef: (value) => useState({ current: value })[0], useState }, api);
+  }, { createElement: h, useEffect, useRef: (value) => useState({ current: value })[0], useState }, api, loadChanges);
   assert.equal(registration.options.name, section);
   assert.equal(counter.options.name, section + '.actions');
   assert.equal(counter.options.key, registration.options.id);
@@ -440,7 +440,7 @@ test('the session-scoped slot routes reads and writes to its own sessionId', asy
   ]);
 });
 
-async function localPanel(t, responses, language) {
+async function localPanel(t, responses, language, loadChanges) {
   let timer, observe, visibility;
   const browser = {
     setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
@@ -456,11 +456,12 @@ async function localPanel(t, responses, language) {
       removeEventListener(_event, fn) { if (visibility === fn) visibility = undefined; },
     },
   };
-  const { mount, calls } = setup({ overview: () => snapshot(projects[0]), ...responses }, browser, language);
+  const { mount, calls } = setup({ overview: () => snapshot(projects[0]), ...responses }, browser, language, loadChanges);
   const picker = mount('session-local');
   picker.render();
   await setImmediate();
   const component = find(picker.render(), (node) => typeof node.type === 'function');
+  if (loadChanges) Object.assign(component.props, { expanded: true, route: {} });
   const local = mount(component.props.key, component);
   local.render();
   await setImmediate();
@@ -483,7 +484,7 @@ async function localPanel(t, responses, language) {
       dialog.props.close();
       return result;
     },
-    calls, view: local.render, picker: picker.render, delay: () => timer?.delay,
+    calls, mount, view: local.render, picker: picker.render, delay: () => timer?.delay,
     async tick() { timer.fn(); await setImmediate(); },
     async intersect(active) { observe(active); await setImmediate(); },
     async hide(hidden) { browser.document.hidden = hidden; visibility(); await setImmediate(); },
@@ -725,7 +726,8 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   click();
   assert.ok(button(panel.view(), '检查中…').props.disabled);
   assert.ok(hasText(panel.view(), '正在检测改动…'));
-  assert.ok(field(panel.view(), 'progress'));
+  assert.ok(hasText(panel.view(), '正在扫描本地源码'));
+  assert.equal(field(panel.view(), 'progress').props.value, undefined);
   assert.ok(hasText(panel.view(), '上次结果可能已过期'));
   assert.equal(metric(panel.diagnostics(), 'pending'), 6);
   assert.deepEqual(panel.calls.slice(2), [['checkNow', { ...target, revision: 'r1' }]]);
@@ -734,6 +736,7 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   click();
   assert.equal(panel.calls.length, 3);
   assert.ok(hasText(panel.view(), '已加入检查队列'));
+  assert.ok(hasText(panel.view(), '等待执行'));
   assert.ok(hasText(panel.view(), '等待其他项目检查完成'));
   for (const phase of ['dirty', 'scanning', 'scanningDirty']) {
     state = { ...state, scan: { phase } };
@@ -745,6 +748,7 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   await panel.tick();
   assert.equal(button(panel.view(), '立即检查').props.disabled, false);
   assert.ok(hasText(panel.view(), '刚刚检查'));
+  assert.equal(field(panel.view(), 'progress'), undefined);
   assert.ok(hasText(panel.view(), '有 5 个接口待首次发布'));
   assert.equal(hasText(panel.view(), '上次结果可能已过期'), false);
   assert.equal(metric(panel.diagnostics(), 'pending'), 5);
@@ -783,6 +787,50 @@ test('只有待确认项时不显示暂无变化，点击数量直接定位待�
   assert.equal(opened.initialKind, 'uncertain');
   assert.equal(opened.route.scopeKey, 'scope');
   assert.equal(opened.route.projectId, 11);
+});
+
+test('重新扫描只展示当前阶段，远端核对优先于旧的排队原因，再次检查不沿用上次的阶段', async t => {
+  let state = { ...ready, revision: 'r1', scan: { phase: 'queued', queueReason: 'remote' } };
+  const panel = await localPanel(t, { autoStatus: () => state, checkNow: () => state });
+  for (const [checkStage, title] of [['exporting', 'Reading Apifox docs'], ['comparing', 'Comparing endpoint definitions'],
+    ['applying', 'Updating check results']]) {
+    state = { ...state, checkStage };
+    await panel.tick();
+    const card = find(panel.view(), node => node.props['data-check'] === 'scan');
+    assert.ok(hasText(card, 'Rescan'));
+    assert.ok(hasText(find(card, node => node.props.role === 'status'), title));
+    assert.equal(field(card, 'progress').props['aria-label'], `Rescan · ${title}`);
+    assert.equal(field(card, 'progress').props.value, undefined);
+    assert.doesNotMatch(JSON.stringify(card), /%/);
+    assert.equal(hasText(panel.view(), 'Check queued'), false);
+    assert.equal(hasText(panel.view(), 'Checking Apifox endpoints and folders…'), false);
+  }
+  state = { ...state, scan: { phase: 'idle' }, checkReport: { checkedAt: new Date().toISOString(), recovered: 4, pending: 2, unverified: 3 } };
+  await panel.tick();
+  assert.equal(field(panel.view(), 'progress'), undefined);
+  assert.ok(hasText(panel.view(), 'Newly confirmed 4 · Unconfirmed uploads 2 · Unverified contracts 3'));
+  button(panel.view(), 'Check now').props.onClick();
+  assert.equal(hasText(panel.view(), 'Newly confirmed 4 · Unconfirmed uploads 2 · Unverified contracts 3'), false);
+  assert.ok(hasText(panel.view(), 'Scanning local source files'));
+  await setImmediate();
+  assert.equal(field(panel.view(), 'progress'), undefined);
+});
+
+test('变更工作台接收与会话共用的核对卡片，读屏能区分操作和阶段', async t => {
+  let checkProgress;
+  const panel = await localPanel(t, { autoStatus: () => ready }, 'zh', async () => ({
+    createPanel(...args) { checkProgress = args[5]; },
+  }));
+  const component = find(panel.view(), node => node.type?.name === 'ChangeSection');
+  const section = panel.mount(component.props.key, component);
+  t.after(section.dispose);
+  section.render();
+  await setImmediate();
+  const card = checkProgress('comparing', 'verify');
+  assert.ok(hasText(card, '核对 Apifox'));
+  assert.ok(hasText(card, '正在比对接口定义'));
+  assert.equal(field(card, 'progress').props['aria-label'], '核对 Apifox · 正在比对接口定义');
+  assert.equal(field(card, 'progress').props.value, undefined);
 });
 
 test('failed checks preserve stale counts in ready mode and a changed binding clears them', async (t) => {

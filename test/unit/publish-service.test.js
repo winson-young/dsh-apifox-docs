@@ -240,6 +240,7 @@ test('同路径或同方法不等于契约一致，阻止重复首发，确认�
   assert.equal(first.counts.unpublished, 1);
   const same = first.items.find(item => item.id === 'GET /v2/assets');
   const other = first.items.find(item => item.path === '/v2/assets/{id}');
+  assert.equal(first.checkReport.unverified, 2);
   assert.ok(same.remoteUnverified && same.canSync);
   assert.ok(other.remoteUnverified && !other.canSync);
   assert.deepEqual(first.safeSelection, []);
@@ -361,6 +362,28 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
 });
 
+test('远端检查按真实请求发布进度，权限错误有独立回执且不泄露原文', async t => {
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async () => {
+    entered.resolve();
+    await release.promise;
+    return new Response('private-error-text', { status: 403 });
+  });
+  const { call, status, requests } = await fixture(t, () => 0, undefined, readInventory);
+  const { scopeKey, revision } = await status();
+  const pending = call('changeList', { scopeKey, revision, refresh: true, limit: 1 });
+  await entered.promise;
+  try { assert.equal((await status()).checkStage, 'exporting'); } finally { release.resolve(); }
+  const page = await pending;
+  assert.equal(page.remoteCheck, 'unavailable');
+  assert.equal(page.checkReport.error, 'checkAccess');
+  assert.doesNotMatch(JSON.stringify(page), /private-error-text|fixture-only/);
+  assert.equal((await status()).checkStage, null);
+  assert.equal(requests(), 0);
+});
+
 test('回执不完整时重扫逐条比对远端；只恢复同版本、同方法的上传，不重发也不改写历史', async t => {
   const { readInventory } = await import('../../lib/changes/inventory.js');
   const doc = { openapi: '3.0.0', info: { title: 'test', version: '1' }, paths: {} };
@@ -388,10 +411,17 @@ test('回执不完整时重扫逐条比对远端；只恢复同版本、同方�
   assert.equal(partial.remoteCheck, 'checked', JSON.stringify(partial));
   assert.deepEqual(partial.items.map(row => row.id), [two.endpointId]);
   assert.equal(partial.items[0].uploadIssue, 'checkAbsent');
+  assert.equal(partial.checkReport.recovered, 1);
+  assert.equal(partial.checkReport.pending, 1);
+  assert.deepEqual(partial.checkReport.reasons, { checkAbsent: 1 });
   const current = await status();
   assert.equal(current.job.succeeded, 5);
+  assert.deepEqual(current.checkReport, partial.checkReport);
   assert.equal(current.job.unconfirmed, 1);
-  assert.equal((await verify()).verification.status, 'still-unknown');
+  const checked = await verify();
+  assert.equal(checked.verification.status, 'still-unknown');
+  assert.deepEqual(checked.checkIssues, [[two.endpointId, 'checkAbsent']]);
+  assert.equal(checked.operation.checkIssues, undefined);
   doc.paths[two.path] = { [key]: { ...operation, summary: 'other version' } };
   assert.equal((await reload()).items[0].uploadIssue, 'checkText');
   doc.paths[two.path] = { [key]: { ...operation, responses: {} } };

@@ -52,6 +52,34 @@ test('核对上传先请求当前绑定的远端复扫，离线不伪造成功�
   }
 });
 
+test('核对历史按阶段更新，保留同批次原因，导出失败不沿用上一轮结论', async () => {
+  const upload = { ...op, kind: 'sync' };
+  const compare = Promise.withResolvers();
+  const save = Promise.withResolvers();
+  let unavailable = false;
+  const app = setup({
+    historyDetail: () => ({ ok: true, operation: upload }),
+    changeList: () => unavailable ? { ok: true, scopeKey: target.scopeKey, remoteCheck: 'unavailable', checkReport: { error: 'checkAccess' } } : compare.promise,
+    historyVerify: () => save.promise,
+  });
+  await app.model.detail(op.operationId);
+  const checking = app.model.detail(op.operationId, true);
+  assert.equal(app.view.verifying, true);
+  compare.resolve({ ok: true, scopeKey: target.scopeKey, remoteCheck: 'checked' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.view.applying, true);
+  save.resolve({ ok: true, operation: upload, checkIssues: [[endpointId, 'checkRequired']] });
+  await checking;
+  assert.equal(app.view.verifying, false);
+  upload.verification = { status: 'still-unknown', checkedAt: new Date().toISOString() };
+  await app.model.detail(op.operationId);
+  assert.equal(app.view.checkIssues.get(endpointId), 'checkRequired');
+  unavailable = true;
+  await app.model.detail(op.operationId, true);
+  assert.equal(app.view.checkError, 'checkAccess');
+  assert.equal(app.view.checkIssues, null);
+});
+
 test('verify preserves the original result, refreshes the matching row and cannot replay', async () => {
   const verification = { status: 'confirmed', checkedAt: new Date().toISOString() };
   const app = setup({ historyVerify: () => ({ ok: true, operation: { ...op, verification }, verification }) });

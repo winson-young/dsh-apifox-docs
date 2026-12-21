@@ -301,6 +301,15 @@ test('本地列表区分立即检查与重新读取，显示当前进度和可�
   assert.equal(failed.buttons.get('checkNow').onClick, check);
 });
 
+test('本地重扫成功但远端核对失败时给出原因，重试期间不沿用上次的失败提示', () => {
+  const status = { ...target, checkReport: { checkedAt: '2026-01-01', error: 'checkUnavailable' } };
+  const view = { items: [] };
+  assert.match(renderLocal(view, { status }).text, /checkStopped.*checkUnavailable/);
+  for (const stage of [{ scanStage: 'scanning' }, { checkFailed: true }, { outdated: true }]) {
+    assert.doesNotMatch(renderLocal(view, { status, ...stage }).text, /checkUnavailable/);
+  }
+});
+
 test('扫描降级时保留上次记录，未知诊断不暴露内部码，不允许处理或远端删除', () => {
   const item = { id: 'GET /gone', method: 'GET', path: '/gone', kind: 'reviewRequired', syncState: 'none',
     reasons: ['unexpected_code'], details: [] };
