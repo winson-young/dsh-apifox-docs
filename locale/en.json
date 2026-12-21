@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Apifox Docs",
+    "description": "Link a PHP project in the session panel to review local API changes and field differences. Tracking starts with the first complete scan. Preview OpenAPI offline; remote checks require a connection. Only confirmed selections are uploaded. Disabling the plugin stops the watcher."
+  }
+}
