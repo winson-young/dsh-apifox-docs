@@ -792,6 +792,28 @@ test('本地记录暂不可用时，卡片说明原因，保留首次发布计�
   assert.ok(button(panel.view(), 'Needs attention 0'));
 });
 
+test('基线创建失败时在项目错误旁显示诊断位置', async t => {
+  const panel = await localPanel(t, { autoStatus: () => ({ phase: 'error', projectId: 11, code: 'INCOMPLETE_SOURCE',
+    diagnostic: { code: 'sourceSyntax', file: 'config/route.php', line: 3 } }) }, 'zh');
+  assert.ok(JSON.stringify(panel.view()).includes('config/route.php:3 · PHP 文件解析失败'));
+});
+
+test('扫描告警区分首次未跟踪和已有快照，并在恢复后清除', async t => {
+  const issue = { code: 'LOCAL_INCOMPLETE', total: 0, diagnostic: { code: 'routeUnsupported',
+    file: 'config/route.php', line: 20, call: 'Route::custom' } };
+  let localChanges = issue;
+  const autoStatus = () => ({ ...ready, localChanges });
+  const panel = await localPanel(t, { autoStatus }, 'zh');
+  const first = '扫描未完成，尚未开始跟踪本地变化。 config/route.php:20 · 暂不支持此路由调用 · Route::custom';
+  assert.ok(hasText(panel.view(), first));
+  localChanges = { ...issue, startedAt: '2026-01-01' };
+  await panel.tick();
+  assert.ok(hasText(panel.view(), first.replace('尚未开始跟踪本地变化', '上次的本地变化仅供查看')));
+  localChanges = { total: 0 };
+  await panel.tick();
+  assert.doesNotMatch(JSON.stringify(panel.view()), /Route::custom/);
+});
+
 test('只有待确认项时可以直接进入需处理列表', async t => {
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, scopeKey: 'scope', counts: { ...initialCounts, pending: 0, unpublished: 0,

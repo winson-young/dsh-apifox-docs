@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { appendFile, cp, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createLocalChanges } from '../../lib/local-changes/service.js';
 import { scanProject } from '../../lib/scan.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +20,30 @@ async function until(read, check) {
   } while (Date.now() < deadline);
   assert.fail(JSON.stringify(state));
 }
+
+test('初次 PHP 语法错误提供脱敏位置，不创建基线；修正后重试恢复跟踪', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-scan-diagnostic-'));
+  const workspace = join(home, 'app');
+  const fixture = new URL('../fixtures/webman-change/A/', import.meta.url);
+  await cp(fixture, workspace, { recursive: true });
+  const route = join(workspace, 'config/route.php');
+  const service = createAutoService({ storageHome: home, workspaceFor: async () => workspace,
+    projects: { getBinding: async () => ({ id: 3, localRoot: '.', workspaceRoot: workspace }) },
+    readConfig: () => ({ enabled: true, projectId: 3, watchEnabled: false }), watcher: { releaseAuto() {} },
+    local: createLocalChanges({ storageHome: home }),
+  });
+  t.after(async () => { service.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  await writeFile(route, '<?php function broken( {');
+  service.open('one');
+  await service.idle('one');
+  assert.equal(service.autoStatus('one').code, 'INCOMPLETE_SOURCE');
+  assert.deepEqual(service.autoStatus('one').diagnostic, { file: 'config/route.php', line: 1, code: 'sourceSyntax' });
+  await cp(new URL('config/route.php', fixture), route);
+  service.open('one', { force: true });
+  await service.idle('one');
+  assert.equal(service.autoStatus('one').diagnostic, undefined);
+  assert.ok(service.autoStatus('one').localChanges?.startedAt);
+});
 
 test('绑定后无工具调用建立本地基准，重新加载离线复用，解绑释放', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'auto-host-'));
@@ -84,6 +109,7 @@ test('Webman 离线跟踪：首扫静默，工作台显式刷新后跨重启可�
   const cwd = join(home, 'api');
   const copy = version => cp(new URL(`../fixtures/webman-change/${version}/`, import.meta.url), cwd, { recursive: true });
   await copy('A');
+  await appendFile(join(cwd, 'config/route.php'), 'Route::fallback(function () { throw new RouteNotFoundException(); });');
   const effects = [], tools = new Map();
   let dispatch;
   const ctx = {
@@ -268,7 +294,8 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   assert.equal(scans - before, 1);
   assert.deepEqual(remoteReads, []);
   // webman-basic 包含动态路由，现有日常统计仍可用，但不能据此推断本地消失。
-  await both(s => s.localChanges?.code === 'LOCAL_INCOMPLETE');
+  const [incomplete] = await both(s => s.localChanges?.code === 'LOCAL_INCOMPLETE');
+  assert.deepEqual(incomplete.localChanges.diagnostic, { code: 'routeDynamic', file: 'config/route.php', line: 22 });
   await call(1, 'checkNow', { revision: a.revision });
   await until(() => call(1), s => s.remoteCheck === 'checked' && s.scan?.phase === 'idle');
   assert.deepEqual(remoteReads, [1]);

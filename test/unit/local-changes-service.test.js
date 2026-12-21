@@ -203,6 +203,34 @@ test('后发扫描、切换分支或取消会使即将替换文件的结果失�
   assert.equal(writes.length, 4);
 });
 
+test('不完整扫描只公开首个安全位置和原因，建档前后均不丢失状态或暴露源码', async t => {
+  const { open, session, writes } = await setup(t);
+  const a = session(open());
+  const problem = { code: 'routeUnsupported', file: 'config/route.php', line: 20, call: 'Route::custom' };
+  const warn = { ...problem, level: 'warn', message: 'private raw error', notes: ['private note'] };
+  const partial = { complete: false, diagnostics: [{ level: 'info' }, warn, { level: 'warn', file: 'other.php' }] };
+  await a.accept([], 1, partial);
+  assert.deepEqual(a.member.status.diagnostic, problem);
+  assert.equal(a.member.status.startedAt, null);
+  assert.deepEqual(await a.list(), { ok: false, code: 'LOCAL_INCOMPLETE', diagnostic: problem });
+  assert.equal(writes.length, 0);
+  await a.accept([endpoint('page')], 2);
+  const start = a.member.status.startedAt;
+  assert.ok(start);
+  assert.equal(a.member.status.diagnostic, undefined);
+  await a.accept([], 3, partial);
+  assert.deepEqual((await a.list()).diagnostic, problem);
+  assert.equal(a.member.status.startedAt, start);
+  await a.accept([], 4, { sourceComplete: false, diagnostics: [{ ...warn, file: '../private.php', call: 'Route::af_secret' }] });
+  assert.deepEqual(a.member.status.diagnostic, { code: 'routeUnsupported' });
+  await a.accept([], 5, { sourceComplete: false, diagnostics: [{ ...warn, code: 'sourceSyntax', file: '/private.php' }] });
+  assert.deepEqual(a.member.status.diagnostic, { code: 'sourceSyntax' });
+  assert.equal(writes.length, 1);
+  await a.accept([endpoint('filter')], 6);
+  assert.equal(a.member.status.diagnostic, undefined);
+  assert.equal((await a.list()).total, 1);
+});
+
 test('覆盖不完整或写入失败保留最后可读记录，不允许处理，恢复后对比原始起点', async t => {
   const { open, session, writes, store } = await setup(t);
   const a = session(open());

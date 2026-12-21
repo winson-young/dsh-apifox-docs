@@ -152,6 +152,31 @@ test('webman handles config route groups, method lists and global suppression of
   assert.deepEqual(result.diagnostics, []);
 });
 
+test('Webman fallback registers no endpoint and does not hide adjacent routes', () => {
+  const result = collect('webman', {
+    'config/route.php': String.raw`
+      use Webman\Route as Router;
+      Router::get('/before', fn() => 'before');
+      Router::fallback(function () { throw new RouteNotFoundException(); });
+      Router::Fallback(fn() => '404', 'shop');
+      Router::post('/after', fn() => 'after');
+    `,
+  });
+  assert.deepEqual(ids(result), ['GET /before', 'POST /after']);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+test('Webman fallback exemption is limited to a direct static registration', () => {
+  for (const code of ['Route::$fallback($handler);', 'Route::fallback();',
+    'Route::fallback($handler)->unknown();', 'Route::unknown($handler);', 'Route::get($path, $handler);']) {
+    const result = collect('webman', { 'config/route.php': 'Route::fallback(fn() => 404); ' + code });
+    assert.equal(result.diagnostics.length, 1, code);
+    assert.deepEqual(result.routes, []);
+  }
+  const laravel = collect('laravel', { 'routes/api.php': 'Route::fallback(fn() => 404);' });
+  assert.equal(laravel.diagnostics.length, 1);
+});
+
 test('webman recognizes official attribute groups, default method restrictions and resource app paths', () => {
   const files = {
     'config/app.php': `return ['controller_suffix' => 'Controller'];`,

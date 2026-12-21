@@ -349,11 +349,23 @@ test('本地重扫成功但远端核对失败时给出原因，重试期间不�
   }
 });
 
+test('首次扫描未完成时显示具体诊断而非重复警告', () => {
+  const code = 'LOCAL_INCOMPLETE';
+  const localWarning = 'config/route.php:20 · Unsupported route call · Route::custom';
+  const check = () => {};
+  const { text, buttons } = renderLocal({ items: [], error: code }, { check, status: { ...target, localChanges: { code } }, localWarning }, 'en');
+  assert.equal(buttons.get('checkNow').onClick, check);
+  assert.equal(buttons.has('Reload list'), false);
+  assert.equal(text.split(localWarning).length, 2);
+  assert.doesNotMatch(text, /LOCAL_INCOMPLETE|No outstanding local changes/);
+});
+
 test('扫描降级时保留上次记录，未知诊断不暴露内部码，不允许处理或远端删除', () => {
   const item = { id: 'GET /gone', method: 'GET', path: '/gone', kind: 'reviewRequired', syncState: 'none',
     reasons: ['unexpected_code'], details: [] };
   const panel = renderLocal({ items: [item], row: item, detail: item, code: 'LOCAL_INCOMPLETE', startedAt: '2026-01-01' });
   assert.match(panel.text, /开始跟踪 .*LOCAL_INCOMPLETE .*部分内容无法确认/);
+  assert.match(panel.text, /上次的记录仅供查看/);
   assert.doesNotMatch(panel.text, /unexpected_code|查看接口详情|核对问题|查看待同步详情|预览远端删除/);
   assert.equal(panel.buttons.get('标记为本地已处理').disabled, true);
 });
