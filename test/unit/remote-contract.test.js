@@ -46,6 +46,51 @@ test('未知上传的核对不借用旧快照：参数、约束、响应和说�
   }
 });
 
+test('本地动态参数为空时远端存在 page 仍需核对，旧契约不被清空，也不取得删除权限', async t => {
+  const rows = await inventory(t, op => { op.parameters[0].name = 'page'; });
+  const dynamic = { ...endpoint, confidence: 'uncertain', reviewable: true, params: [],
+    completeness: { params: 'unknown', requestBody: 'complete', responses: 'complete' } };
+  const current = { ...scan, endpoints: [dynamic] };
+  const old = { ...endpoint, params: [{ ...endpoint.params[0], name: 'page' }] };
+  const uploaded = { ...fingerprintEndpoint(old), confirmedAt: new Date().toISOString() };
+  for (const confirmations of [{}, { [id]: uploaded }, { [id]: { ...uploaded, observedRemote: true, remoteVerified: true } }]) {
+    const unverified = new Set();
+    const next = reconcile({ confirmations, attempts: {} }, rows, current, unverified);
+    assert.ok(unverified.has(id));
+    assert.equal(next[id].remoteVerified, undefined);
+    if (confirmations[id]) assert.deepEqual(next[id].contract.params, uploaded.contract.params);
+    const result = project({ baseline: { confirmations: next }, currentScan: [dynamic] });
+    assert.equal(result.byId.get(id).state, 'uncertain');
+    assert.equal(result.counts.safe, 0);
+    assert.equal(project({ baseline: { confirmations: next }, currentScan: [] }).counts.removed, next[id].observedRemote ? 0 : 1);
+  }
+  assert.equal(uploadDifference(dynamic, {}), 'checkIncomplete');
+});
+
+test('核对不完整时保留可信参数差异，停止默认选择；无导出与旧观测不冒充一致', async t => {
+  const previous = baseline(endpoint);
+  assert.equal(state(previous.confirmations), 'uncertain');
+  const verified = reconcile(previous, await inventory(t), scan);
+  assert.equal(verified[id].remoteVerified, true);
+  assert.equal(state(verified), 'synced');
+  const missing = new Set();
+  const pathOnly = reconcile({ ...previous, confirmations: verified }, new Map([[id, '目录']]), scan, missing);
+  assert.ok(missing.has(id));
+  assert.equal(state(pathOnly), 'uncertain');
+  assert.equal(pathOnly[id].folderPath, '目录');
+  assert.equal(pathOnly[id].remoteVerified, undefined);
+  const rows = await inventory(t, op => {
+    op.parameters[0].name = 'page';
+    op.responses = {};
+  });
+  const next = reconcile({ ...previous, confirmations: verified }, rows, scan);
+  assert.deepEqual(next[id].remoteSections, ['params', 'requestBody']);
+  assert.equal(next[id].contract.params[0].name, 'page');
+  assert.deepEqual(next[id].contract.responses, verified[id].contract.responses);
+  assert.equal(state(next), 'modified');
+  assert.equal(project({ currentScan: [endpoint], baseline: { confirmations: next } }).counts.safe, 0);
+});
+
 test('路径与操作级授权头及组件引用均忽略，远端业务请求头仍会产生差异', async t => {
   const rows = await inventory(t, (op, doc) => {
     doc.components = { parameters: { Auth: { in: 'header', name: 'Authorization' } } };
@@ -86,7 +131,10 @@ test('本地只推断出 feedback_id 名称时不把远端补充的类型当作�
   const old = structuredClone(local);
   old.requestBody.contentType = json;
   const next = reconcile(baseline(old), await inventory(t), { ...scan, endpoints: [local] });
-  assert.equal(project({ currentScan: [local], baseline: { confirmations: next } }).byId.get(id).state, 'synced');
+  const row = project({ currentScan: [local], baseline: { confirmations: next } }).byId.get(id);
+  assert.equal(row.reasonCode, 'REMOTE_UNVERIFIED');
+  assert.deepEqual(row.previous.contract.requestBody, row.contract.requestBody);
+  assert.ok(!next[id].remoteSections.includes('requestBody'));
 });
 
 test('远端字段类型、必填项、查询参数与响应结构独立比较', async t => {
@@ -114,6 +162,19 @@ test('仅同路径的其他方法存在时，不用其他方法的格式校正 P
   assert.equal(next[id].contract.requestBody.contentType, json);
 });
 
+test('其他方法的历史记录和本地已消失的接口不增加无法定位的待核对计数', async t => {
+  const rows = await inventory(t);
+  const other = { ...endpoint, method: 'GET', id: 'GET ' + path };
+  const previous = { ...baseline(), confirmations: { [other.id]: { ...fingerprintEndpoint(other), observedRemote: true } } };
+  const unverified = new Set();
+  const next = reconcile(previous, rows, scan, unverified);
+  assert.equal(next[other.id].remoteIdKey, id);
+  assert.equal(state(next), 'synced');
+  assert.equal(unverified.size, 0);
+  reconcile(previous, rows, { ...scan, endpoints: [] }, unverified);
+  assert.equal(unverified.size, 0);
+});
+
 test('循环引用不会覆盖既有记录，也不发起外部读取', async t => {
   const rows = await inventory(t, (op, doc) => {
     const ref = { $ref: '#/components/requestBodies/Feedback' };
@@ -123,7 +184,9 @@ test('循环引用不会覆盖既有记录，也不发起外部读取', async t 
   const unverified = new Set();
   const before = baseline();
   const next = reconcile(before, rows, scan, unverified);
-  assert.deepEqual(next, before.confirmations);
+  const { remoteSections, ...record } = next[id];
+  assert.deepEqual(remoteSections, ['params', 'responses']);
+  assert.deepEqual(record, before.confirmations[id]);
   assert.ok(unverified.has(id));
   assert.equal(globalThis.fetch.mock.callCount(), 1);
 });
@@ -164,6 +227,7 @@ test('历史表单数字下标和空下标均可表示数组，未声明必填�
   const local = withFields({ str: list });
   for (const fields of [indexed, { 'str[]': item }, { 'str[]': list }, { 'str[7]': item }]) {
     const saved = baseline(withFields(fields));
+    saved.confirmations[id].remoteVerified = true;
     const copy = structuredClone(saved);
     const row = project({ baseline: saved, currentScan: [local] }).byId.get(id);
     assert.equal(row.state, 'synced');
@@ -175,6 +239,7 @@ test('历史表单数字下标和空下标均可表示数组，未声明必填�
 test('已有一个索引必填只说明数组必填，其他索引不是固定字段；真正的必填变化仍可见', () => {
   const local = withFields({ str: list });
   const saved = baseline(withFields(indexed, ['str[0]']));
+  saved.confirmations[id].remoteVerified = true;
   const optional = project({ baseline: saved, currentScan: [local] }).byId.get(id);
   assert.equal(optional.state, 'modified');
   assert.deepEqual(optional.previous.contract.requestBody.schema.required, ['str']);

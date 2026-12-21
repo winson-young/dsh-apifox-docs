@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import Engine from 'php-parser';
 import { createControllerIndex } from '../../lib/adapters/php/controller.js';
+import { generateOpenApi } from '../../lib/openapi.js';
 
 const parser = new Engine({ parser: { extractDoc: true }, ast: { withPositions: true } });
 function index(files) {
@@ -247,6 +248,23 @@ test('Webman 对不唯一、被遮蔽、动态或不能绑定的包装保留待�
     const api = index({ 'functions.php': definition, 'api.php': prefix + ' class Api { function run() { return ' + call + '; } }' });
     const result = api.analyze(route('Api'), [], 'webman');
     assert.ok(result.notes?.length, call);
+  }
+});
+
+test('明确的 Laravel 下载头可生成二进制响应，不猜测扩展名或 Service 调用', () => {
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const parse = expr => index({ 'api.php': `class Api { function run() { return ${expr}; } }` })
+    .analyze(route('Api', 'GET'), [], 'laravel');
+  const result = parse(`response()->download($file, 'report.xlsx', ['Content-Type' => '${mime}'])`);
+  assert.equal(result.completeness.responses, 'complete');
+  assert.deepEqual(result.responses, [{ status: '200', contentType: mime, schema: { type: 'string', format: 'binary' } }]);
+  const { document } = generateOpenApi([{ ...result, id: 'GET /report', method: 'GET', path: '/report' }], { title: 'test', version: '1' });
+  assert.deepEqual(document.paths['/report'].get.responses['200'].content, { [mime]: { schema: { type: 'string', format: 'binary' } } });
+  for (const expr of ["response()->download($file, 'report.xlsx')", "response()->download($file, null, ['Content-Type' => $mime])",
+    'ReportService::export($input)']) {
+    const unknown = parse(expr);
+    assert.equal(unknown.completeness.responses, 'unknown');
+    assert.deepEqual(unknown.responses, []);
   }
 });
 

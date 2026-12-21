@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { scanScope } from '../../lib/auto/initialize.js';
 import { listView } from '../../lib/changes/catalog.js';
 import { buildView } from '../../lib/changes/view.js';
+import { selectItems } from '../../lib/changes/plan.js';
 import { snapshot } from '../../lib/ledger.js';
 
 const route = (path, fields = {}) => ({
@@ -24,6 +25,79 @@ function fixture(endpoints, old = []) {
   };
   return { scan, config, baseline, identity: { key: 'scope', branch: 'main' } };
 }
+
+test('旧观测路径换方法时显示当前源码和唯一的阻止原因，不允许直接重复上传', () => {
+  const now = route('/download');
+  const prior = { ...now, method: 'POST', id: 'POST /download' };
+  const state = fixture([now]);
+  state.baseline.confirmations[prior.id] = { ...snapshot(prior), observedRemote: true };
+  const view = buildView(state);
+  assert.deepEqual(view.items.map(item => item.id), [now.id]);
+  const item = view.details.get(now.id);
+  assert.equal(item.remoteUnverified, true);
+  assert.equal(item.canSync, false);
+  assert.equal(item.canDelete, false);
+  assert.equal(item.reasons.length, 1);
+  assert.match(item.reasons[0], /其他请求方法/);
+  assert.deepEqual(item.details, []);
+});
+
+test('请求解析不完整时保留已读字段，不将分页、约束或请求体误报为删除', () => {
+  const page = { in: 'query', name: 'page', required: true, schema: { type: 'integer', minimum: 1 } };
+  const old = route('/reports', { params: [page, { ...page, name: 'page_size' }],
+    requestBody: { schema: { type: 'object', properties: { query: { type: 'string' } } } } });
+  const partial = route(old.path, { params: [{ ...page, schema: { type: 'integer' } }],
+    confidence: 'uncertain', reviewable: true, notes: ['请核对公共规则'],
+    completeness: { params: 'partial', requestBody: 'unknown', responses: 'complete' } });
+  const state = fixture([partial]);
+  state.baseline.confirmations[old.id] = snapshot(old);
+  const view = buildView(state);
+  const detail = view.details.get(old.id);
+  assert.equal(detail.kind, 'uncertain');
+  assert.deepEqual(detail.reasons, ['请核对公共规则']);
+  assert.deepEqual(detail.details, []);
+  assert.deepEqual(detail.currentContract.completeness, partial.completeness);
+  assert.deepEqual(detail.currentContract.params.map(p => p.name), ['page']);
+  assert.deepEqual(view.safeSelection, []);
+  assert.equal(detail.canDelete, false);
+  const [preview] = selectItems({ action: 'sync', selected: [detail] }, { view });
+  assert.equal(preview.remoteOnly, undefined);
+  assert.equal(preview.remoteUnverified, undefined);
+});
+
+test('响应未知仍列出可核实的请求变化，旧版待确认记录不推断字段删除', () => {
+  const old = route('/export', { responses: [{ status: '200', schema: { type: 'string' } }] });
+  const now = route(old.path, { confidence: 'uncertain', reviewable: true, notes: ['请核对下载格式'],
+    params: [{ in: 'query', name: 'start_time', schema: { type: 'string' } }],
+    completeness: { params: 'complete', requestBody: 'complete', responses: 'unknown' } });
+  const state = fixture([now]);
+  state.baseline.confirmations[now.id] = snapshot(old);
+  const detail = buildView(state).details.get(now.id);
+  assert.deepEqual(detail.reasons, ['请核对下载格式', '请求参数变更：新增 query.start_time']);
+  assert.ok(detail.details.some(d => d.path === 'query.start_time' && d.operation === 'added'));
+  assert.ok(detail.details.every(d => d.area !== 'response'));
+  delete now.completeness;
+  assert.deepEqual(buildView(state).details.get(now.id).details, []);
+});
+
+test('仅匹配到同路径时不能将本地指纹展示为远端确认，也不默认勾选', () => {
+  const now = route('/observe');
+  const state = fixture([now]);
+  state.baseline.confirmations[now.id] = { ...snapshot(now), observedRemote: true, confirmedAt: '2026-04-02T12:00:00.000Z' };
+  const view = buildView(state);
+  const detail = view.details.get(now.id);
+  assert.equal(detail.kind, 'uncertain');
+  assert.equal(detail.remoteUnverified, true);
+  assert.equal(detail.remoteOnly, true);
+  assert.equal(detail.confirmedAt, null);
+  assert.equal(detail.confirmedContractDigest, null);
+  assert.deepEqual(detail.details, []);
+  assert.deepEqual(view.safeSelection, []);
+  assert.equal(detail.canDelete, false);
+  const [preview] = selectItems({ action: 'sync', selected: [detail] }, { view });
+  assert.equal(preview.remoteOnly, true);
+  assert.equal(preview.remoteUnverified, true);
+});
 
 test('人工确认不能绕过范围、路由唯一性和远端结果校验', () => {
   const item = route('/review', { reviewable: true, confidence: 'uncertain' });

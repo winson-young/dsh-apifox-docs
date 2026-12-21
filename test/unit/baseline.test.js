@@ -60,6 +60,30 @@ test('读取缺失的基线不会创建目录，正常写入仅生成有效基�
   if (process.platform !== 'win32') assert.equal((await stat(options.file)).mode & 0o777, 0o600);
 });
 
+test('远端核对证据可往返，不污染旧版记录键或读取后的业务契约，旧指纹不能沿用证据', async t => {
+  const options = await fixture(t);
+  const baseline = sample();
+  const { fingerprint, contract } = endpoint;
+  const observed = { fingerprint, contract, confirmedAt: baseline.createdAt, observedRemote: true };
+  for (const evidence of [{}, { remoteVerified: true }, { remoteSections: ['params', 'responses'] }]) {
+    baseline.confirmations[endpointId] = { ...observed, ...evidence };
+    await store(identity, options, baseline);
+    assert.deepEqual(await readBaseline(identity, options), { baseline });
+    const disk = JSON.parse(await readFile(options.file, 'utf8'));
+    assert.deepEqual(Object.keys(disk.confirmations[endpointId]), Object.keys(observed));
+    disk.confirmations[endpointId].fingerprint = 'ffff0000';
+    await writeFile(options.file, JSON.stringify(disk));
+    const result = await readBaseline(identity, options);
+    assert.deepEqual(result.baseline.confirmations[endpointId], { ...observed, fingerprint: 'ffff0000' });
+  }
+  for (const invalid of [{ remoteVerified: 'yes' }, { remoteSections: ['params', 'params'] }, { remoteSections: ['other'] },
+    { remoteVerified: true, remoteSections: ['params'] }, { remoteVerified: true, remoteMissing: true },
+    { remoteVerified: true, observedRemote: undefined }]) {
+    baseline.confirmations[endpointId] = { ...observed, ...invalid };
+    await assert.rejects(store(identity, options, baseline), /基线接口记录无效/);
+  }
+});
+
 test('同一 Git 身份跨克隆复用，项目和分支隔离', async (t) => {
   const git = { ...identity, key: 'git-key', mode: 'git', branch: 'main' };
   const options = await fixture(t, git.key);

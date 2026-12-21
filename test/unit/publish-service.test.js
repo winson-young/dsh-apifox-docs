@@ -212,7 +212,10 @@ test('首发排除远端已有的路径，保留多级目录，最后一个方�
   const check = kind => call('changeList', { revision, scopeKey, kind, refresh: true });
   rows.delete('PATCH ' + path);
   assert.deepEqual((await check('added')).items, []);
-  assert.equal((await check('synced')).counts.synced, 3);
+  assert.equal((await check('synced')).counts.synced, 2, '只计真实上传，清单未提供第三条的契约');
+  const observed = (await check('uncertain')).items.find(item => item.path === path);
+  assert.equal(observed.id, 'PUT ' + path);
+  assert.equal(observed.remoteUnverified, true);
   rows.delete('PUT ' + path);
   const missing = await check('added');
   assert.deepEqual(missing.items.map(item => item.path), [path]);
@@ -227,15 +230,19 @@ test('首发排除远端已有的路径，保留多级目录，最后一个方�
   assert.deepEqual((await check('added')).items, []);
 });
 
-test('远端已有其他方法即算同步，核对不覆盖后续本地编辑，确认前出现兄弟方法会中止', async t => {
+test('同路径或同方法不等于契约一致，阻止重复首发，确认前出现兄弟方法会中止', async t => {
   const rows = new Map([['OPTIONS /v2/assets/{id}', null], ['GET /v2/assets', null]]);
   const { call, status, requests, cwd } = await fixture(t, () => 1, undefined, async () => new Map(rows));
   const { revision, scopeKey } = await status();
   const check = kind => call('changeList', { revision, scopeKey, kind, refresh: true });
-  const first = await check('synced');
-  assert.equal(first.counts.synced, 2);
+  const first = await check('uncertain');
+  assert.equal(first.counts.synced, 0);
   assert.equal(first.counts.unpublished, 1);
-  assert.equal((await check('uncertain')).items.some(item => item.path === '/v2/assets'), false);
+  const same = first.items.find(item => item.id === 'GET /v2/assets');
+  const other = first.items.find(item => item.path === '/v2/assets/{id}');
+  assert.ok(same.remoteUnverified && same.canSync);
+  assert.ok(other.remoteUnverified && !other.canSync);
+  assert.deepEqual(first.safeSelection, []);
   const { plan } = await call('publishPlan');
   assert.equal(plan.total, 1);
   rows.set('PUT /v2/fleet/status', null);

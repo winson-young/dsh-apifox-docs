@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { diffEndpoints } from '../../lib/diff.js';
 import { activeConfirmations, hasPublished, project } from '../../lib/endpoint-state/projector.js';
-import { fingerprintEndpoint } from '../../lib/fingerprint.js';
+import { fingerprintEndpoint, reviewDigest } from '../../lib/fingerprint.js';
 
 const route = (method, path = '/books') => ({ id: `${method} ${path}`, path, method, confidence: 'certain' });
 const get = route('GET');
@@ -67,7 +67,14 @@ test('纯远端观察不会冻结初始集合或授权删除，同一方法后�
   const baseline = { confirmations: { [post.id]: { ...confirmed(post), observedRemote: true, remoteIdKey: get.id } } };
   assert.equal(hasPublished(baseline), false);
   const extra = route('GET', '/extra');
-  assert.deepEqual(rows(project({ baseline, currentScan: [get, post, extra] })), [[extra.id, 'unpublished'], [post.id, 'synced']]);
+  const observed = project({ baseline, currentScan: [get, post, extra] });
+  assert.deepEqual(rows(observed), [[extra.id, 'unpublished'], [post.id, 'uncertain']]);
+  assert.equal(observed.byId.get(post.id).reasonCode, 'REMOTE_UNVERIFIED');
+  assert.equal(observed.byId.get(post.id).reviewable, false);
+  const replacement = project({ baseline, currentScan: [put] }).items[0];
+  assert.equal(replacement.endpoint, put);
+  assert.equal(replacement.reviewable, false);
+  assert.equal(replacement.state, 'uncertain');
   const edited = { ...post, summary: '新内容' };
   const changed = project({ baseline, currentScan: [get, edited] });
   assert.deepEqual(rows(changed), [[post.id, 'modified']]);
@@ -83,11 +90,19 @@ test('纯远端观察不会冻结初始集合或授权删除，同一方法后�
   assert.deepEqual(diffEndpoints([], baseline).changes, []);
 });
 
-test('人工复核项仅观察到相同指纹时算已同步，重复路由不采信，编辑后重新复核', () => {
+test('相同指纹和历史结构核实都不能替代人工复核，重复路由和编辑后需重新核对', () => {
   const item = { ...post, confidence: 'uncertain', reviewable: true };
   const baseline = { confirmations: { [item.id]: { ...confirmed(item), observedRemote: true } } };
   const status = (...currentScan) => project({ baseline, currentScan }).items[0];
+  assert.equal(status(item, get).reasonCode, 'UNCERTAIN_ROUTE');
+  assert.equal(status(post).reasonCode, 'REMOTE_UNVERIFIED');
+  baseline.confirmations[item.id].remoteVerified = true;
+  assert.equal(status(post).state, 'synced');
+  assert.equal(status(item).state, 'uncertain');
+  const uploaded = confirmed(item);
+  baseline.confirmations[item.id] = { ...uploaded, reviewDigest: reviewDigest(item, uploaded.contract) };
   assert.equal(status(item, get).state, 'synced');
+  assert.equal(status({ ...item, notes: ['出现新的解析问题'] }).state, 'uncertain');
   assert.equal(status(item, item).reasonCode, 'DUPLICATE_ROUTE');
   const edited = status({ ...item, summary: '修改' }, get);
   assert.equal(edited.state, 'uncertain');

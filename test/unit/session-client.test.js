@@ -63,6 +63,8 @@ function setup(responses, browser = {}, language = 'en') {
   const t = (key, params) => dictionaries[language][key].replace('{count}', params?.count);
   registerSessionPicker({
     sidebarRightTabs: { register() {} },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-local' }, enterFullscreen() {},
+      openContent(_kind, target) { calls.push(['openContent', target]); } },
     effect: (apply) => apply(),
     locale: { register: (_name, dict) => { dictionaries = dict; }, bind: () => t, getSnapshot: () => ({ active: language }) },
     slots: {
@@ -746,6 +748,20 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   assert.ok(hasText(panel.view(), '有 5 个接口待首次发布'));
   assert.equal(hasText(panel.view(), '上次结果可能已过期'), false);
   assert.equal(metric(panel.diagnostics(), 'pending'), 5);
+});
+
+test('只有待确认项时不显示暂无变化，点击数量直接定位待确认列表', async t => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ({ ...ready, scopeKey: 'scope', counts: { ...initialCounts, pending: 0, unpublished: 0,
+      actionable: 0, synced: 3, uncertain: 2 } }),
+  }, 'zh');
+  assert.equal(hasText(panel.view(), '暂无接口变化'), false);
+  button(panel.view(), '查看 2 项待确认接口').props.onClick();
+  const [action, opened] = panel.calls.at(-1);
+  assert.equal(action, 'openContent');
+  assert.equal(opened.initialKind, 'uncertain');
+  assert.equal(opened.route.scopeKey, 'scope');
+  assert.equal(opened.route.projectId, 11);
 });
 
 test('failed checks preserve stale counts in ready mode and a changed binding clears them', async (t) => {

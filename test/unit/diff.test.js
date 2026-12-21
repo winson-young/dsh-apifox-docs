@@ -14,6 +14,15 @@ const baseline = (entry) => ({
 const ledger = (endpoints) => ({ endpoints, confirmations: { ...endpoints }, ignores: {}, attempts: {} });
 const find = (result, id) => result.changes.find((change) => change.id === id);
 
+test('核对仅成功一部分时，只报告已核实的字段差异', () => {
+  const old = endpoint('/partial', { params: [{ name: 'page', in: 'query' }], responses: [{ status: '200' }] });
+  const entry = { ...baseline(old), observedRemote: true, remoteSections: ['params'] };
+  const result = diffEndpoints([endpoint(old.path)], ledger({ [old.id]: entry }));
+  assert.deepEqual(result.changes[0].reasons, ['请求参数变更：移除 query.page']);
+  delete entry.remoteSections;
+  assert.doesNotMatch(diffEndpoints([endpoint(old.path)], ledger({ [old.id]: entry })).changes[0].reasons.join(), /移除/);
+});
+
 test('识别新增、修改、删除、相同和可选显示的不确定接口', () => {
   const added = endpoint('/new', { summary: 'New' });
   const removed = endpoint('/gone');
