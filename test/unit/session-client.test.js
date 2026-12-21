@@ -750,6 +750,27 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   assert.equal(metric(panel.diagnostics(), 'pending'), 5);
 });
 
+test('本地入口按路径计数，独立跳转，不与暂无变化并列', async t => {
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, scopeKey: 'scope',
+    counts: { ...initialCounts, pending: 0, unpublished: 0, actionable: 0, synced: 5 },
+    localChanges: { total: 1, operations: 2 } }) }, 'zh');
+  assert.equal(hasText(panel.view(), '暂无接口变化'), false);
+  button(panel.view(), '本地变化 1').props.onClick();
+  const [action, opened] = panel.calls.at(-1);
+  assert.equal(action, 'openContent');
+  assert.equal(opened.initialKind, 'local');
+  assert.equal(opened.route.scopeKey, 'scope');
+  assert.equal(opened.route.sessionId, 'session-local');
+});
+
+test('本地记录暂不可用时，卡片说明原因，保留首次发布计数', async t => {
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, counts: initialCounts,
+    localChanges: { total: 0, operations: 0, code: 'LOCAL_STORAGE' } }) });
+  assert.ok(hasText(panel.view(), 'Cannot access local changes. Check storage and permissions.'));
+  assert.ok(hasText(panel.view(), '5 endpoints ready for initial upload'));
+  assert.ok(button(panel.view(), 'Local changes 0'));
+});
+
 test('只有待确认项时不显示暂无变化，点击数量直接定位待确认列表', async t => {
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, scopeKey: 'scope', counts: { ...initialCounts, pending: 0, unpublished: 0,

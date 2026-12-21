@@ -54,10 +54,10 @@ test('运行状态读取当前配置，但未绑定会话不会使用旧全局�
   assert.equal((await status.execute({})).enabled, false);
 });
 
-test('八项工具可注册，未配置时拒绝同步，且要求确认', async () => {
+test('插件工具可注册，未配置时拒绝同步，且要求确认', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
-  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'history', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
+  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'history', 'local_changes', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
   const sync = tools.get('apifox_docs_sync');
   const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
   assert.equal(result.ok, false);
@@ -70,4 +70,15 @@ test('八项工具可注册，未配置时拒绝同步，且要求确认', async
   assert.equal((await sync.execute({ endpointIds: [], confirm: true })).code, 'INVALID_ENDPOINT_IDS');
   assert.equal((await sync.execute({ endpointIds: ['   '], confirm: true })).code, 'INVALID_ENDPOINT_IDS');
   await assert.rejects(tools.get('apifox_docs_baseline').execute({ action: 'invalid' }), /action/);
+});
+
+test('本地变化工具未取得主会话或工作目录时拒绝查询和处理', async () => {
+  const { ctx, tools } = host();
+  apply(ctx, {});
+  const local = tools.get('apifox_docs_local_changes');
+  assert.equal((await local.execute({})).code, 'SESSION_UNAVAILABLE');
+  for (const header of [{ id: 'one' }, { id: 'two', cwd: process.cwd(), origin: 'subagent' }]) {
+    const result = await local.execute({ action: 'dismiss', id: 'GET /x', version: 'f'.repeat(64) }, { agent: { session: { header } } });
+    assert.equal(result.code, 'SESSION_UNAVAILABLE');
+  }
 });

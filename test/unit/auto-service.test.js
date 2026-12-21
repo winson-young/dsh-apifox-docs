@@ -79,6 +79,80 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   assert.equal((await status()).phase, 'unbound');
 });
 
+test('Webman 离线跟踪：首扫静默，工作台显式刷新后跨重启可查，工具处理不改同步状态', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'apifox-local-webman-'));
+  const cwd = join(home, 'api');
+  const copy = version => cp(new URL(`../fixtures/webman-change/${version}/`, import.meta.url), cwd, { recursive: true });
+  await copy('A');
+  const effects = [], tools = new Map();
+  let dispatch;
+  const ctx = {
+    effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
+    tools: { register(tool) { tools.set(tool.name, tool); } },
+    connection: { rpc: { handle(_, handler) { dispatch = handler; return () => {}; } } },
+    sessions: { get: () => undefined, list: () => [] },
+    sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
+    sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
+  };
+  const unload = async () => { for (const fn of effects.splice(0).reverse()) await fn(); };
+  t.after(async () => { await unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const load = () => registerHost(ctx, { accessToken: 'fixture', watch: false, askOnChange: false }, {
+    inventoryReader: null, storageHome: home, listProjects: async () => ({ projects: [{ id: 7, name: 'test' }] }),
+  });
+  load();
+  const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args },
+    AbortSignal.timeout(5000), { principal: { kind: 'owner' } })).value;
+  const status = () => call('autoStatus');
+  await call('bind', { mode: 'directory', revision: null, previousProjectId: null });
+  const initial = await until(status, (state) => state.phase === 'ready');
+  assert.equal(initial.localChanges.total, 0);
+  assert.ok(initial.localChanges.startedAt);
+  const { scopeKey, revision } = initial;
+  const target = { scopeKey, revision };
+  await copy('B');
+  assert.equal((await call('localList', target)).total, 0);
+  assert.equal((await call('changeList', { ...target, refresh: true })).ok, true);
+  const updated = await status();
+  assert.equal(updated.localChanges.total, 5);
+  assert.equal(updated.counts.changed, 0);
+  assert.equal(updated.counts.unpublished, 3);
+  assert.equal(updated.counts.uncertain, 2);
+  const list = await call('localList', target);
+  assert.equal(list.items.filter(row => row.kind === 'reviewRequired').length, 2);
+  assert.equal(list.items.filter(row => row.kind === 'localModified').length, 3);
+  const key = list.items.find(row => row.id === 'GET /apps/vehiclekey/list');
+  assert.equal(key.syncState, 'unpublished');
+  assert.deepEqual(key.fieldSummary, { added: 6, removed: 0, changed: 0 });
+  const selection = { id: key.id, version: key.version };
+  const detail = await call('localDetail', { ...target, ...selection });
+  assert.ok(detail.baseFingerprint);
+  assert.equal(detail.confirmedFingerprint, null);
+  assert.deepEqual(detail.details.filter(d => d.operation === 'added' && /^query\.\w+$/.test(d.path)).map(d => d.path).sort(),
+    ['key_pn', 'key_software_id', 'key_type', 'remote_button_functions', 'status', 'vin'].map(name => 'query.' + name));
+  await unload();
+  load();
+  const restored = await until(status, state => state.phase === 'ready');
+  assert.deepEqual(restored.localChanges, updated.localChanges);
+  const exec = { agent: { session: { header: { id: 'one', cwd } } } };
+  const request = args => tools.get('apifox_docs_local_changes').execute(args, exec);
+  assert.deepEqual(await request({ action: 'dismiss', ...selection }), { ok: true });
+  assert.equal((await request({ action: 'dismiss', ...selection })).code, 'PLAN_CHANGED');
+  const after = await status();
+  assert.equal(after.localChanges.total, 4);
+  assert.deepEqual(after.counts, updated.counts);
+  await copy('A');
+  await call('checkNow', { revision: restored.revision });
+  await until(status, state => state.localChanges?.total === 1);
+  const reopened = await request({ action: 'list' });
+  assert.equal(reopened.items[0].id, key.id);
+  assert.notEqual(reopened.items[0].version, key.version);
+  await unload();
+  registerHost(ctx, { watchDebounceMs: 300 }, { storageHome: home, inventoryReader: null });
+  await until(status, state => state.phase === 'watching' && state.scan?.phase === 'idle' && state.localChanges?.total === 1);
+  await copy('B');
+  await until(status, state => state.localChanges?.total === 4);
+});
+
 test('通过主会话 RPC 主动检查，合并连续请求，失败保留结果并允许恢复', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'apifox-check-now-'));
   const cwd = join(home, 'api');
@@ -183,6 +257,7 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   assert.equal(override.binding.id, 2);
   // 初始化也会设置 lastCheckedAt。等两次订阅都完成初扫，再单独测量一次保存。
   const [a] = await both((s) => s.phase === 'watching' && s.scan?.phase === 'idle' && !s.scan.outdated);
+  assert.equal(a.localChanges.total, 0);
   const route = join(cwd, 'config/route.php');
   const add = (n) => appendFile(route, `\nRoute::get('/extra${n}', [AssetController::class, 'index']);\n`);
   const before = scans;
@@ -192,6 +267,8 @@ test('同目录两项目共享扫描，暂停持久化且工具不能恢复', as
   assert.equal(updated.counts.changed, 0);
   assert.equal(scans - before, 1);
   assert.deepEqual(remoteReads, []);
+  // webman-basic 包含动态路由，现有日常统计仍可用，但不能据此推断本地消失。
+  await both(s => s.localChanges?.code === 'LOCAL_INCOMPLETE');
   await call(1, 'checkNow', { revision: a.revision });
   await until(() => call(1), s => s.remoteCheck === 'checked' && s.scan?.phase === 'idle');
   assert.deepEqual(remoteReads, [1]);

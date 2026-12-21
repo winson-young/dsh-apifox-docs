@@ -20,3 +20,35 @@ test('发布 RPC 仅允许在预览阶段传递受限的方法选择', async () 
   assert.equal((await rpc('publishConfirm', { planId, choices })).code, 'INVALID_TARGET');
   assert.deepEqual(requests, [['one', 7, process.cwd(), true, signal, choices]]);
 });
+
+test('本地变化 RPC 校验绑定、分页和条目版本，仅转发主会话与真实目录', async () => {
+  const requests = [];
+  const dispatch = registerProjectRpc({
+    connection: { rpc: { handle: (_, handler) => handler } },
+    sessionQuery: { async observeSession(id) {
+      return { header: { id, cwd: process.cwd(), origin: id === 'side' ? 'side' : 'user' }, [Symbol.dispose]() {} };
+    } },
+  }, { localRequest(...args) { requests.push(args); return { ok: false, code: 'PLAN_CHANGED' }; } });
+  const signal = new AbortController().signal;
+  const target = { sessionId: 'one', projectId: 7, revision: '00000000-0000-0000-0000-000000000000', scopeKey: 'a'.repeat(24) };
+  const rpc = async (method, args, kind = 'owner') => (await dispatch(method, { ...target, ...args }, signal, { principal: { kind } })).value;
+  const row = { id: 'GET /keys', version: 'b'.repeat(64) };
+  assert.equal((await rpc('localDismiss', row, 'guest')).code, 'ACCESS_DENIED');
+  assert.equal((await rpc('localList', { sessionId: 'side' })).code, 'SESSION_UNAVAILABLE');
+  for (const args of [{ sessionId: '' }, { projectId: 0 }, { revision: 'invalid' }, { scopeKey: 'wrong' }, { root: '..' },
+    { limit: 101 }, { limit: 0 }, { offset: -1 }, { offset: 1.5 }, { expectedVersion: 'old' }, row]) {
+    assert.equal((await rpc('localList', args)).code, 'INVALID_TARGET');
+  }
+  for (const method of ['localDetail', 'localDismiss']) {
+    for (const args of [{ id: row.id }, { ...row, version: 'old' }, { ...row, id: ' ' }, { ...row, id: 'x'.repeat(4097) },
+      { ...row, offset: 0 }, { ...row, delete: true }]) {
+      assert.equal((await rpc(method, args)).code, 'INVALID_TARGET');
+    }
+  }
+  assert.equal(requests.length, 0);
+  const page = { offset: 1, limit: 100, expectedVersion: 'c'.repeat(64) };
+  for (const [method, args] of [['localList', {}], ['localList', page], ['localDetail', row], ['localDismiss', row]]) {
+    assert.deepEqual(await rpc(method, args), { ok: false, code: 'PLAN_CHANGED' });
+    assert.deepEqual(requests.pop(), [method, { ...target, ...args }, process.cwd(), signal]);
+  }
+});

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { listView, selectSafe, filterOptions as options } from '../../lib/changes/catalog.js';
+import { fieldChanges } from '../../lib/changes/details.js';
 
 const source = readFileSync(new URL('../../lib/client.changes.js', import.meta.url), 'utf8');
 function load(overrides = {}) {
@@ -191,6 +192,73 @@ test('a slow detail request or a changed revision cannot replace the selected en
   await app.model.list({}, true);
   await app.model.submit('ignore', undefined, { item: stale });
   assert.equal(app.calls.at(-1).method, 'changeList');
+});
+
+function renderLocal(view, props = {}, language = 'zh') {
+  const buttons = new Map();
+  let initial = true;
+  const React = {
+    createElement(tag, options, ...children) {
+      if (tag === 'button') buttons.set(children.at(-1), options);
+      return typeof tag === 'function' ? tag(options) : tag === 'style' ? [] : [tag, ...children];
+    },
+    useEffect() {}, useRef: (current) => ({ current }),
+    useState(value) {
+      if (initial) { initial = false; value = view; }
+      return [value, () => {}];
+    },
+  };
+  const ctx = { locale: { getSnapshot: () => ({ active: language }) } };
+  const Panel = load().createPanel(ctx, React, {}, new Map(), null, (stage, mode) => `${stage}:${mode}`);
+  const text = Panel({ ...target, initialKind: 'local', status: target, t: key => key, ...props }).flat(Infinity).join(' ');
+  return { text, buttons };
+}
+
+test('本地列表区分立即检查与重新读取，显示当前进度和可重试的失败状态', () => {
+  let checks = 0;
+  const check = () => checks++;
+  const empty = renderLocal({ items: [] }, { check });
+  assert.match(empty.text, /暂无待处理的本地变化/);
+  empty.buttons.get('checkNow').onClick();
+  assert.equal(checks, 1);
+  const scanning = renderLocal({ items: [] }, { check, scanStage: 'comparing' });
+  assert.match(scanning.text, /comparing:scan/);
+  assert.doesNotMatch(scanning.text, /暂无待处理的本地变化/);
+  assert.equal(scanning.buttons.get('checkingNow').disabled, true);
+  const failed = renderLocal({ items: [], error: 'localFailure' }, { check, checkFailed: true, disabled: true }, 'en');
+  assert.match(failed.text, /checkFailed/);
+  assert.notEqual(failed.buttons.get('Reload list').onClick, check);
+  assert.equal(failed.buttons.get('checkNow').disabled, false);
+  assert.equal(failed.buttons.get('checkNow').onClick, check);
+});
+
+test('扫描降级时保留上次记录，未知诊断不暴露内部码，不允许处理或远端删除', () => {
+  const item = { id: 'GET /gone', method: 'GET', path: '/gone', kind: 'reviewRequired', syncState: 'none',
+    reasons: ['unexpected_code'], details: [] };
+  const panel = renderLocal({ items: [item], row: item, detail: item, code: 'LOCAL_INCOMPLETE', startedAt: '2026-01-01' });
+  assert.match(panel.text, /开始跟踪 .*LOCAL_INCOMPLETE .*部分内容无法确认/);
+  assert.doesNotMatch(panel.text, /unexpected_code|在工作台核对|预览远端删除/);
+  assert.equal(panel.buttons.get('标记为本地已处理').disabled, true);
+});
+
+test('本地详情按参数合并新增属性、保留单独变化，区分本地与远端来源且无直接上传或删除', () => {
+  const param = (name, required = false) => ({ name, in: 'query', required, schema: { type: 'string' } });
+  const params = ['vin', 'maker', 'model', 'status', 'year', 'color'].map(name => param(name));
+  const item = { id: 'GET /keys', method: 'GET', path: '/keys', syncState: 'unpublished', kind: 'localModified', reasons: [],
+    currentContract: { params, completeness: { params: 'complete', requestBody: 'complete', responses: 'complete' } },
+    baseFingerprint: 'abc12345', confirmedFingerprint: 'def56789', fieldSummary: { added: 6, removed: 0, changed: 0 } };
+  const render = details => renderLocal({ items: [item], row: item, detail: { ...item, details } }).text;
+  const details = fieldChanges({}, { params }, {});
+  assert.equal(details.length, 18);
+  const text = render(details);
+  assert.match(text, /字段 · added 6/);
+  assert.doesNotMatch(text, /removedField 0|modified 0/);
+  assert.match(text, /相较本地上次可信版本 · 6/);
+  assert.equal(text.match(/query\.\w+/g).length, 6);
+  assert.match(text, /本地上次可信版本 .*abc12345 .*远端最近确认版本 .*def56789/);
+  assert.match(text, /在工作台核对 .*标记为本地已处理/);
+  assert.doesNotMatch(text, /input |预览同步|预览远端删除/);
+  assert.match(render(fieldChanges({ params: [param('vin')] }, { params: [param('vin', true)] }, {})), /query\.vin\.required/);
 });
 
 test('待确认详情展开前后同一条诊断只显示一次，保留不同字段的提示', async () => {

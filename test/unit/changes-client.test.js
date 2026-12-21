@@ -16,7 +16,7 @@ const row = (id, kind = 'modified') => ({ id, version: id, kind, reasons: [], su
   canSync: ['modified', 'added'].includes(kind), canIgnore: kind !== 'ignored' && kind !== 'uncertain',
   canUnignore: kind === 'ignored', canDelete: kind === 'removed' });
 
-function setup(items, methods = {}, workspaceState) {
+function setup(items, methods = {}, workspaceState, fromLocal) {
   const data = { scopeKey: 'scope', version: 'v1', items,
     get byId() { return new Map(this.items.map((item) => [item.id, item])); },
     get safeSelection() { return selectSafe(this.items); },
@@ -32,9 +32,76 @@ function setup(items, methods = {}, workspaceState) {
     if (name === 'changePrepare' && result.ok) Object.assign(result.plan, { scopeKey: data.scopeKey, version: data.version,
       expiresAt: Date.now() + 60000, items: result.plan.ids.map((id) => data.byId.get(id)) });
     return result;
-  }])), target, (next) => { view = next; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]), workspaceState);
+  }])), target, (next) => { view = next; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]), workspaceState, fromLocal);
   return { model, calls, data, get view() { return view; } };
 }
+
+test('本地列表校验分页版本，旧详情不能覆盖新选择，查看不写入', async () => {
+  const a = row('GET /keys'), b = row('POST /keys');
+  const wait = Promise.withResolvers();
+  const requests = [];
+  let view;
+  const model = entry.factory().localController({
+    localList(args) {
+      requests.push({ ...args });
+      return args.offset ? { ok: false, code: 'PLAN_CHANGED' } : { ok: true, items: [a, b], version: 'v1', nextOffset: 20 };
+    },
+    localDetail: ({ id }) => id === a.id ? wait.promise : { ok: true, ...b },
+    localDismiss: () => requests.push('dismiss'),
+  }, target, (value) => { view = value; });
+  await model.list();
+  const pending = model.detail(a);
+  await model.detail(b);
+  wait.resolve({ ok: true, ...a });
+  await pending;
+  assert.equal(view.detail.id, b.id);
+  await model.detail(null);
+  assert.equal(view.detail, null);
+  await model.list(view.next, view.version);
+  assert.equal(view.notice, 'pageReset');
+  const first = { ...target, offset: 0, limit: 20 };
+  assert.deepEqual(requests, [first, { ...first, offset: 20, expectedVersion: 'v1' }, first]);
+});
+
+test('本地处理仅发送当前详情版本，阻止重复提交，冲突后刷新且不清除新版', async () => {
+  let view, refreshed = 0;
+  let item = row('GET /keys');
+  const sent = [];
+  const model = entry.factory().localController({
+    localList: () => ({ ok: true, items: item ? [item] : [] }),
+    localDetail: () => ({ ok: true, ...item }),
+    localDismiss(args) {
+      sent.push({ ...args });
+      item = sent.length === 1 ? { ...item, version: 'v2' } : null;
+      return item ? { ok: false, code: 'PLAN_CHANGED' } : { ok: true };
+    },
+  }, target, (value) => { view = value; }, () => refreshed++);
+  await model.list();
+  await model.detail(item);
+  const stale = view.detail;
+  await Promise.all([model.dismiss(stale), model.dismiss(stale)]);
+  assert.equal(view.notice, 'localStale');
+  assert.equal(view.items[0].version, 'v2');
+  await model.detail(item);
+  await model.dismiss(stale);
+  assert.equal(sent.length, 1);
+  await model.dismiss(view.detail);
+  assert.deepEqual(sent, [stale.version, 'v2'].map(version => ({ ...target, id: stale.id, version })));
+  assert.equal(view.items.length, 0);
+  assert.equal(view.notice, 'localHandled');
+  assert.equal(refreshed, 2);
+});
+
+test('从本地详情进入工作台只定位当前方法、状态和路径，不勾选任何项', async () => {
+  for (const kind of ['unpublished', 'modified', 'uncertain', 'removed']) {
+    const item = { ...row('GET /keys', kind), method: 'GET', path: '/keys' };
+    const app = setup([item, { ...row('POST /keys'), method: 'POST', path: '/keys' }], {}, undefined, item);
+    await app.model.onStatus(kind);
+    assert.deepEqual(Array.from(app.view.items, r => r.id), [item.id]);
+    assert.equal(app.view.selection.size, 0);
+    assert.deepEqual(app.calls.map(([name]) => name), ['changeList']);
+  }
+});
 
 test('待确认页手动勾选可同步项，刷新保留勾选，取消后不再提交', async () => {
   const manual = { ...row('POST /image', 'uncertain'), canSync: true };
