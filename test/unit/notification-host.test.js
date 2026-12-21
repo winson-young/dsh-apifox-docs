@@ -10,7 +10,17 @@ import { withBaseline } from '../../lib/baseline.js';
 import { resolveWatchConfig } from '../../lib/config.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
 
-test('真实文件改动共享一条提醒，跨宿主重启保留未读，点击能定位工作台，换绑后失效', { timeout: 25000 }, async (t) => {
+async function until(read, ready, label) {
+  let value;
+  for (let i = 0; i < 320; i++) {
+    value = await read();
+    if (ready(value)) return value;
+    await delay(25);
+  }
+  assert.fail(`等待${label}超时：${JSON.stringify(value)}`);
+}
+
+async function host(t, fixture, { confirmed = [], prepare, fetchImpl = assert.fail } = {}) {
   const storageHome = await mkdtemp(join(tmpdir(), 'apifox-notices-'));
   const cwd = join(storageHome, 'api');
   const effects = [];
@@ -18,17 +28,21 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   let dispatch;
   async function unload() { for (const dispose of effects.splice(0).reverse()) await dispose?.(); }
   t.after(async () => { await unload(); await rm(storageHome, { recursive: true, force: true, maxRetries: 3 }); });
-  await cp(new URL('../fixtures/webman-basic/', import.meta.url), cwd, { recursive: true });
-  const config = { ...resolveWatchConfig({ askOnChange: true }), projectId: 1 };
-  await initialize({ workspace: cwd, storageHome, config });
-  const identity = await resolveBaselineIdentity(cwd, config);
-  const id = 'GET /v2/assets';
-  await withBaseline(identity, { storageHome }, async ({ baseline, save }) => {
-    const { contract, fingerprint } = baseline.endpoints[id];
-    baseline.confirmations[id] = { contract, fingerprint, confirmedAt: new Date().toISOString() };
-    baseline.meta.hasPublished = true;
-    await save(baseline);
-  });
+  await cp(new URL(`../fixtures/${fixture}/`, import.meta.url), cwd, { recursive: true });
+  await prepare?.(cwd);
+  if (confirmed.length) {
+    const config = { ...resolveWatchConfig({ askOnChange: true }), projectId: 1 };
+    await initialize({ workspace: cwd, storageHome, config });
+    const identity = await resolveBaselineIdentity(cwd, config);
+    await withBaseline(identity, { storageHome }, async ({ baseline, save }) => {
+      for (const id of confirmed === 'all' ? Object.keys(baseline.endpoints) : confirmed) {
+        const { contract, fingerprint } = baseline.endpoints[id];
+        baseline.confirmations[id] = { contract, fingerprint, confirmedAt: new Date().toISOString() };
+      }
+      baseline.meta.hasPublished = true;
+      await save(baseline);
+    });
+  }
   function load() {
     const ctx = { effect(fn) { effects.push(fn()); }, inject(_, fn) { fn(ctx); },
       tools: { register(tool) { registered.set(tool.name, tool); } },
@@ -36,24 +50,29 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
       sessions: { get: () => undefined, list: () => [] },
       sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
       sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } } };
-    registerHost(ctx, { accessToken: 'fixture-only', askOnChange: true, incrementalScan: 'on' }, { storageHome,
+    registerHost(ctx, { accessToken: 'fixture-only', askOnChange: true, incrementalScan: 'on' }, { storageHome, inventoryReader: null,
+      syncOptions: { fetchImpl },
       watcherOptions: { minIntervalMs: 25 }, listProjects: async () => ({ projects: [{ id: 1, name: 'Demo' }, { id: 2, name: 'Other' }] }) });
   }
   const call = async (sessionId, method, args = {}, kind = 'owner') => (await dispatch(method, { sessionId, ...args },
     AbortSignal.timeout(5000), { principal: { kind } })).value;
   const poll = (sessionId) => call(sessionId, 'noticeStatus', { desktop: true, active: true });
-  async function stable(sessionId, modified) {
-    for (let i = 0; i < 240; i++) {
-      const state = await call(sessionId, 'autoStatus');
-      if (state.scan?.phase === 'idle' && state.counts?.modified === modified) return state;
-      await delay(25);
-    }
-    assert.fail('等待稳定扫描超时');
-  }
+  const stable = (sessionId, modified, ready = () => true) => until(() => call(sessionId, 'autoStatus'),
+    state => state.scan?.phase === 'idle' && !state.scan.outdated && state.counts?.modified === modified && ready(state), '稳定扫描');
+  // Readiness checks must not reserve a desktop delivery before the competing clients poll.
+  const notice = (sessionId, ready = () => true) => until(() => call(sessionId, 'noticeStatus', { active: false, desktop: true }),
+    state => state.ok && ready(state), '通知就绪');
   load();
   const saved = await call('a', 'bind', { mode: 'directory', revision: null, projectId: 1, previousProjectId: null });
   assert.ok(saved.bindingSaved);
+  return { cwd, registered, call, stable, notice, poll, unload, load, saved };
+}
+
+test('真实文件改动共享一条提醒，跨宿主重启保留未读，点击能定位工作台，换绑后失效', { timeout: 25000 }, async (t) => {
+  const id = 'GET /v2/assets';
+  const { cwd, registered, call, stable, notice, poll, unload, load, saved } = await host(t, 'webman-basic', { confirmed: [id] });
   const initial = await Promise.all(['a', 'b'].map((s) => stable(s, 0)));
+  await notice('a');
   const first = await poll('a');
   assert.equal(first.pending, initial[0].counts.pending);
   assert.equal(first.claim, undefined);
@@ -61,6 +80,7 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   const source = await readFile(file, 'utf8');
   await writeFile(file, source.replace("'kind'", "'notice_test_field'"));
   await Promise.all(['a', 'b'].map((s) => stable(s, 1)));
+  await Promise.all(['a', 'b'].map(s => notice(s, state => state.summary.modified === 1)));
   const pair = await Promise.all(['a', 'b'].map(poll));
   assert.equal(pair.filter((item) => item.claim).length, 1, JSON.stringify(pair));
   const { claim, route, summary } = pair.find((item) => item.claim);
@@ -74,12 +94,14 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   assert.equal(watcher.lastFailureCode, null);
   await unload(); load();
   await stable('a', 1);
+  await notice('a', state => state.summary.modified === 1);
   const restored = await poll('a');
   assert.equal(restored.unread, true);
   assert.equal(restored.claim, undefined);
   assert.equal((await call('a', 'noticeOpen', restored.route, 'guest')).code, 'ACCESS_DENIED');
   const opened = await call('a', 'noticeOpen', restored.route);
   assert.equal(opened.expired, false);
+  assert.equal(opened.initialKind, undefined);
   const state = await stable('a', 1);
   assert.equal(state.scopeKey, opened.route.scopeKey);
   assert.equal(state.projectName, 'Demo');
@@ -97,7 +119,230 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   assert.ok(detail.details.some((field) => field.path === 'query.notice_test_field'));
   await writeFile(file, source);
   await stable('a', 0);
+  await notice('a', state => state.summary.modified === 0);
   assert.equal((await call('a', 'noticeOpen', restored.route)).expired, true);
   assert.ok((await call('a', 'bind', { mode: 'directory', projectId: 2, previousProjectId: 1, revision: opened.route.revision })).bindingSaved);
   assert.equal((await call('a', 'noticeOpen', restored.route)).code, 'NOTICE_EXPIRED');
 });
+
+test('首绑 534 条待首次发布和 421 条待确认只建档，不投递存量', { timeout: 25000 }, async t => {
+  const { stable, notice, poll } = await host(t, 'webman-change/B', {
+    async prepare(cwd) {
+      const routes = join(cwd, 'config/route.php');
+      const source = await readFile(routes, 'utf8');
+      const rows = (method, count) => Array.from({ length: count }, (_, i) =>
+        `Route::get('/apps/${method}/${i}', [VehicleConfigController::class, '${method}']);`);
+      await writeFile(routes, [source.slice(0, source.indexOf('Route::get')), ...rows('list', 534), ...rows('export', 421)].join('\n'));
+    },
+  });
+  const state = await stable('a', 0, s => s.localChanges?.startedAt);
+  assert.equal(state.counts.unpublished, 534);
+  assert.equal(state.counts.uncertain, 421);
+  assert.equal(state.localChanges.total, 0);
+  await notice('a');
+  const first = await poll('a');
+  assert.equal(first.pending, 534);
+  assert.equal(first.badgeCount, 534);
+  assert.equal(first.localPending, 0);
+  assert.equal(first.route.signature, null);
+  assert.equal(first.unread, false);
+  assert.equal(first.claim, undefined);
+});
+
+test('仅新增待核对导出：双会话只投递一次，刷新重启不重报，打开只读，处理才清除', { timeout: 25000 }, async t => {
+  const { cwd, registered, call, stable, notice, poll, unload, load } = await host(t, 'webman-change/B', { confirmed: 'all' });
+  const sessions = ['a', 'b'];
+  const initial = await Promise.all(sessions.map(s => stable(s, 0, state => state.localChanges?.startedAt)));
+  assert.equal(initial[0].counts.pending, 0);
+  assert.equal(initial[0].counts.uncertain, 2);
+  assert.equal(initial[0].localChanges.total, 0);
+  const file = join(cwd, 'config/route.php');
+  const line = "Route::get('/apps/private-export', [VehicleConfigController::class, 'export']);";
+  await writeFile(file, `${await readFile(file, 'utf8')}\n${line}\n`);
+  const [state] = await Promise.all(sessions.map(s => stable(s, 0, next => next.counts.uncertain === 3 && next.localChanges?.total === 1)));
+  const { projectId, revision, scopeKey } = state;
+  const target = { projectId, revision, scopeKey };
+  await Promise.all(sessions.map(s => notice(s, next => next.localPending === 1)));
+  const pair = await Promise.all(sessions.map(poll));
+  assert.equal(pair.filter(item => item.claim).length, 1, JSON.stringify(pair));
+  const { route, claim } = pair.find(item => item.claim);
+  for (const item of pair) {
+    assert.equal(item.unread, true);
+    assert.equal(item.pending, 0);
+    assert.equal(item.badgeCount, 1);
+    assert.equal(item.summary.reviewRequired, 1);
+    assert.equal(item.route.signature, route.signature);
+  }
+  assert.doesNotMatch(JSON.stringify(pair), /private-export|vehicleconfig|fixture-only|start_time/i);
+  assert.equal((await call(route.sessionId, 'noticeAck', { ...route, claim, delivered: 'badge' })).ok, true);
+  assert.equal((await notice(route.sessionId)).lastFailureCode, 'DESKTOP_UNAVAILABLE');
+  async function unchanged() {
+    const current = await poll('a');
+    assert.equal(current.route.signature, route.signature);
+    assert.equal(current.unread, true);
+    assert.equal(current.claim, undefined);
+    assert.equal(current.localPending, 1);
+    return current;
+  }
+  const refreshed = await call('a', 'changeList', { ...target, kind: 'pending', refresh: true });
+  assert.equal(refreshed.total, 0);
+  await unchanged();
+  await call('a', 'checkNow', target);
+  await stable('a', 0, next => next.scan.lastResultGeneration > state.scan.lastResultGeneration);
+  // Read behind the settled manual scan in the shared local queue before unloading.
+  const beforeRestart = await call('a', 'localList', target);
+  assert.equal(beforeRestart.total, 1);
+  await unchanged();
+  await unload();
+  // A restart within the cooldown would hide an accidentally lost delivery receipt.
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 46_000);
+  load();
+  await stable('a', 0, next => next.localChanges?.total === 1);
+  await notice('a', next => next.localPending === 1);
+  const restored = await unchanged();
+  const opened = await call('a', 'noticeOpen', restored.route);
+  assert.equal(opened.expired, false);
+  assert.equal(opened.initialKind, 'local');
+  assert.equal(opened.route.scopeKey, scopeKey);
+  await unload(); load();
+  await stable('a', 0, next => next.localChanges?.total === 1);
+  await notice('a', next => next.localPending === 1);
+  const read = await poll('a');
+  assert.equal(read.unread, false);
+  assert.equal(read.badgeCount, 1);
+  const list = await call('a', 'localList', target);
+  assert.deepEqual(list, beforeRestart);
+  const exec = { agent: { session: { header: { id: 'a', cwd } } } };
+  assert.deepEqual(await registered.get('apifox_docs_local_changes').execute({}, exec), list);
+  assert.deepEqual(list.items.map(row => [row.id, row.kind, row.syncState]), [['GET /apps/private-export', 'reviewRequired', 'uncertain']]);
+  const { id, version } = list.items[0];
+  assert.equal((await call('a', 'localDismiss', { ...target, id, version })).ok, true);
+  const closed = await notice('a', next => next.localPending === 0);
+  assert.equal(closed.badgeCount, 0);
+  assert.equal(closed.unread, false);
+  assert.equal(closed.route.signature, null);
+  assert.equal((await call('a', 'noticeOpen', restored.route)).expired, true);
+  assert.equal((await call('a', 'autoStatus')).counts.uncertain, 3);
+});
+
+test('只改公共规则时，同轮汇总受影响的列表和导出，未获桌面权限仍能打开', { timeout: 25000 }, async t => {
+  const { cwd, stable, notice, call } = await host(t, 'webman-change/B');
+  await stable('a', 0, state => state.localChanges?.startedAt);
+  const file = join(cwd, 'app/controller/VehicleConfigController.php');
+  const source = await readFile(file, 'utf8');
+  await writeFile(file, source.replace("'model' =>", "'vehicle_model' =>"));
+  await stable('a', 0, state => state.localChanges?.total === 2);
+  await notice('a', next => next.localPending === 2);
+  const badge = await call('a', 'noticeStatus', { active: true, desktop: false });
+  assert.equal(badge.capability, 'badge');
+  assert.equal(badge.claim, undefined);
+  assert.equal(badge.unread, true);
+  assert.equal(badge.badgeCount, 4);
+  assert.equal(badge.summary.localModified, 1);
+  assert.equal(badge.summary.reviewRequired, 1);
+  const opened = await call('a', 'noticeOpen', badge.route);
+  assert.equal(opened.initialKind, 'local');
+  assert.equal((await notice('a')).unread, false);
+});
+
+const key = 'GET /apps/vehiclekey/list';
+
+test('已确认钥匙列表改动只提醒一次，取消预览保留两处待办，确认模拟同步后同时清除', { timeout: 25000 }, async t => {
+  const uploads = [];
+  const { cwd, stable, call, notice, poll } = await host(t, 'webman-change/A', {
+    confirmed: 'all',
+    async fetchImpl(_, request) {
+      uploads.push(JSON.parse(JSON.parse(request.body).input).paths);
+      return Response.json({ data: { counters: { endpointUpdated: 1 }, errors: [] } });
+    },
+  });
+  const baseline = await stable('a', 0, state => state.localChanges?.startedAt);
+  assert.equal(baseline.counts.pending, 0);
+  const file = 'app/controller/VehicleKeyController.php';
+  await cp(new URL(`../fixtures/webman-change/B/${file}`, import.meta.url), join(cwd, file));
+  await stable('a', 1, state => state.localChanges?.total === 1);
+  await notice('a', next => next.localPending === 1);
+  const { claim, route, pending, badgeCount, summary } = await poll('a');
+  assert.ok(claim);
+  assert.equal(pending, 1);
+  assert.equal(badgeCount, 1);
+  assert.equal(summary.modified, 1);
+  assert.equal(summary.localModified ?? 0, 0);
+  assert.equal((await call('a', 'noticeAck', { ...route, claim, delivered: 'desktop' })).ok, true);
+  const opened = await call('a', 'noticeOpen', route);
+  assert.equal(opened.expired, false);
+  const { projectId, revision, scopeKey } = opened.route;
+  const target = { projectId, revision, scopeKey };
+  const list = await call('a', 'changeList', { ...target, kind: 'modified' });
+  assert.deepEqual(list.items.map(row => row.id), [key]);
+  const expectedVersion = list.version;
+  const prepare = () => call('a', 'changePrepare', { ...target, expectedVersion, action: 'sync',
+    selected: [{ id: key, version: list.items[0].version }] });
+  // Cancelling the preview on the client drops the plan without sending a commit.
+  const cancelled = await prepare();
+  assert.ok(cancelled.ok, JSON.stringify(cancelled));
+  const retained = await poll('a');
+  assert.equal(retained.route.signature, route.signature);
+  assert.equal(retained.unread, false);
+  assert.equal(retained.claim, undefined);
+  assert.equal(retained.pending, 1);
+  assert.equal(retained.localPending, 1);
+  const { plan } = await prepare();
+  assert.notEqual(plan.planId, cancelled.plan.planId);
+  assert.equal(uploads.length, 0);
+  const result = await call('a', 'changeCommit', { ...target, expectedVersion, planId: plan.planId });
+  assert.ok(result.ok, JSON.stringify(result));
+  const synced = await stable('a', 0, state => state.job?.phase === 'completed' && state.localChanges?.total === 0);
+  assert.equal(synced.counts.pending, 0);
+  assert.equal(uploads.length, 1);
+  assert.deepEqual(Object.keys(uploads[0]), ['/apps/vehiclekey/list']);
+  assert.ok(uploads[0]['/apps/vehiclekey/list'].get);
+  await notice('a', next => next.localPending === 0);
+  const cleared = await poll('a');
+  assert.equal(cleared.pending, 0);
+  assert.equal(cleared.badgeCount, 0);
+  assert.equal(cleared.route.signature, null);
+  assert.equal(cleared.claim, undefined);
+  assert.equal(cleared.unread, false);
+  assert.equal((await call('a', 'localList', target)).total, 0);
+});
+
+for (const confirmed of [[], [key]]) {
+  const modified = confirmed.length;
+  test(`Webman A → B（${modified ? '钥匙已确认' : '从未上传'}）按路径合并待办，日常修改不重复计入本地摘要`,
+    { timeout: 25000 }, async t => {
+      const { cwd, call, stable, notice, poll } = await host(t, 'webman-change/A', { confirmed });
+      const initial = await stable('a', 0, state => state.localChanges?.startedAt);
+      assert.equal(initial.localChanges.total, 0);
+      await cp(new URL('../fixtures/webman-change/B/', import.meta.url), cwd, { recursive: true });
+      const state = await stable('a', modified, next => next.localChanges?.total === 5);
+      assert.equal(state.counts.unpublished, 3 - modified);
+      assert.equal(state.counts.uncertain, 2);
+      await notice('a', next => next.localPending === 5);
+      const delivery = await poll('a');
+      assert.ok(delivery.claim);
+      assert.equal(delivery.pending, 3);
+      assert.equal(delivery.badgeCount, 5);
+      assert.equal(delivery.summary.modified, modified);
+      assert.equal(delivery.summary.localModified, 3 - modified);
+      assert.equal(delivery.summary.reviewRequired, 2);
+      const opened = await call('a', 'noticeOpen', delivery.route);
+      assert.equal(opened.initialKind, modified ? 'mixed' : 'local');
+      const { projectId, revision, scopeKey } = opened.route;
+      const target = { projectId, revision, scopeKey };
+      const list = await call('a', 'localList', target);
+      assert.equal(list.total, 5);
+      const row = list.items.find(item => item.id === key);
+      assert.equal(row.syncState, modified ? 'modified' : 'unpublished');
+      assert.equal(row.fieldSummary.added, 6);
+      assert.equal((await call('a', 'localDismiss', { ...target, id: key, version: row.version })).ok, true);
+      const remaining = await notice('a', next => next.localPending === 4);
+      assert.equal(remaining.pending, 3);
+      assert.equal(remaining.badgeCount, 5);
+      assert.equal(remaining.unread, false);
+      assert.equal(remaining.summary.modified, modified);
+      assert.equal(remaining.summary.localModified, 2);
+      assert.equal((await poll('a')).claim, undefined);
+    });
+}

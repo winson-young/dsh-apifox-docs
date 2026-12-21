@@ -8,7 +8,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
-[快速开始](#quick-start) · [日常同步](#daily-changes) · [核对远端](#remote-check) · [同步历史](#sync-history) · [工具速查](#tool-reference) · [离线演示](docs/demo.html)
+[快速开始](#quick-start) · [本地变化](#local-changes) · [日常同步](#daily-changes) · [核对远端](#remote-check) · [同步历史](#sync-history) · [工具速查](#tool-reference) · [离线演示](docs/demo.html)
 
 ![变更工作台中，左侧选中了创建订单接口，右侧显示商品数量从 string 改为 integer，底部显示跨页已选 4 项](docs/images/workbench-zh.png)
 
@@ -48,13 +48,25 @@ dsh plugin --profile web add dsh-apifox-docs
 - **每条路径选一个方法。** 例如 `/api/v2/orders/create` 同时支持 GET 和 POST，默认选 POST。可用方法按 POST、GET、其余方法字母顺序排列优先级。改选后重新预览。
 - **确认上传。** 计划有效期为 5 分钟。过期、切换项目或内容变化后要重新预览。未发布的原有接口仍留在首次清单，待确认项需单独处理。
 
+<a name="local-changes"></a>
+
+## 本地变化
+
+**还没上传过，也能看到改了什么。** 绑定后，首次完整、稳定的扫描只记录起点，不提醒已有的待首次发布或待确认项。会话面板的 **本地变化** 列表显示「开始跟踪」时间；没有待办时从 **更多操作** 打开。
+
+例如，一条待首次发布的接口从 3 个参数改为 9 个，详情会列出新增的 6 个参数。它仍是「待首次发布」，不算日常修改。连续编辑会从未处理的起点累计差异；完全恢复原定义后，净变化消失。
+
+- 按方法和路径查看 **本地新增、修改、移除、需核对**。详情区分本地上次可信版本与远端最近确认版本。响应无法确认时，仍可查看可信的参数变化。未识别不等于字段删除，远端有同一路径也不等于内容一致。
+- **标记为本地已处理** 只关闭这一条的当前版本，不同步、不全局忽略。再改会重新出现。成功上传匹配版本可清除对应待办；查看、预览、失败或旧版本上传成功都不会清除新变化。
+- 本地列表不预选、不上传，也不能删除远端文档。有对应同步记录时，可点 **在工作台核对**。需要发布时，按同步状态走首次上传或[日常同步](#daily-changes)流程，待确认项先人工核对。
+
 <a name="daily-changes"></a>
 
 ## 日常同步
 
 保存源码后，插件会检查路径、参数、校验规则、响应结构和文档注释。仅调整日志或格式通常不会产生变更。保存、打开通知和预览都不会上传。
 
-1. 从会话面板点 **查看并处理**，或点击会话标题栏的 Apifox 角标，打开变更工作台。
+1. 点会话面板的 **查看并处理** 或会话标题栏的 Apifox 角标。若有两个分组，选择 **日常变更**。
 2. 点开接口，在 **概览与变化** 核对字段，再查看请求、响应和源码。通过 **勾选方法** 指定要同步的方法。
 3. 例如只想发布上图的创建订单接口，先点 **清空选择**，再勾选这一条。确认底部显示 **跨页已选 1**。
 4. 点击 **预览同步**，核对目标项目、目录、数量和明细，最后点 **确认同步**。
@@ -120,9 +132,12 @@ dsh plugin --profile web add dsh-apifox-docs
 | `apifox_docs_scan` | 查找接口 ID。`full: true` 导出完整扫描报告。 |
 | `apifox_docs_preview` | 传 `endpointIds` 预览 OpenAPI 3.0.3。`output: "file"` 导出可[手动导入 Apifox](https://docs.apifox.com/import-openapi-swagger) 的 JSON。 |
 | `apifox_docs_diff` | 查看日常变更。`includeUncertain: true` 包含待确认项。 |
-| `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 只清除观测，下次完整扫描时重建。 |
+| `apifox_docs_local_changes` | 查看当前绑定项目的本地变化。`action` 默认 `list`；查看详情用 `detail`，明确要标记为本地已处理时才用 `dismiss`。后两者都需条目的 `id` 和 `version`。 |
+| `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 重置同步基线的观测（不清除独立的本地变化记录），下次完整扫描时重建。 |
 | `apifox_docs_watch` | `status` 查看进度，`check` 请求检查，`stop` 暂停当前会话。 |
 | `apifox_docs_sync` | 每条路径传一个方法的 ID。先用 `dryRun: true` 离线校验。 |
+
+`apifox_docs_local_changes` 的 `list` 和 `detail` 只读，不更新观测记录。翻页时将 `nextOffset` 传给 `offset`，将列表顶层 `version` 传给 `expectedVersion`。若版本过期，请重新列出并核对条目；详情截断时在面板查看。
 
 下面是 `apifox_docs_sync` 的离线校验示例。请把 ID 替换成扫描结果中的实际值。
 
@@ -154,11 +169,13 @@ PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段
 <details>
 <summary>会话角标、桌面提醒与统计口径</summary>
 
-会话角标按路径统计待首次发布和日常变更之和。工作台的日常待处理包括新增、修改、本地移除和操作失败。失败只计一次。已同步、已忽略和待确认只计入总数。读取失败时星号表示数字可能已过期。
+**会话标题栏的角标** 合并待首次发布、日常待处理和本地变化，同一路径只计一次。日常待处理包括新增、修改、本地移除和操作失败。会话面板标题旁的数字仍只统计前两类同步待办，星号表示数字可能已过期。已同步、已忽略和待确认本身不算同步待办，但可以有独立的本地变化。
 
 在 **设置 → Apifox 文档 → 变更提醒** 勾选 **有新变化时提醒我**，按系统提示授权。新配置默认关闭桌面提醒。授权被拒或系统通知不可用时，支持会话标题栏的客户端仍会显示 Apifox 角标。
 
-未读点和桌面提醒只针对新的日常变更。相同目录和目标的会话共用提醒，默认 45 秒内最多弹一次。通知仅显示项目编号和分类数量。
+未读点和桌面提醒针对新出现的日常或本地变化。同一方法和路径同时出现在两边时只报日常类别。通知只显示项目编号和非零分类数量。相同版本不重复提醒。同一目录与目标的会话共享提醒，默认 45 秒内最多弹一次。
+
+**打开有效通知只标记已读，不关闭待办。** 只有本地变化时直达本地列表，两类都有时可分组查看。即使只新增了一条需核对的接口，角标也会出现。
 
 桌面提醒依赖保持连接的客户端及已挂载的会话标题栏。空白会话可能没有标题栏入口。关闭客户端后，后台检测仍可运行，系统弹窗无法保证送达。`apifox_docs_watch` 的 `status` 结果中可查看 `capability`、`lastDeliveryResult` 和 `lastFailureCode`。`desktop` 表示客户端已受理，实际展示还受系统设置影响。
 
@@ -192,6 +209,10 @@ PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段
 目录绑定保存在 `~/.dsh/apifox-docs/project-bindings/`，不含 API Key。已有目录绑定继续有效。仅用过旧版全局项目设置或旧会话绑定的用户需要重新绑定。
 
 基线保存在用户目录 `~/.dsh/apifox-docs/baselines/`。有 Git 时按仓库、项目子目录和当前分支隔离，无 Git 时按项目实际目录隔离。基线同时区分绑定的 Apifox 项目与目标分支。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，也无需 Apifox 令牌。
+
+本地变化独立保存在 `~/.dsh/apifox-docs/local-observations/`，按实际目录、Git 分支、Apifox 目标和扫描范围隔离，同一范围重启后继续跟踪。旧版只有同步基线时，从升级后的首次完整扫描开始，不追溯历史。解析器版本变化时静默重建对比起点，未处理的旧项保留摘要。
+
+扫描不完整时保留上次结果，不推断移除。遇到读写错误先检查存储空间和权限；超过跟踪上限时缩小扫描范围。修复后重新扫描，不要为恢复本地提醒而重置基线或批量上传。
 
 遇到“基线版本不受支持”时，插件会保留原文件并停止自动重建。需要保留旧记录时，请先备份对应的基线文件。对同一目录运行 `apifox_docs_baseline`（`action: "reset"`），再运行 `apifox_docs_diff` 重建。旧版确认和忽略记录不会迁移，首次上传前请核对远端。
 

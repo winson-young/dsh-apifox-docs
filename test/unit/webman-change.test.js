@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { diffEndpoints } from '../../lib/diff.js';
 import { snapshot } from '../../lib/ledger.js';
+import { compareLocal } from '../../lib/local-changes/compare.js';
 import { noticeFacts } from '../../lib/notifications/coordinator.js';
 import { scanProject } from '../../lib/scan.js';
 
@@ -100,4 +101,24 @@ test('Webman 增量重扫只改一个公共方法，受影响的列表和导出�
   const filters = ['vehicle_model', 'start_time', 'end_time'];
   checkQuery(after, list, [...paging, ...filters]);
   checkQuery(after, download, filters);
+});
+
+test('Webman 把内联校验提取为相同的公共规则，日常与本地均保持静默', async t => {
+  const { workspace, scan } = await project(t);
+  const before = await scan('A');
+  const controller = join(workspace, 'app/controller/VehicleConfigController.php');
+  const source = await readFile(controller, 'utf8');
+  const rule = "'model' => v::optional(v::stringType()),";
+  assert.ok(source.includes(rule));
+  const refactored = source.replace(rule, '').replace(']);', '] + self::filterRules());')
+    .replace('public function list', `private static function filterRules(): array { return [${rule}]; }\n\n    public function list`);
+  await writeFile(controller, refactored);
+  const after = await scan();
+  const { list } = groups[0];
+  const row = checkQuery(after, list, [...paging, 'model']);
+  assert.equal(row.confidence, 'certain');
+  assert.equal(snapshot(row).fingerprint, snapshot(before.get(list)).fingerprint);
+  const initial = compareLocal(null, [...before.values()]);
+  const next = compareLocal(initial, [...after.values()], { epoch: 2 });
+  assert.deepEqual(next.pending, {});
 });

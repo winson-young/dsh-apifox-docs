@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createNoticeCoordinator, noticeFacts } from '../../lib/notifications/coordinator.js';
+import { createNoticeCoordinator, mergeNoticeFacts, noticeFacts } from '../../lib/notifications/coordinator.js';
 
 const added = { id: 'GET /orders', kind: 'added', currentFingerprint: 'f1' };
 const modified = { id: 'POST /orders', kind: 'modified', currentFingerprint: 'f2' };
@@ -120,4 +120,114 @@ test('默认关闭、未授权、过期扫描与存储故障均不触发弹窗',
   assert.equal(result.lastFailureCode, 'STORAGE_ERROR');
   assert.equal(result.claim, undefined);
   assert.equal(result.pending, 5);
+});
+
+test('待发布、本地和日常按路径取并集，方法独立，摘要只包含分类数量', async t => {
+  const api = fixture(t);
+  api.state.counts.pending = 2;
+  const daily = noticeFacts({ changes: [added], counts: facts(added).summary,
+    projection: { items: [{ id: 'GET /inventory', state: 'unpublished' }, { id: 'GET /old', state: 'uncertain' }] } });
+  const rows = [
+    { id: added.id, kind: 'localAdded', signature: 'a' },
+    { id: modified.id, kind: 'localAdded', signature: 'b' },
+    { id: 'GET /inventory', kind: 'localModified', signature: 'c' },
+    { id: 'GET /export', kind: 'reviewRequired', signature: 'd' },
+    { id: 'POST /export', kind: 'reviewRequired', signature: 'e' },
+    { id: 'GET /gone', kind: 'localRemoved', signature: 'f' },
+  ];
+  const merged = mergeNoticeFacts(daily, rows);
+  assert.equal(merged.tokens.length, 6);
+  assert.equal(merged.signature, mergeNoticeFacts(daily, rows.toReversed()).signature);
+  assert.notEqual(merged.signature, mergeNoticeFacts(daily, rows.slice(0, 4)).signature);
+  await api.observe('a', merged);
+  const item = await api.poll('a');
+  assert.ok(item.claim);
+  assert.deepEqual([item.pending, item.localPending, item.badgeCount], [2, 4, 4]);
+  assert.deepEqual(item.summary, { ...daily.summary, localAdded: 1, localModified: 1, reviewRequired: 1, localRemoved: 1 });
+  assert.doesNotMatch(JSON.stringify([item, ...api.records]), /orders|inventory|export|gone|GET |POST /);
+  assert.equal((await api.request('noticeOpen', item.route)).initialKind, 'mixed');
+});
+
+test('同一操作从本地转为日常、忽略后再只剩本地均不重报，新失败单独提示', async t => {
+  const api = fixture(t);
+  const local = [{ id: modified.id, kind: 'localModified', signature: 'same' }];
+  await api.observe('a', mergeNoticeFacts(facts(), local));
+  const first = await api.poll('a');
+  assert.ok(first.claim);
+  await api.request('noticeOpen', first.route);
+  for (const daily of [facts(modified), facts()]) {
+    api.advance(46000); api.reboot();
+    await api.observe('a', mergeNoticeFacts(daily, local));
+    const status = await api.poll('a');
+    assert.equal(status.claim, undefined);
+    assert.equal(status.unread, false);
+  }
+  await api.observe('a', mergeNoticeFacts(facts({ ...modified, kind: 'failed' }), local));
+  assert.ok((await api.poll('a')).claim);
+});
+
+test('旧回执保留已读及冷却，诊断语义变更合并一次，旧点击不能处理新版', async t => {
+  const api = fixture(t);
+  const daily = facts(added);
+  await api.observe('a', daily);
+  const first = await api.poll('a');
+  await api.request('noticeOpen', first.route);
+  const [old] = api.records.values();
+  assert.equal(old.version, 1);
+  assert.equal(old.lastSummary.reviewRequired, undefined);
+  api.reboot();
+  await api.observe('a', daily);
+  assert.equal((await api.poll('a')).unread, false);
+  const rows = [{ id: 'GET /private', kind: 'reviewRequired', signature: 'response_schema_unknown' }];
+  await api.observe('a', mergeNoticeFacts(daily, rows));
+  const waiting = await api.poll('a');
+  assert.equal(waiting.unread, true);
+  assert.equal(waiting.claim, undefined);
+  await api.observe('a', mergeNoticeFacts(daily, [{ ...rows[0], line: 200, version: 'later' }]));
+  assert.equal((await api.poll('a')).route.signature, waiting.route.signature);
+  api.advance(45000);
+  assert.ok((await api.poll('a')).claim);
+  await api.observe('a', mergeNoticeFacts(daily, [{ ...rows[0], signature: 'request_unknown' }]));
+  assert.equal((await api.request('noticeOpen', waiting.route)).expired, true);
+  api.advance(45000);
+  assert.ok((await api.poll('a')).claim);
+  await api.observe('a', daily);
+  api.advance(45000);
+  assert.equal((await api.poll('a')).claim, undefined);
+});
+
+test('升级只保留旧摘要入口，不将历史数据作为新变化通知', async t => {
+  const api = fixture(t);
+  api.state.counts.pending = 0;
+  await api.observe('a', mergeNoticeFacts(facts(), [{ id: added.id, kind: 'localModified', version: 'legacy' }]));
+  const item = await api.poll('a');
+  assert.equal(item.claim, undefined);
+  assert.equal(item.unread, false);
+  assert.equal(item.badgeCount, 1);
+  assert.equal((await api.request('noticeOpen', item.route)).initialKind, 'local');
+});
+
+test('重复稳定扫描撞上回执写盘时不丢掉唯一的桌面领取资格', async t => {
+  const saving = Promise.withResolvers(), release = Promise.withResolvers();
+  const store = { async read() { return null; }, async write(key, record) {
+    if (!record.lastSignature) return;
+    saving.resolve();
+    await release.promise;
+  } };
+  const service = createNoticeCoordinator({ store });
+  t.after(() => service.dispose());
+  const target = { rootKey: 'root', key: 'scope', projectId: 7, signal: new AbortController().signal };
+  const state = { phase: 'watching', projectId: 7, counts: { pending: 0 } };
+  const observe = () => service.observe('a', target, mergeNoticeFacts(facts(), [
+    { id: 'GET /export', kind: 'reviewRequired', signature: 'same' },
+  ]), config);
+  const poll = () => service.request('noticeStatus', { sessionId: 'a', active: true, desktop: true }, target, state);
+  await observe();
+  const first = poll();
+  await saving.promise;
+  const again = observe();
+  release.resolve();
+  assert.ok((await first).claim);
+  await again;
+  assert.equal((await poll()).claim, undefined);
 });

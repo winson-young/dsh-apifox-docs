@@ -63,6 +63,24 @@ test('invalid notification identities and fields cannot replace the last valid s
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), full);
 });
 
+test('新版回执只存分类数和摘要，最大重叠集合仍在旧版 1 MiB 上限内', async t => {
+  const { store, file } = await fixture(t);
+  const tokens = Array.from({ length: 10000 }, (_, i) => hash(i));
+  const covered = tokens.map(value => value.slice(-32));
+  const lastSummary = { ...sample().lastSummary, localAdded: 0, localModified: 3, localRemoved: 1, reviewRequired: 4 };
+  const full = { ...sample(), tokens, covered, lastSummary };
+  await store.write(key, full);
+  assert.ok((await stat(file)).size < 1024 * 1024);
+  assert.deepEqual(await store.read(key), full);
+  for (const bad of [-1, 0.5, null, 'source']) {
+    await assert.rejects(store.write(key, { ...sample(), lastSummary: { ...lastSummary, reviewRequired: bad } }), TypeError);
+  }
+  for (const bad of [['POST /private'], Array(1), covered]) {
+    await assert.rejects(store.write(key, { ...sample(), covered: bad }), TypeError);
+  }
+  assert.deepEqual(await store.read(key), full);
+});
+
 test('read-only notification records still restore cooldown state', async (t) => {
   const { file, store } = await fixture(t);
   await store.write(key, sample());

@@ -4,8 +4,9 @@ import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-function mount({ desktop = true, hidden = false } = {}) {
+function mount({ desktop = true, hidden = false, language, initialKind } = {}) {
   let module, render, effect, notice, workspace, onUpdate, cleanup, available, dismissed = 0;
+  let messages;
   const calls = [], listeners = new Map();
   const events = { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: (name) => listeners.delete(name) };
   const document = { hidden, ...events };
@@ -25,10 +26,16 @@ function mount({ desktop = true, hidden = false } = {}) {
       claimed ||= !!claim;
       return { ...snapshot, claim };
     },
-    async noticeOpen(args) { calls.push(['open', args]); snapshot.unread = false; return { ok: true, route, directoryRevision: 'dir' }; },
+    async noticeOpen(args) {
+      calls.push(['open', args]); snapshot.unread = false;
+      return { ok: true, route, directoryRevision: 'dir', ...(initialKind && { initialKind }) };
+    },
     async noticeAck(args) { calls.push(['ack', args.delivered]); },
   };
-  const ctx = { effect: (fn) => fn(), locale: { register() {}, bind: () => (key, params) => key + (params?.count ?? '') },
+  const ctx = { effect: (fn) => fn(), locale: {
+    register(_, dictionaries) { messages = dictionaries[language]; },
+    bind: () => (key, params) => messages ? messages[key].replace('{count}', params?.count) : key + (params?.count ?? ''),
+  },
     slots: { inject: (name, fn) => fn(), register(options, fn) {
       assert.equal(options.name, 'conversation.session.header.utilities'); render = fn; return () => { render = null; };
     } } };
@@ -62,6 +69,75 @@ test('标题栏角标显示完整待处理数，权限未获准仍可打开工�
   ui.snapshot.pending = 0; ui.refresh(); await setImmediate();
   assert.equal(ui.view().children[0], false);
   ui.dispose(); assert.equal(ui.available, false);
+});
+
+test('仅有待核对项时桌面不会泄露路径和报错，点击已读但保留本地待办', async () => {
+  const ui = mount({ language: 'zh', initialKind: 'local' });
+  Object.assign(ui.snapshot, { pending: 0, localPending: 1, badgeCount: 1,
+    summary: { reviewRequired: 1, failed: 0, added: -1, modified: 'private', path: '/secret', reason: 'unknown response' } });
+  await setImmediate();
+  assert.equal(ui.notice.title, 'Apifox 接口变化 · #8');
+  assert.equal(ui.notice.body, '需核对 1');
+  const button = ui.view().children[0];
+  assert.equal(button.children.at(-1), 1);
+  assert.match(button.props['aria-label'], /有新变化.*本地变化 1/);
+  await ui.notice.onClick(); await setImmediate();
+  assert.equal(ui.workspace.initialKind, 'local');
+  assert.equal(ui.workspace.route, ui.route);
+  assert.equal(ui.view().children[0].children.at(-1), 1);
+  assert.equal(ui.view().children[0].props['data-unread'], false);
+  assert.deepEqual(ui.calls, [['ack', 'desktop'], ['open', ui.route]]);
+  ui.dispose();
+});
+
+test('只显示路径并集，按宿主分类的非零计数投递，打开混合工作台', async () => {
+  const ui = mount({ language: 'en', initialKind: 'mixed' });
+  Object.assign(ui.snapshot, { pending: 5, localPending: 4, badgeCount: 6,
+    summary: { modified: 2, localAdded: 1, localModified: 1, localRemoved: 1, reviewRequired: 0 } });
+  await setImmediate();
+  assert.equal(ui.notice.body, '2 modified · 1 added locally · 1 modified locally · 1 removed locally');
+  const button = ui.view().children[0];
+  assert.equal(button.children.at(-1), 6);
+  assert.match(button.props['aria-label'], /pending paths: 6.*Includes 4 with local changes/);
+  await button.props.onClick();
+  assert.equal(ui.workspace.initialKind, 'mixed');
+  ui.dispose();
+});
+
+test('撤销桌面权限后关闭弹窗，含未首发时仍从角标直达本地变化', async () => {
+  const ui = mount({ language: 'en', initialKind: 'local' });
+  Object.assign(ui.snapshot, { pending: 1, localPending: 1, badgeCount: 1, summary: { reviewRequired: 1 } });
+  await setImmediate();
+  assert.equal(ui.notice.body, 'Needs review: 1');
+  ui.api.loadNotifications = async () => ({ getCapabilities: () => ({ desktop: false, permission: 'denied' }) });
+  ui.refresh(); await setImmediate();
+  assert.equal(ui.dismissed, 1);
+  ui.api.loadNotifications = async () => ({ getCapabilities() { throw new Error('blocked'); } });
+  ui.refresh(); await setImmediate();
+  const button = ui.view().children[0];
+  assert.equal(button.children.at(-1), 1);
+  await button.props.onClick();
+  assert.equal(ui.workspace.initialKind, 'local');
+  ui.dispose();
+});
+
+test('无桌面权限且仅有本地待核对项时，打开失败可重试，待办清空后隐藏', async () => {
+  const ui = mount({ desktop: false, initialKind: 'local' });
+  Object.assign(ui.snapshot, { pending: 0, localPending: 1, badgeCount: 1, summary: { reviewRequired: 1 } });
+  await setImmediate();
+  assert.equal(ui.notice, undefined);
+  const open = ui.api.openWorkspace;
+  ui.api.openWorkspace = () => false;
+  await ui.view().children[0].props.onClick(); await setImmediate();
+  assert.equal(ui.view().children[1].props.role, 'alert');
+  ui.api.openWorkspace = open;
+  await ui.view().children[0].props.onClick(); await setImmediate();
+  assert.equal(ui.workspace.initialKind, 'local');
+  assert.ok(!ui.view().children[1]);
+  Object.assign(ui.snapshot, { localPending: 0, badgeCount: 0 });
+  ui.refresh(); await setImmediate();
+  assert.ok(!ui.view().children.some(Boolean));
+  ui.dispose();
 });
 
 test('桌面提醒仅含摘要，点击走同一入口，会话卸载后忽略迟到点击', async () => {

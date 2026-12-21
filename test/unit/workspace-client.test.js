@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { listView, selectSafe, filterOptions as options } from '../../lib/changes/catalog.js';
@@ -213,6 +214,74 @@ function renderLocal(view, props = {}, language = 'zh') {
   const text = Panel({ ...target, initialKind: 'local', status: target, t: key => key, ...props }).flat(Infinity).join(' ');
   return { text, buttons };
 }
+
+test('混合通知分组只读取当前列表，来回切换保留取消勾选并隔离绑定', async () => {
+  const { data } = setup([row('changed')]);
+  const workspaceState = { snapshot: { ...target, entryKind: 'pending', selected: [], focusId: 'old',
+    filters: { kind: 'catalog', query: 'old', page: 3, methods: ['POST'], cursors: [] } } };
+  const calls = [];
+  const api = new Proxy({}, { get: (_, method) => ['icon', 'uiCss'].includes(method) ? undefined : (args) => {
+    calls.push(method);
+    if (method === 'changeList') return listView(data, args);
+    if (method === 'localList') return { ok: true, items: [], total: 0 };
+  } });
+  let hooks, index;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState(value) {
+      const state = hooks, slot = index++;
+      if (!(slot in state)) state[slot] = value;
+      return [state[slot], next => { state[slot] = next; }];
+    },
+    useRef: value => hooks[index++] ??= { current: value },
+    useEffect(fn) { if (hooks.mounting) hooks.effects.push(fn); },
+  };
+  const ctx = { locale: { getSnapshot: () => ({ active: 'en' }) } };
+  const Panel = load().createPanel(ctx, React, api, new Map());
+  const props = { ...target, workspaceState, initialKind: 'mixed', t: key => key === 'localChanges' ? 'Local changes' : key,
+    status: { ...target, counts: { changed: 1, pending: 7 }, localChanges: { total: 2 } } };
+  const mixed = Panel(props), outer = [];
+  assert.notEqual(mixed.props.key, Panel({ ...props, projectId: 4 }).props.key);
+  assert.notEqual(mixed.props.key, Panel({ ...props, status: { ...props.status, revision: 'next' } }).props.key);
+  async function mountGroup() {
+    hooks = outer; index = 0;
+    const child = mixed.type(mixed.props);
+    hooks = Object.assign([], { mounting: true, effects: [] }); index = 0;
+    child.type(child.props);
+    const dispose = hooks.effects.map(fn => fn()).filter(Boolean);
+    await setImmediate();
+    hooks.mounting = false; index = 0;
+    const tree = child.type(child.props);
+    const nodes = node => node?.children ? [node, ...node.children.flatMap(nodes)] : [];
+    const elements = nodes(tree);
+    const groups = elements.find(node => node.props?.role === 'group');
+    assert.equal(groups.props['aria-label'], 'Change groups');
+    const [daily, local] = groups.children;
+    assert.deepEqual(groups.children.map(button => button.children.at(-1).children.map(node => node.children?.[0] ?? node)),
+      [['Daily changes', 1], ['Local changes', 2]]);
+    const list = elements.find(node => node.props?.view?.selection);
+    return { daily, local, list: list?.props, close() { dispose.forEach(fn => fn()); } };
+  }
+  const first = await mountGroup();
+  assert.equal(first.daily.props['aria-pressed'], true);
+  assert.equal(first.list.view.kind, 'pending');
+  assert.equal(first.list.view.query, '');
+  assert.equal(first.list.view.page, 1);
+  assert.equal(first.list.view.methods.length, 0);
+  assert.equal(first.list.view.selection.size, 1);
+  first.list.model.choose(first.list.view.items, false);
+  await first.list.model.list({ query: 'changed' });
+  first.local.props.onClick(); first.close();
+  const second = await mountGroup();
+  assert.equal(second.local.props['aria-pressed'], true);
+  assert.equal(second.list, undefined);
+  second.daily.props.onClick(); second.close();
+  const third = await mountGroup();
+  assert.equal(third.list.view.selection.size, 0);
+  assert.equal(third.list.view.query, 'changed');
+  third.close();
+  assert.deepEqual(calls, ['changeList', 'changeList', 'localList', 'changeList']);
+});
 
 test('本地列表区分立即检查与重新读取，显示当前进度和可重试的失败状态', () => {
   let checks = 0;
