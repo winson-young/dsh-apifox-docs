@@ -47,8 +47,8 @@ async function fixture(t, respond, remote, inventoryReader = null, multiBatch = 
     sessionPersistence: { stat: async (id) => ({ header: { id, cwd } }) },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd }, [Symbol.dispose]() {} }; } },
   };
-  const unload = () => { for (const fn of cleanups.splice(0).reverse()) fn(); };
-  t.after(async () => { unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const unload = async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); };
+  t.after(async () => { await unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
   const options = { storageHome: home, async listProjects() { catalogs++; return { projects: [{ id: 7, name: 'test' }] }; } };
   let requests = 0;
   const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args }, new AbortController().signal, { principal: { kind: 'owner' } })).value;
@@ -58,10 +58,12 @@ async function fixture(t, respond, remote, inventoryReader = null, multiBatch = 
     if (typeof count !== 'number') return count;
     return { ok: true, status: 200, text: async () => JSON.stringify({ data: { counters: { endpointCreated: count }, errors: [] } }) };
   } };
-  registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote, inventoryReader });
+  const start = () => registerHost(ctx, { accessToken: 'fixture-only', watch: false }, { ...options, remote, inventoryReader });
+  const restart = async () => { await unload(); start(); };
+  start();
   assert.equal((await call('bind', { mode: 'directory', revision: null, projectId: 7, previousProjectId: null })).bindingSaved, true);
   await until(status, (s) => s.phase === 'ready');
-  return { call, status, home, cwd, requests: () => requests };
+  return { call, status, home, cwd, restart, requests: () => requests };
 }
 
 async function detail(call, { revision, scopeKey, job }) {
@@ -441,6 +443,82 @@ test('远端检查按真实请求发布进度，权限错误有独立回执且�
   assert.equal(requests(), 0);
 });
 
+async function removePartialRoute(cwd) {
+  const routes = join(cwd, 'api/config/route.php');
+  await writeFile(routes, (await readFile(routes, 'utf8')).replace("Route::post('/metadata', [FleetController::class, 'metadata']);", ''));
+}
+
+test('重启后跨会话核对丢失的回执，远端变更使重试失效，重新确认只发送明确失败批次', async t => {
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const doc = { openapi: '3.0.0', info: { title: 'test', version: '1' }, paths: {} };
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(String(url), /export-openapi$/);
+    return Response.json(doc);
+  });
+  const sent = [];
+  const { call, status, cwd, restart } = await fixture(t, (n, request) => {
+    const { paths } = JSON.parse(JSON.parse(request.body).input);
+    sent.push(paths);
+    if (n === 2) return Response.json({ data: { counters: { endpointFailed: 2 }, errors: [] } });
+    Object.assign(doc.paths, paths);
+    if (n === 3) throw new Error('connection lost after import');
+    return 2;
+  }, undefined, readInventory, true);
+  await removePartialRoute(cwd);
+  const { plan } = await call('publishPlan');
+  assert.equal(plan.total, 6);
+  assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
+  const first = await until(status, s => s.job?.phase === 'partial' && s.counts.synced === 2);
+  const original = await detail(call, first);
+  assert.deepEqual(original.summary, { selected: 6, succeeded: 2, failed: 2, uncertain: 2, skipped: 0 });
+  assert.equal(sent.length, 3);
+
+  await restart();
+  const other = (method, args) => call(method, { ...args, sessionId: 'two' });
+  const { revision, scopeKey, job } = await until(() => other('autoStatus'), s => s.phase === 'ready');
+  assert.equal(job.jobId, first.job.jobId);
+  assert.equal(scopeKey, first.scopeKey);
+  const check = () => other('changeList', { revision, scopeKey, kind: 'failed', refresh: true });
+  const { path, method } = original.items.find(row => row.result === 'uncertain');
+  const changed = structuredClone(sent[2][path]);
+  const operation = changed[method.toLowerCase()];
+  operation.parameters = [...(operation.parameters ?? []), { in: 'query', name: 'extra', schema: { type: 'string' } }];
+  doc.paths[path] = changed;
+  const partial = await check();
+  assert.equal(partial.checkReport.recovered, 1);
+  assert.deepEqual(partial.checkReport.reasons, { checkParams: 1 });
+  const failed = original.items.filter(row => row.result === 'failed');
+  const preview = await other('publishPlan', { retry: true });
+  assert.equal(preview.plan.total, failed.length);
+  doc.paths[path] = sent[2][path];
+  const checked = await check();
+  assert.equal(checked.checkReport.recovered, 1);
+  assert.equal(checked.checkReport.pending, 0);
+  assert.deepEqual(checked.items.map(row => row.id).sort(), failed.map(row => row.endpointId).sort());
+
+  const stale = await other('publishPlan', { retry: true });
+  const conflict = failed[0].path;
+  doc.paths[conflict] = sent[1][conflict];
+  assert.equal((await other('publishConfirm', { planId: stale.plan.planId })).code, 'PLAN_CHANGED');
+  assert.equal(sent.length, 3);
+  delete doc.paths[conflict];
+  const retry = await other('publishPlan', { retry: true });
+  assert.equal(retry.plan.total, 2);
+  await until(status, s => s.phase === 'ready');
+  assert.equal((await call('publishConfirm', { planId: retry.plan.planId })).code, 'PLAN_CHANGED');
+  assert.ok((await other('publishConfirm', { planId: retry.plan.planId })).ok);
+  await until(() => other('autoStatus'), s => s.job?.phase === 'completed' && s.counts.synced === 6);
+  assert.equal(sent.length, 4);
+  assert.deepEqual(sent[3], sent[1]);
+
+  await restart();
+  const reopened = await until(status, s => s.phase === 'ready');
+  assert.equal(reopened.counts.synced, 6);
+  assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
+  assert.deepEqual((await detail(call, first)).summary, original.summary);
+  assert.equal(sent.length, 4);
+});
+
 test('回执不完整时重扫逐条比对远端；只恢复同版本、同方法的上传，不重发也不改写历史', async t => {
   const { readInventory } = await import('../../lib/changes/inventory.js');
   const doc = { openapi: '3.0.0', info: { title: 'test', version: '1' }, paths: {} };
@@ -453,8 +531,7 @@ test('回执不完整时重扫逐条比对远端；只恢复同版本、同方�
     return n === 3 ? 1 : 2;
   }, undefined, readInventory, true);
   // Keep three two-operation batches; the last batch must end at the dispatch boundary.
-  const routes = join(cwd, 'api/config/route.php');
-  await writeFile(routes, (await readFile(routes, 'utf8')).replace("Route::post('/metadata', [FleetController::class, 'metadata']);", ''));
+  await removePartialRoute(cwd);
   const { plan } = await call('publishPlan');
   await call('publishConfirm', { planId: plan.planId });
   const first = await until(status, s => s.job?.phase === 'partial' && s.counts?.synced === 4);
