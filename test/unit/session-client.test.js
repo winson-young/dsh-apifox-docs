@@ -960,7 +960,7 @@ test('另一会话只能查看进度，接近完成也不会提前显示 100%', 
   const job = { ...running, total: 5000, succeeded: 4999, canCancel: false };
   const panel = await localPanel(t, { autoStatus: () => ({ ...ready, job }) }, 'en');
   assert.ok(hasText(panel.view(), '99%'));
-  assert.ok(hasText(panel.view(), 'Cancel this upload in the session that started it.'));
+  assert.ok(hasText(panel.view(), 'Cancel this upload in the original app instance and session.'));
   assert.equal(button(panel.view(), 'Cancel upload'), undefined);
 });
 

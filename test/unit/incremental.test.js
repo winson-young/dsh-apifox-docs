@@ -248,6 +248,26 @@ test('影子发现差异只返回全量结果，诊断不含路径，丢弃有�
   assert.equal((await scan()).metrics.cacheHits, 0);
 });
 
+test('共享池 on 在小项目复用缓存，off 不读取或更新已有缓存', async t => {
+  const { workspace, storageHome, cache } = await sample(t);
+  const pool = createScanPool({ storageHome, identity: async () => ({ branch: 'main' }) });
+  t.after(() => pool.dispose());
+  const request = incrementalScan => pool.request({ projectRoot: workspace, config: { incrementalScan } });
+  const cold = await request('on');
+  assert.ok(cold.metrics.parsedFiles > 0 && cold.metrics.parsedFiles < 100);
+  const hot = await request('on');
+  assert.equal(hot.metrics.cacheHits, cold.metrics.parsedFiles);
+  const before = cache();
+  await writeFile(join(workspace, 'routes/api.php'), '<?php');
+  const full = await request('off');
+  assert.equal(full.metrics, undefined);
+  assert.notDeepEqual(full.endpoints, hot.endpoints);
+  assert.deepEqual(cache(), before);
+  const changed = await request('on');
+  assert.equal(changed.metrics.parsedFiles, 1);
+  assert.deepEqual(changed.endpoints, full.endpoints);
+});
+
 test('共享池自动模式以实际纳入的 PHP 文件数为准，99 个全量、100 个增量，关闭后强制全量', async t => {
   const { workspace, storageHome, scan, cache } = await sample(t);
   const pool = createScanPool({ storageHome, identity: async () => ({ branch: 'main' }) });

@@ -98,6 +98,20 @@ test('核实只采信相同操作编号与指纹，保留原始结果且不改�
   }
 });
 
+test('直传历史在其他宿主也显示运行中并拒绝清空，完成后解除保护', async t => {
+  const { storageHome, history, identity } = await fixture(t);
+  const peer = createHistory({ storageHome });
+  const op = await history.begin(input);
+  const args = { sessionId, operationId: op.operationId, confirm: true };
+  const detail = async () => (await peer.query('historyDetail', args, identity)).operation;
+  assert.equal((await detail()).status, 'running');
+  assert.equal((await peer.query('historyClear', args, identity)).code, 'SYNC_BUSY');
+  assert.equal((await detail()).status, 'running');
+  await op.finish({ items: [{ endpointId, result: 'success' }] });
+  assert.equal((await detail()).status, 'success');
+  assert.equal((await peer.query('historyClear', args, identity)).ok, true);
+});
+
 test('历史写入故障可补录，敏感字段和异常信息不进入记录', async (t) => {
   const { storageHome, store, history, query } = await fixture(t);
   const original = store.put;

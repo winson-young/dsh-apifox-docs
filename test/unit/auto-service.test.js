@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHost } from '../../lib/index.js';
+import { registerTools } from '../../lib/tools.js';
 import { withStore } from '../../lib/sqlite.js';
 import { createAutoService } from '../../lib/auto/service.js';
 
@@ -99,6 +100,11 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   events.get('session/disposed')({ header: { id: 'one', cwd } });
   await until(status, (s) => s.phase === 'watching');
   events.get('session/created')({ header: { id: 'one', cwd } });
+  await until(status, (s) => s.phase === 'watching');
+  const exec = { agent: { session } };
+  assert.ok((await registered.get('apifox_docs_baseline').execute({ action: 'reset' }, exec)).ok);
+  assert.equal((await status()).code, 'RESET');
+  assert.equal((await registered.get('apifox_docs_diff').execute({}, exec)).initialized, true);
   await until(status, (s) => s.phase === 'watching');
   assert.equal((await call('bind', { mode: 'directory', projectId: null, previousProjectId: 7, revision: (await status()).revision })).bindingSaved, true);
   assert.equal((await status()).phase, 'unbound');
@@ -357,11 +363,73 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
   assert.equal(service.autoStatus('a').counts.pending, 5, '排队事件不能用其他字段覆盖统一计数');
   publish(state, scans[1]);
   assert.equal(service.snapshotFor('a'), scans[1]);
-  service.afterTool('a', '.', 'reset');
+  service.afterTool('a', '.', 'reset', service.toolToken('a'));
   publish(state, scans[2]);
   assert.equal(service.snapshotFor('a'), undefined);
   service.close('a');
   assert.equal(service.snapshotFor('a'), undefined);
+});
+
+test('旧工具回调不能重置或重启同目录换绑、重开的自动任务', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'auto-tool-epoch-'));
+  const workspace = join(home, 'api');
+  await cp(new URL('../fixtures/laravel-basic/', import.meta.url), workspace, { recursive: true });
+  let projectId = 3;
+  const config = () => ({ enabled: true, projectId, watchEnabled: false });
+  const watcher = { releaseAuto() {}, refreshAfterChange: t.mock.fn(), schedule: t.mock.fn(() => ({ ok: true })) };
+  const service = createAutoService({ storageHome: home, watcher, readConfig: config, workspaceFor: async () => workspace,
+    projects: { getBinding: async () => ({ id: projectId, localRoot: '.', workspaceRoot: workspace, revision: String(projectId) }) },
+  });
+  t.after(async () => { service.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
+  const tools = new Map();
+  const ctx = { tools: { register(tool) { tools.set(tool.name, tool); } } };
+  const exec = { agent: { session: { header: { id: 'a', cwd: workspace } } } };
+  let blocked;
+  registerTools(ctx, null, null, async () => {
+    const snapshot = config();
+    await blocked;
+    return snapshot;
+  }, null, watcher, async () => '.', (_, ...args) => service.afterTool('a', ...args),
+    { storageHome: home, toolToken: () => service.toolToken('a') });
+  const reset = () => tools.get('apifox_docs_baseline').execute({ root: '.', action: 'reset' }, exec);
+  const diff = () => tools.get('apifox_docs_diff').execute({ root: '.' }, exec);
+  const reopen = async () => {
+    service.open('a', { force: true });
+    await service.idle('a');
+    assert.equal(service.autoStatus('a').phase, 'ready');
+  };
+  await reopen();
+  const selecting = tools.get('apifox_docs_baseline').execute({ action: 'reset' }, exec);
+  await reopen();
+  assert.equal((await selecting).code, 'BINDING_CHANGED');
+
+  for (const [action, next] of [[reset, 4], [reset, 4], [diff, 5]]) {
+    const gate = Promise.withResolvers();
+    blocked = gate.promise;
+    const pending = action();
+    projectId = next;
+    await reopen();
+    const scope = service.scopeFor('a');
+    gate.resolve();
+    const result = await pending;
+    assert.ok(result.ok);
+    if (action === diff) assert.equal(result.initialized, true);
+    assert.equal(service.scopeFor('a'), scope);
+    assert.equal(scope.signal.aborted, false);
+  }
+  assert.equal(watcher.refreshAfterChange.mock.callCount(), 0);
+  assert.equal(watcher.schedule.mock.callCount(), 0);
+
+  for (const bound of [true, false]) {
+    if (!bound) service.close('a');
+    assert.ok((await reset()).ok);
+    if (bound) assert.equal(service.autoStatus('a').code, 'RESET');
+    assert.equal((await diff()).initialized, true);
+    await service.idle('a');
+    assert.equal(service.autoStatus('a').phase, bound ? 'ready' : 'unbound');
+  }
+  assert.equal(watcher.refreshAfterChange.mock.callCount(), 2);
+  assert.equal(watcher.schedule.mock.callCount(), 2);
 });
 
 function createService(t, init) {

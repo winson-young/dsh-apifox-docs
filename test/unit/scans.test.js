@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { basename, resolve } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
+import { resolveConfig, resolvePreviewConfig, resolveSyncConfig, resolveWatchConfig } from '../../lib/config.js';
 import { createScanPool } from '../../lib/watch/scans.js';
 
 const identity = async () => ({ branch: 'main' });
@@ -120,6 +121,20 @@ test('真实 Laravel 样例返回覆盖情况、标题与项目目录', async ()
   assert.ok(result.projectTitle);
   assert.equal(result.sourceComplete, true);
   assert.ok(Object.hasOwn(result, 'branch'));
+});
+
+test('自动、监听和工具配置使用同一增量模式时共享扫描，不同模式互不合并', async () => {
+  const { request } = createScanPool({ identity, scan: ({ incremental }) => ({ incremental }) });
+  const modes = [['on', true], ['off', undefined], ['auto', 'auto'], ['shadow', 'shadow']];
+  const results = await Promise.all(modes.map(async ([mode, expected]) => {
+    const raw = { incrementalScan: { get: () => mode } };
+    const configs = [resolvePreviewConfig(raw), resolveConfig(raw, {}), resolveSyncConfig(raw, {}), resolveWatchConfig(raw)];
+    const scans = await Promise.all(configs.map(config => request({ projectRoot: 'one', config })));
+    assert.equal(scans[0].incremental, expected, mode);
+    for (const result of scans) assert.equal(result, scans[0], mode);
+    return scans[0];
+  }));
+  assert.equal(new Set(results).size, modes.length);
 });
 
 test('共享池隔离增量模式并阻止失效代次发布缓存', async () => {

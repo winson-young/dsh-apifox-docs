@@ -189,6 +189,8 @@ Reports stay on this machine. The database retains up to 100 reports totaling at
 
 **Removing `dryRun` sends the upload** when `confirm` is true. Use the same `root` for scan, preview and sync. An explicit `root` uses that folder’s binding and leaves the session selection intact.
 
+**Find uploads to a temporary destination.** If you set `folderId`, `schemaFolderId`, `branchId` or `moduleId` for an upload, use the original session, folder, project and Git branch. Pass the same IDs to `apifox_docs_history`, e.g. `{"action":"list","folderId":20,"branchId":22}`. Repeat them for each page, detail, summary or verification request. Omitted fields use the current binding. The panel only shows and clears history for the bound destination.
+
 ## Advanced settings
 
 <details>

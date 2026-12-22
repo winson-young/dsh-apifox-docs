@@ -777,6 +777,41 @@ test('历史存储不可用时继续结算，恢复后补录原任务且不重�
   assert.equal(requests(), 3);
 });
 
+test('另一宿主读取发送中的任务不会抢占、补录、清空或冻结真实回执', { timeout: 15000 }, async t => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { call, status, home, requests } = await fixture(t, async n => {
+    if (n === 2) { entered.resolve(); await release.promise; }
+    return 2;
+  }, undefined, null, true);
+  const { scopeKey: key } = await status();
+  const { plan } = await call('publishPlan');
+  const { job } = await call('publishConfirm', { planId: plan.planId });
+  const history = createHistory({ storageHome: home });
+  const scope = { key, projectId: 7, signal: new AbortController().signal };
+  const publisher = createPublisher({ history, storageHome: home, scopeFor: () => scope });
+  const journal = createJournal({ storageHome: home });
+  const query = method => history.query(method, { sessionId: 'one', operationId: job.jobId, confirm: true }, scope);
+  try {
+    await entered.promise;
+    const remote = await publisher.status('two', {});
+    assert.equal(remote.job.jobId, job.jobId);
+    assert.equal(remote.job.phase, 'running');
+    assert.equal(remote.job.succeeded, 2);
+    assert.equal(remote.job.canCancel, false);
+    assert.equal(publisher.cancel('one', 7, job.jobId).code, 'PLAN_CHANGED');
+    assert.equal((await query('historyDetail')).operation.status, 'running');
+    assert.equal((await query('historyClear')).code, 'SYNC_BUSY');
+    assert.deepEqual(await journal.pendingIds(key), [job.jobId]);
+  } finally { release.resolve(); }
+  const done = await until(status, s => s.job?.phase === 'completed');
+  assert.equal((await detail(call, done)).status, 'success');
+  assert.equal((await query('historyDetail')).operation.summary.succeeded, 6);
+  assert.equal((await publisher.status('two', {})).job.phase, 'completed');
+  assert.deepEqual(await journal.pendingIds(key), []);
+  assert.equal(requests(), 3);
+});
+
 test('从发送中断的操作日志恢复时，只将已发未结算批次列为待核实', async (t) => {
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();

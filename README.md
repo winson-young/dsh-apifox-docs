@@ -205,6 +205,8 @@ dsh plugin --profile web add dsh-apifox-docs
 
 **去掉 `dryRun` 会实际上传。** 正式上传需要 `confirm: true`。若指定了工作区子目录 `root`，扫描、预览和同步请用同一目录。显式 `root` 使用该目录的绑定，不会改变当前会话的选择。
 
+**查询临时目标的同步历史。** 若上传时指定了 `folderId`、`schemaFolderId`、`branchId` 或 `moduleId`，请在原会话选中当时的目录、项目和 Git 分支，调用 `apifox_docs_history` 时传入相同的目标参数，例如 `{"action":"list","folderId":20,"branchId":22}`。翻页、查看详情、汇总和核实时都要带上这些参数；省略的字段沿用当前绑定。面板的历史查看和清除只针对当前绑定目标。
+
 ## 高级设置与常见问题
 
 <details>

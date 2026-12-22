@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createJournal } from '../../lib/publish/journal.js';
+import { trackOperation } from '../../lib/publish/ownership.js';
 import { databasePath, withStore } from '../../lib/sqlite.js';
 
 const key = '0123456789abcdef01234567';
@@ -30,6 +32,35 @@ test('缺失日志只读，重启恢复未完成的任务并保留各作用域�
   const restored = createJournal({ storageHome });
   assert.deepEqual(await restored.read(key), { ...running, phase: 'interrupted', code: 'INTERRUPTED' });
   assert.deepEqual(await restored.read(other), completed);
+});
+
+test('跨进程独占按作用域和任务编号区分，进程退出后可恢复并重新发布', async t => {
+  const { storageHome, journal } = await fixture(t);
+  const running = job();
+  const id = running.jobId;
+  await journal.write(key, running);
+  await journal.writePending({ version: 1, scopeKey: key, operationId: id });
+  const module = new URL('../../lib/publish/ownership.js', import.meta.url).href;
+  const claim = expected => {
+    const child = spawnSync(process.execPath, ['--input-type=module', '--eval',
+      `import { trackOperation } from ${JSON.stringify(module)};
+       const claimed = trackOperation(...process.argv.slice(1), true);
+       process.exitCode = Boolean(claimed) === ${expected} ? 0 : 1;`,
+      storageHome, key, id], { stdio: 'inherit', timeout: 5000 });
+    assert.equal(child.status, 0);
+  };
+  const release = trackOperation(storageHome, key, id, true);
+  claim(false);
+  assert.equal((await journal.read(key)).phase, 'running');
+  assert.deepEqual(await journal.pendingIds(key, { recoverableOnly: true }), []);
+  release();
+  claim(true);
+  assert.equal((await journal.read(key)).phase, 'interrupted');
+  const next = trackOperation(storageHome, key, randomUUID(), true);
+  assert.deepEqual(await journal.pendingIds(key, { recoverableOnly: true }), [id]);
+  assert.equal(trackOperation(storageHome, key, id, true), null);
+  trackOperation(storageHome, other, id, true)();
+  next();
 });
 
 test('失败快照只保存接口标识和错误码，排队后修改对象不会污染落盘值', async (t) => {
