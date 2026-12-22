@@ -39,7 +39,7 @@ function sample(project = identity) {
 }
 
 function failedAttempt(baseline) {
-  baseline.attempts[endpointId] = { at: baseline.updatedAt, code: 'REVIEW_REQUIRED', fingerprint: endpoint.fingerprint };
+  baseline.attempts[endpointId] = { at: baseline.updatedAt, code: 'IMPORT_FAILED', fingerprint: endpoint.fingerprint };
   return baseline;
 }
 
@@ -165,7 +165,8 @@ test('损坏、未知版本、错误结构读取警告，明确重建时不备�
   const options = await fixture(t);
   const cases = [
     [Buffer.from([0xff, 0x7b, 0x7d]), /损坏/],
-    [Buffer.from('truncated JSON'), /损坏/],
+    ['truncated JSON', /损坏/],
+    [Buffer.from(JSON.stringify(sample())), /损坏/],
     [JSON.stringify({ ...sample(), version: 0 }), /版本/],
     [JSON.stringify({ ...sample(), projectId: { toString: 'invalid' } }), /结构/],
     [JSON.stringify({ ...sample(), endpoints: { [endpointId]: { ...endpoint, status: 'unknown' } } }), /记录/],
@@ -218,6 +219,7 @@ test('拒绝过大或含敏感值的候选并保留提交前的记录', async (t
     (b) => { b.endpoints[endpointId].contract.params[0].schema.description = 'x'.repeat(16 * 1024 * 1024); },
     (b) => { b.meta.initialized = 'yes'; },
     (b) => { b.meta.hasPublished = 'no'; },
+    (b) => { delete b.meta.hasPublished; },
     (b) => { b.meta.initialIds = [endpointId, endpointId]; },
     (b) => { b.meta.initialIds = [null]; },
     (b) => { b.confirmations[endpointId] = { fingerprint: 'abc', contract: { token: 'raw' }, confirmedAt: b.createdAt }; },
@@ -390,7 +392,7 @@ test('跨进程事务读取最新快照并顺序原子替换', { timeout: 10000 
     'console.log("ready");',
     'await withBaseline(identity, { storageHome }, async ({ baseline, save }) => {',
     '  const { fingerprint, code } = baseline.attempts[endpointId];',
-    '  if (code !== "REVIEW_REQUIRED") throw new Error("stale snapshot");',
+    '  if (code !== "IMPORT_FAILED") throw new Error("stale snapshot");',
     '  baseline.ignores[endpointId] = { fingerprint, ignoredAt: new Date().toISOString() };',
     '  await save(baseline);',
     '});',
@@ -409,7 +411,7 @@ test('跨进程事务读取最新快照并顺序原子替换', { timeout: 10000 
   });
   assert.equal((await exit)[0], 0, stderr);
   const final = (await readBaseline(identity, options)).baseline;
-  assert.equal(final.attempts[endpointId].code, 'REVIEW_REQUIRED');
+  assert.equal(final.attempts[endpointId].code, 'IMPORT_FAILED');
   assert.equal(final.ignores[endpointId].fingerprint, endpoint.fingerprint);
   assert.deepEqual(options.keys(), [identity.key]);
   assert.deepEqual(options.keys('baseline_locks'), []);

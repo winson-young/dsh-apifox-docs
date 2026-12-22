@@ -64,6 +64,7 @@ test('Webman 钥匙列表从 3 项变到 9 项与新增导出先归首发，确�
   assert.deepEqual(daily.changes, []);
   assert.equal(noticeFacts(daily).signature, null);
 
+  baseline.meta.hasPublished = true;
   baseline.confirmations[key] = baseline.endpoints[key];
   const confirmed = diffEndpoints([...b.values()], baseline);
   const expected = [[key, 'modified'], ...groups.map(({ download }) => [download, 'added'])];

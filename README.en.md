@@ -51,7 +51,7 @@ Open **Session panel → Apifox Docs** in a main session. If several PHP project
 
 Other main sessions in `store-api` inherit this choice. Each folder, clone and worktree has its own binding. For a temporary test, choose **Switch for this session only**.
 
-> **Upgrading from file-based storage before 0.4.0?** The plugin now uses SQLite. It does not read, migrate or delete legacy files. Relink the folder and check Apifox. Previous confirmations, ignored versions, upload status and sync history are not restored automatically.
+> **This version starts with an empty database.** The first write creates `~/.dsh/apifox-docs/state.sqlite` (format 2). The plugin neither migrates old files nor overwrites incompatible databases. If you have an older database, stop all DSH instances using it and move the database and its journal files together to a backup directory. Restart DSH, relink the folder and check Apifox before uploading again. Confirmations, ignored versions, unresolved uploads and history do not carry over.
 
 <a name="first-publish"></a>
 

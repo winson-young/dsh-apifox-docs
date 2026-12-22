@@ -20,6 +20,7 @@ async function fixture(t) {
   endpoints.push(route('/modified', '新描述'), { ...route('/uncertain'), confidence: 'uncertain' });
   const scan = { projectRoot: workspace, adapter: 'php', framework: 'laravel', sourceComplete: true, complete: true, endpoints };
   const baseline = createBaseline(identity, scan);
+  baseline.meta.hasPublished = true;
   baseline.meta.scanScope = scanScope(scan, config);
   baseline.meta.initialIds = ['GET /initial'];
   for (const item of [route('/removed'), route('/modified', '原描述'), route('/synced')]) {

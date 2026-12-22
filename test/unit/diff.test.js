@@ -11,7 +11,7 @@ const endpoint = (path, overrides = {}) => ({
 const baseline = (entry) => ({
   ...fingerprintEndpoint(entry), confidence: entry.confidence, source: entry.source,
 });
-const ledger = (endpoints) => ({ endpoints, confirmations: { ...endpoints }, ignores: {}, attempts: {} });
+const ledger = (endpoints) => ({ meta: { hasPublished: true }, endpoints, confirmations: { ...endpoints }, ignores: {}, attempts: {} });
 const find = (result, id) => result.changes.find((change) => change.id === id);
 
 test('核对仅成功一部分时，只报告已核实的字段差异', () => {

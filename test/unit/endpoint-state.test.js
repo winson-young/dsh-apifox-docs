@@ -9,7 +9,7 @@ const endpoint = (path, type = 'string') => ({
   source: { file: 'app/Users.php', line: 12 }, params: [], responses: [{ status: '200', schema: { type } }],
 });
 const ledger = (initial = []) => ({
-  meta: { initialized: true, initialIds: initial.map(({ id }) => id) },
+  meta: { initialized: true, hasPublished: false, initialIds: initial.map(({ id }) => id) },
   endpoints: Object.fromEntries(initial.map((item) => [item.id, fingerprintEndpoint(item)])),
   confirmations: {}, ignores: {}, attempts: {},
 });
@@ -43,6 +43,7 @@ test('首次十项只确认四项，剩余六项不会与之后新增的一项�
   const first = Array(10).fill('unpublished');
   checkCounts(scan(initial).counts, first, '首次扫描');
   checkCounts(scan([...initial, endpoint('/before')]).counts, [...first, 'unpublished'], '首次成功前新建');
+  baseline.meta.hasPublished = true;
   for (const item of initial.slice(0, 4)) baseline.confirmations[item.id] = fingerprintEndpoint(item);
   const partial = [...Array(4).fill('synced'), ...Array(6).fill('unpublished')];
   checkCounts(scan(initial).counts, partial, '部分成功');
@@ -131,7 +132,6 @@ const truthTable = [
   ['initial', 'edited',  'none',    'unpublished', 'none'],
   ['initial', 'edited',  'failure', 'failed',      'added'],
   ['new',     'same',    'none',    'added',       'added'],
-  ['new',     'same',    'review',  'added',       'added'],
   ['new',     'same',    'failure', 'failed',      'added'],
   ['new',     'same',    'ignore',  'ignored',     'added'],
   ['published', 'same',   'none',    'synced',    'none'],
@@ -167,7 +167,6 @@ function checkFacts(rows, completeness, context, randomize = () => false) {
     if (decision === 'ignore' || decision === 'both') baseline.ignores[id] = { fingerprint };
     else if (randomize()) baseline.ignores[id] = { fingerprint: scan === 'absent' ? before.fingerprint : `removed:${fingerprint}` };
     if (decision === 'failure' || decision === 'both') baseline.attempts[id] = { fingerprint, code: 'SYNC_FAILED' };
-    else if (decision === 'review') baseline.attempts[id] = { fingerprint, code: 'REVIEW_REQUIRED' };
     else if (randomize()) baseline.attempts[id] = { fingerprint: 'deadbeef', code: 'SYNC_FAILED' };
     expected.set(id, !completeness && scan === 'absent' ? ['uncertain', 'none'] : [state, kind]);
   }

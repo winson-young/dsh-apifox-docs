@@ -17,8 +17,8 @@ const endpoint = { id, path, method: 'POST', confidence: 'certain', summary: '�
   params: [{ name: 'mode', in: 'query', required: false, schema: { type: 'string' } }],
   requestBody: { contentType: form, required: false, schema },
   responses: [{ status: 200, schema: { type: 'object', properties: { code: { type: 'integer' } } } }] };
-const legacy = { ...endpoint, requestBody: { ...endpoint.requestBody, contentType: json } };
-const baseline = (old = legacy) => ({ attempts: {}, endpoints: {}, confirmations: { [id]: { ...fingerprintEndpoint(old),
+const previousJson = { ...endpoint, requestBody: { ...endpoint.requestBody, contentType: json } };
+const baseline = (old = previousJson) => ({ attempts: {}, endpoints: {}, confirmations: { [id]: { ...fingerprintEndpoint(old),
   observedRemote: true, confirmedAt: '2026-12-17T06:02:22.652Z' } } });
 const scan = { endpoints: [endpoint], sourceComplete: true, complete: true };
 async function inventory(t, change = () => {}) {
@@ -217,7 +217,7 @@ test('循环引用不会覆盖既有记录，也不发起外部读取', async t 
   assert.equal(globalThis.fetch.mock.callCount(), 1);
 });
 
-test('未结算批次、重复路由和不完整扫描都不改动旧格式', async t => {
+test('未结算批次、重复路由和不完整扫描都不改动已有契约', async t => {
   const rows = await inventory(t);
   for (const [data, input] of [[{ ...baseline(), attempts: { [id]: { code: 'UNCONFIRMED_BATCH' } } }, scan],
     [baseline(), { ...scan, endpoints: [endpoint, endpoint] }], [baseline(), { ...scan, sourceComplete: false }]]) {
@@ -249,11 +249,15 @@ function withFields(properties, required = [], contentType = form) {
 }
 const indexed = { 'str[0]': item, 'str[1]': item };
 
-test('历史表单数字下标和空下标均可表示数组，未声明必填时保持可选', () => {
+test('首次核对写入的表单下标在本地识别出数组后可离线比较，未声明必填时保持可选', async t => {
   const local = withFields({ str: list });
   for (const fields of [indexed, { 'str[]': item }, { 'str[]': list }, { 'str[7]': item }]) {
-    const saved = baseline(withFields(fields));
-    saved.confirmations[id].remoteVerified = true;
+    const rows = await inventory(t, op => {
+      op.requestBody.content[form].schema = withFields(fields).requestBody.schema;
+    });
+    const saved = { confirmations: reconcile({ confirmations: {}, attempts: {} }, rows, scan) };
+    assert.equal(saved.confirmations[id].remoteVerified, true);
+    assert.deepEqual(saved.confirmations[id].contract.requestBody, fingerprintEndpoint(withFields(fields)).contract.requestBody);
     const copy = structuredClone(saved);
     const row = project({ baseline: saved, currentScan: [local] }).byId.get(id);
     assert.equal(row.state, 'synced');

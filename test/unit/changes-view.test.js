@@ -13,6 +13,7 @@ const route = (path, fields = {}) => ({
 const selection = ({ id, version, kind }) => ({ id, version, kind });
 function addConfirmation(state, synced = route('/synced')) {
   state.scan.endpoints.push(synced);
+  state.baseline.meta.hasPublished = true;
   state.baseline.confirmations[synced.id] = snapshot(synced);
 }
 function fixture(endpoints, old = []) {
@@ -85,7 +86,7 @@ test('请求解析不完整时保留已读字段，不将分页、约束或请�
   assert.equal(preview.remoteUnverified, undefined);
 });
 
-test('响应未知仍列出可核实的请求变化，旧版待确认记录不推断字段删除', () => {
+test('响应未知仍列出可核实的请求变化，缺少完整度时不推断字段删除', () => {
   const old = route('/export', { responses: [{ status: '200', schema: { type: 'string' } }] });
   const now = route(old.path, { confidence: 'uncertain', reviewable: true, notes: ['请核对下载格式'],
     params: [{ in: 'query', name: 'start_time', schema: { type: 'string' } }],
@@ -167,6 +168,7 @@ test('未发布和已同步仅计入顶部，隐藏行的状态更新仍刷新�
   assert.equal(first.counts.pending, 2);
   assert.equal(first.allCount, 0);
   assert.equal(first.total, 0);
+  state.baseline.meta.hasPublished = true;
   state.baseline.confirmations[initial[0].id] = snapshot(initial[0]);
   const next = listView(buildView(state), { knownVersion: first.version });
   assert.notEqual(next.version, first.version);
@@ -215,12 +217,11 @@ test('核对上传时只用本次匹配的远端差异，未尝试、导出不�
   const now = route('/upload');
   const state = fixture([now]);
   const { fingerprint } = snapshot(now);
-  const attempt = { operationId: 'current', fingerprint, code: 'REVIEW_REQUIRED' };
-  state.baseline.attempts[now.id] = attempt;
   const detail = () => buildView(state).details.get(now.id);
   assert.equal(detail().issue, undefined);
   assert.equal(detail().lastFailure, null);
-  attempt.code = 'UNCONFIRMED_BATCH';
+  const attempt = { operationId: 'current', fingerprint, code: 'UNCONFIRMED_BATCH' };
+  state.baseline.attempts[now.id] = attempt;
   for (const issue of ['checkLocal', 'checkIncomplete', 'checkAbsent', 'checkParams', 'checkResponse', 'checkText']) {
     const check = { ...attempt, issue };
     state.issues = new Map([[now.id, check]]);
@@ -239,6 +240,7 @@ test('识别疑似迁移、删除和不确定接口，范围或完整性变化�
   const maybe = route('/maybe', { confidence: 'uncertain' });
   const state = fixture([moved, maybe], [route('/old')]);
   assert.deepEqual(buildView(state).items.map((item) => item.kind), ['uncertain']);
+  state.baseline.meta.hasPublished = true;
   state.baseline.confirmations['GET /old'] = snapshot(route('/old'));
   const view = buildView(state);
   const [uncertain, added, removed] = view.items;

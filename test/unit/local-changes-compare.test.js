@@ -168,6 +168,7 @@ test('既有确认、远端观测及其他版本成功都不能清除本地变�
   assert.equal(changed.pending[id].kind, 'localModified');
   const next = { confirmedAt: '2026-12-21T13:00:00.000Z' };
   for (const evidence of [receipt(a, next), receipt(b, { ...next, observedRemote: true, remoteVerified: true }),
+    receipt(b, { confirmedAt: undefined, operationId: 'no-receipt' }),
     receipt(b, { ...next, remoteMissing: true }), receipt(b, { ...next, contract: fingerprintEndpoint(c).contract })]) {
     assert.deepEqual(compareLocal(restore(changed), [b], evidence).pending, changed.pending);
   }

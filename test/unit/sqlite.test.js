@@ -38,9 +38,24 @@ test('缺库时读取不建目录；各类状态只使用同一数据库，事�
   assert.deepEqual(await readdir(dirname(databasePath(home))), ['state.sqlite']);
   const db = new DatabaseSync(databasePath(home), { readOnly: true });
   try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table'").get().n, 14);
   } finally { db.close(); }
+});
+
+test('不同版本的插件数据库拒绝读写，不进行迁移或重置', async t => {
+  const home = await temporary(t);
+  withStore(home, true, s => s.put('baselines', 'project', 'preserve'));
+  const path = databasePath(home);
+  for (const version of [1, 3]) {
+    const db = new DatabaseSync(path);
+    try { db.exec(`PRAGMA user_version = ${version}`); } finally { db.close(); }
+    const before = await readFile(path);
+    assert.throws(() => withStore(home, false, s => s.list('baselines')), /无法识别/);
+    assert.throws(() => withStore(home, true, s => s.remove('baselines', 'project')), /无法识别/);
+    assert.deepEqual(await readFile(path), before);
+  }
 });
 
 test('不接管其他 SQLite 数据库，不接受数据库或日志的硬链接', async t => {

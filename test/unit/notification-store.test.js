@@ -11,7 +11,7 @@ const hash = (i) => i.toString(16).padStart(64, '0');
 const key = hash(42);
 function sample(i = 1) {
   return {
-    version: 1, sessionKey: hash(10), scopeKey: hash(20), lastSignature: hash(i),
+    version: 1, sessionKey: hash(10), scopeKey: hash(20), covered: [], queued: '',
     lastSummary: { added: i, modified: 2, removed: 0, failed: 1 },
     lastNotifiedAt: 1000, cooldownUntil: 46000, tokens: [hash(i)], unread: true,
   };
@@ -43,7 +43,7 @@ test('notification state survives restart with only whitelisted hashes, counters
     assert.equal((await stat(file)).mode & 0o777, 0o600);
     assert.equal((await stat(dir)).mode & 0o777, 0o700);
   }
-  const reset = { ...sample(0), lastSignature: null, lastNotifiedAt: 0, cooldownUntil: 0, tokens: [], unread: false };
+  const reset = { ...sample(0), lastNotifiedAt: 0, cooldownUntil: 0, tokens: [], unread: false };
   await store.write(key, reset);
   assert.deepEqual(await store.read(key), reset);
 });
@@ -70,7 +70,8 @@ test('invalid notification identities and fields cannot replace the last valid s
   await store.write(key, full);
   assert.deepEqual(await store.read(key), full);
   for (const patch of [
-    { version: 2 }, { scopeKey: 'scope' }, { sessionKey: 'session' }, { lastSignature: 'raw content' },
+    { version: 2 }, { scopeKey: 'scope' }, { sessionKey: 'session' },
+    { covered: undefined }, { queued: undefined }, { unread: false, queued: '1' },
     { lastSummary: { ...sample().lastSummary, added: -1 } }, { lastSummary: {} }, { lastNotifiedAt: 1.5 },
     { cooldownUntil: Number.MAX_SAFE_INTEGER + 1 }, { unread: 1 }, { tokens: ['GET /private'] },
     { tokens: [hash(1), , hash(2)] }, { tokens: [...full.tokens, hash(10_000)] },
@@ -87,12 +88,12 @@ test('回执只存分类数和摘要，最大重叠集合仍在 1 MiB 上限内'
   await store.write(key, full);
   assert.ok(Buffer.byteLength(get().value) < 1024 * 1024);
   assert.deepEqual(await store.read(key), full);
-  const queued = { ...full, queued: '1'.repeat(20_000), lastSignature: null };
+  const queued = { ...full, queued: '1'.repeat(20_000) };
   await store.write(key, queued);
   assert.ok(Buffer.byteLength(get().value) < 1024 * 1024);
   assert.deepEqual(await store.read(key), queued);
   for (const invalid of ['1', '00', '1x', null, [1, 0], '011']) {
-    await assert.rejects(store.write(key, { ...sample(), lastSignature: null, covered: [covered[0]], queued: invalid }), TypeError);
+    await assert.rejects(store.write(key, { ...sample(), covered: [covered[0]], queued: invalid }), TypeError);
   }
   assert.deepEqual(await store.read(key), queued);
   await store.write(key, full);
@@ -119,6 +120,7 @@ test('read-only notification records still restore cooldown state', async (t) =>
 test('corrupt, oversized and malformed records are cache misses and can be replaced', async (t) => {
   const { home, get, store } = await fixture(t);
   for (const data of [Buffer.from([0xff]), '{', 'null', JSON.stringify({ ...sample(), tokens: ['project path'] }),
+    JSON.stringify({ ...sample(), queued: undefined }), JSON.stringify({ ...sample(), covered: undefined }),
     JSON.stringify({ ...sample(), version: 2 }), JSON.stringify(sample()) + ' '.repeat(1024 * 1024)]) {
     const revision = withStore(home, true, (db) => db.put('notifications', key, data));
     assert.equal(await store.read(key), null);

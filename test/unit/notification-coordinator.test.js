@@ -162,19 +162,34 @@ test('冷却中日常与本地切换不丢待发资格，打开后不再补发',
   assert.equal((await api.poll('a')).claim, undefined);
 });
 
-test('旧版冷却回执缺少逐项标志时，同版合并仍按原时间领取一次', async t => {
+test('冷却中重启并合并重叠项，未投递项仍按原时间领取一次', async t => {
   const api = fixture(t);
   await api.observe('a', facts(added));
   assert.ok((await api.poll('a')).claim);
   await api.observe('a', facts(added, modified));
-  const [record] = api.records.values();
-  delete record.queued;
+  api.advance(30000);
   api.reboot();
   await api.observe('a', mergeNoticeFacts(facts(added, modified), [{ id: modified.id, kind: 'localModified', signature: 'same' }]));
+  api.advance(14999);
   assert.equal((await api.poll('a')).claim, undefined);
-  api.advance(45000);
+  api.advance(1);
   assert.ok((await api.poll('a')).claim);
   assert.equal((await api.poll('a')).claim, undefined);
+});
+
+test('冷却中关闭桌面通知会取消待发而保留未读，重启再启用不补发', async t => {
+  const api = fixture(t);
+  await api.observe('a', facts(added));
+  assert.ok((await api.poll('a')).claim);
+  const both = facts(added, modified);
+  await api.observe('a', both);
+  await api.observe('a', both, { askOnChange: false });
+  api.reboot();
+  api.advance(45000);
+  await api.observe('b', both);
+  const status = await api.poll('b');
+  assert.equal(status.unread, true);
+  assert.equal(status.claim, undefined);
 });
 
 test('桌面通知异步报错时保留角标，断开超过两个心跳后能力过期', async (t) => {
@@ -257,15 +272,12 @@ test('同一操作从本地转为日常、忽略后再只剩本地均不重报�
   assert.ok((await api.poll('a')).claim);
 });
 
-test('旧回执保留已读及冷却，诊断语义变更合并一次，旧点击不能处理新版', async t => {
+test('重启保留已读及冷却，诊断语义变更合并一次，旧点击不能处理新版', async t => {
   const api = fixture(t);
   const daily = facts(added);
   await api.observe('a', daily);
   const first = await api.poll('a');
   await api.request('noticeOpen', first.route);
-  const [old] = api.records.values();
-  assert.equal(old.version, 1);
-  assert.equal(old.lastSummary.reviewRequired, undefined);
   api.reboot();
   await api.observe('a', daily);
   assert.equal((await api.poll('a')).unread, false);
@@ -290,7 +302,7 @@ test('旧回执保留已读及冷却，诊断语义变更合并一次，旧点�
 test('重复稳定扫描撞上回执写盘时不丢掉唯一的桌面领取资格', async t => {
   const saving = Promise.withResolvers(), release = Promise.withResolvers();
   const store = { async read() { return null; }, async write(key, record) {
-    if (!record.lastSignature) return;
+    if (record.queued) return;
     saving.resolve();
     await release.promise;
   } };

@@ -23,7 +23,7 @@ function ledger(item = endpoint) {
   return baseline;
 }
 
-test('确认记录兼容旧格式并校验远端缺失标记和目录长度', async (t) => {
+test('确认记录仅在远端缺失或有目录时写入对应字段，并校验标记和目录长度', async (t) => {
   const storageHome = await realpath(await mkdtemp(join(tmpdir(), 'apifox-missing-')));
   t.after(() => rm(storageHome, { recursive: true, force: true }));
   const baseline = ledger();

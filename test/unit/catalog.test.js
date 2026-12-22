@@ -24,6 +24,7 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   const b = route('/b', { controller: 'Books', tags: ['图书'] });
   const gone = route('/gone');
   const state = fixture([a, b]);
+  state.baseline.meta.hasPublished = true;
   state.baseline.confirmations[gone.id] = snapshot(gone);
   const view = buildView(state);
   const options = { methods: ['post'], states: ['added'], controller: '用户controller', tag: 'demo' };
@@ -181,6 +182,7 @@ test('接口库列表仅供阅读，首次项可显式选择，未知结果继�
   const state = fixture(endpoints);
   const { meta, confirmations, attempts, ignores } = state.baseline;
   meta.initialIds = [first.id];
+  meta.hasPublished = true;
   confirmations[synced.id] = { ...snapshot(synced), confirmedAt: when };
   attempts[unknown.id] = { code: 'UNCONFIRMED_BATCH', at: when, fingerprint: 'previous' };
   attempts[ledger.id] = { code: 'LEDGER_WRITE_FAILED', at: when, fingerprint: 'previous' };
@@ -208,13 +210,13 @@ test('接口库列表仅供阅读，首次项可显式选择，未知结果继�
   for (const { id, kind } of result.items) assert.ok(listView(view, { kind }).items.some((row) => row.id === id));
 });
 
-test('历史确认带授权头时离线比较不误报，不掩盖真正的请求头变化，也不改写历史', () => {
+test('全局授权头不写入快照，业务请求头变化仍可见，忽略使用原始删除指纹', () => {
   const item = route('/developer/resource/compile', { params: [] }, 'POST');
   const state = fixture([item]);
+  state.baseline.meta.hasPublished = true;
   const auth = { in: 'header', name: 'authorization', required: true, schema: { type: 'string' } };
-  const old = snapshot(item);
-  old.contract.params.push(auth);
-  old.fingerprint = '1234abcd';
+  const old = snapshot({ ...item, params: [auth] });
+  assert.deepEqual(old.contract.params, []);
   state.baseline.confirmations[item.id] = { ...old, confirmedAt: when };
   const saved = structuredClone(state.baseline);
   const same = buildView(state);
@@ -227,7 +229,7 @@ test('历史确认带授权头时离线比较不误报，不掩盖真正的请�
   assert.doesNotMatch(JSON.stringify([changed.reasons, changed.details]), /authorization/i);
   assert.deepEqual(state.baseline, saved);
   state.scan.endpoints = [];
-  state.baseline.ignores[item.id] = { fingerprint: 'removed:1234abcd', ignoredAt: when };
+  state.baseline.ignores[item.id] = { fingerprint: `removed:${old.fingerprint}`, ignoredAt: when };
   assert.equal(buildView(state).byId.get(item.id).kind, 'ignored');
 });
 

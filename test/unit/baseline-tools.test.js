@@ -46,6 +46,7 @@ async function fixture(t, framework, { staticOnly = false } = {}) {
         for (const [id, { fingerprint, contract }] of Object.entries(baseline.endpoints)) {
           baseline.confirmations[id] = { fingerprint, contract, confirmedAt: baseline.createdAt };
         }
+        baseline.meta.hasPublished = true;
         await save(baseline);
       });
     },
@@ -282,6 +283,7 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
       const { fingerprint, contract } = baseline.endpoints[id];
       baseline.confirmations[id] = { fingerprint, contract, confirmedAt: baseline.createdAt };
     }
+    baseline.meta.hasPublished = true;
     baseline.attempts[failed] = { fingerprint: baseline.endpoints[failed].fingerprint, at: baseline.createdAt, code: 'REMOTE_ERROR' };
     await save(baseline);
     return { confirmed, failed, ignored };
@@ -290,6 +292,7 @@ test('重建观测保留确认与失败，已确认接口发生变化只走日�
   await project.baseline({ action: 'reset' });
   const { baseline } = await readBaseline(identity, opts);
   assert.equal(baseline.meta.initialized, false);
+  assert.equal(baseline.meta.hasPublished, true);
   assert.deepEqual(baseline.endpoints, {});
   assert.equal(Object.keys(baseline.confirmations).length, 3);
   assert.ok(baseline.ignores[ids.ignored]);

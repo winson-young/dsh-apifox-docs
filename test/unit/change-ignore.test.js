@@ -19,6 +19,7 @@ async function fixture(t) {
   t.after(() => rm(storageHome, { recursive: true, force: true }));
   const identity = { key: 'ignore', mode: 'path', projectRoot: storageHome };
   const initial = createBaseline(identity);
+  initial.meta.hasPublished = true;
   initial.endpoints[removed.id] = snapshot(removed);
   const { fingerprint, contract } = initial.endpoints[removed.id];
   initial.confirmations[removed.id] = { fingerprint, contract, confirmedAt: initial.createdAt };
