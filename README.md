@@ -89,6 +89,8 @@ dsh plugin --profile web add dsh-apifox-docs
 2. 勾选要发布的接口，或点 **勾选本页安全项**。同一路径只能选一个方法，可在 **勾选方法** 中改选。
 3. 核对跨页已选数量，点 **预览同步**，检查目标项目、目录和明细，再点 **确认同步**。
 
+工作台、同步历史和首次发布预览支持直接点页码，也可以在 **跳至** 输入页码后按回车。默认每页 20 条，可选 10、20、50 或 100 条。更改筛选或每页条数会回到第一页。
+
 > 筛选、翻页或重新打开同一工作台时，会保留仍有效的手动勾选。接口版本变化后需重新勾选。暂时不发的接口可忽略，定义再次变化时会重新提示。
 
 **本地已移除**的路径不会随上传删除。核实接口已下线后，需单独预览远端删除、核对唯一 ID 并确认。删除无法撤销；忽略只影响本地。
@@ -164,7 +166,7 @@ dsh plugin --profile web add dsh-apifox-docs
 | `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 重置同步基线的观测（不清除独立的本地变化记录），下次完整扫描时重建。 |
 | `apifox_docs_watch` | `status` 查看进度，`check` 请求检查，`stop` 暂停当前会话。 |
 | `apifox_docs_sync` | 每条路径传一个方法的 ID。先用 `dryRun: true` 离线校验。 |
-| `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`verify` 只核对本地记录，不会重发。 |
+| `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`list` 可传 `offset`（从 0 开始）与 `limit` 直达指定页，或用 `cursor` 继续翻页，两种方式不可混用。`verify` 只核对本地记录，不会重发。 |
 | `apifox_docs_report` | 传 `key` 分段读取本地报告，后续用 `offset` 续读。 |
 
 `apifox_docs_local_changes` 的 `list` 和 `detail` 只读，不推进观测。`list` 可按关键词 `query`、大写请求方法 `method`、本地状态 `kind` 和解析问题 `issue` 筛选，例如 `{"method":"POST","issue":"responseUnknown"}`。翻页保留相同筛选，将 `nextOffset` 传给 `offset`，列表顶层 `version` 传给 `expectedVersion`。版本过期时重新列出并核对条目；详情截断时在面板查看。

@@ -1131,16 +1131,42 @@ test('上千条待选路径按页展示，搜索和翻页只影响可见行，�
   assert.ok(button(field(preview, 'footer'), 'Confirm upload'));
   assert.ok(hasText(preview, '1200 operations to upload'));
   assert.equal(find(preview, node => node.type === 'details' && hasText(node, 'Upload one method per path')).props.open, false);
-  assert.equal(method(paths[8]), undefined);
+  const pager = () => {
+    const element = find(panel.view(), node => node.type?.name === 'Pager');
+    return element.type(element.props);
+  };
+  assert.equal(method(paths[20]), undefined);
   assert.equal(method(paths.at(-1)), undefined);
+  assert.equal(button(pager(), 'Page 1').props['aria-current'], 'page');
+  assert.equal(button(pager(), 'Previous').props.disabled, true);
+  assert.equal(button(pager(), 'Page 6'), undefined);
   select(paths[0]);
-  button(panel.view(), 'Next').props.onClick();
+  button(pager(), 'Page 60').props.onClick();
+  assert.equal(button(pager(), 'Next').props.disabled, true);
+  assert.ok(method(paths.at(-1)));
+  const jump = field(pager(), 'input').props.onKeyDown;
+  let error;
+  const input = { setCustomValidity(value) { error = value; }, reportValidity() { assert.ok(error); } };
+  for (const value of ['0', '61', '-1', '1.5', '1e1', '', '40']) {
+    input.value = value;
+    jump({ key: 'Enter', currentTarget: input, preventDefault() {}, stopPropagation() {} });
+    assert.equal(Boolean(error), value !== '40');
+  }
+  assert.equal(button(pager(), 'Page 40').props['aria-current'], 'page');
+  assert.ok(button(pager(), 'Page 1') && button(pager(), 'Page 60'));
   assert.equal(method(paths[0]), undefined);
-  select(paths[8]);
+  select(paths[780]);
+  const size = field(pager(), 'select');
+  assert.deepEqual(size.children.map(option => option.props.value), [10, 20, 50, 100]);
+  size.props.onChange({ target: { value: '100' } });
+  assert.ok(method(paths[99]));
+  assert.equal(method(paths[100]), undefined);
+  button(pager(), 'Next').props.onClick();
+  assert.ok(method(paths[100]));
   search('/API/ITEMS/1199');
   select(paths[1199]);
   assert.equal(button(panel.view(), 'Confirm upload'), undefined);
-  assert.equal(button(panel.view(), 'Next'), undefined);
+  assert.equal(button(pager(), 'Next'), undefined);
   search('not-found');
   assert.ok(hasText(panel.view(), 'No matching paths.'));
   button(panel.view(), 'Clear search').props.onClick();
@@ -1149,7 +1175,7 @@ test('上千条待选路径按页展示，搜索和翻页只影响可见行，�
   button(panel.view(), 'Refresh preview').props.onClick();
   await setImmediate();
   const draft = panel.calls.at(-1)[1].choices;
-  assert.deepEqual([...draft], paths.map((path, i) => ([0, 8, 1199].includes(i) ? 'GET ' : 'POST ') + path));
+  assert.deepEqual([...draft], paths.map((path, i) => ([0, 780, 1199].includes(i) ? 'GET ' : 'POST ') + path));
   assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
   button(panel.view(), 'Confirm upload').props.onClick();
   await setImmediate();

@@ -9,6 +9,17 @@ function tool(localRequest) {
   return registered.get('apifox_docs_local_changes');
 }
 
+test('历史工具传递目标页偏移和每页条数，仍支持后续游标', async () => {
+  const registered = new Map();
+  const ctx = { tools: { register: (item) => registered.set(item.name, item) } };
+  const historyRequest = (method, args) => ({ method, args });
+  registerTools(ctx, null, null, null, null, null, assert.fail, assert.fail, { historyRequest });
+  const history = registered.get('apifox_docs_history');
+  for (const args of [{ action: 'list', offset: 780, limit: 20 }, { action: 'list', cursor: 'next' }]) {
+    assert.deepEqual(await history.execute(args, {}), { method: 'historyList', args });
+  }
+});
+
 const row = { id: 'GET /keys', version: 'a'.repeat(64) };
 const version = 'b'.repeat(64);
 

@@ -43,7 +43,8 @@ test('接口库支持条件交集、中文、大小写和控制字符，计数�
   assert.equal(catalog(view, { states: ['removed'] }).items[0].id, gone.id);
   assert.equal(catalog(view, { query: '🐈'.repeat(200) }).total, 0);
   for (const args of [{ page: 2 }, { expectedRevision: 'stale' }, { view: 'all' },
-    { query: 'x'.repeat(201) }, { sort: 'bogus' }, { limit: 0 }, { limit: 51 },
+    { query: 'x'.repeat(201) }, { sort: 'bogus' }, { limit: 0 }, { limit: 101 }, { limit: 1.5 },
+    { offset: -1 }, { offset: null }, { offset: '0' }, { offset: 1.5 }, { offset: Number.MAX_SAFE_INTEGER + 1 },
     { cursor: '[' }, { states: ['none'] }, { methods: 'GET' }, { controller: [] }, { tag: {} }]) {
     assert.throws(() => catalog(view, args), { code: 'INVALID_TARGET' });
   }
@@ -137,6 +138,11 @@ test('300 个方法合为 150 个路径，三种排序均整组翻页，跨页�
       cursor = page.nextCursor;
     } while (cursor);
     assert.equal(new Set(ids).size, 300);
+    const last = catalog(view, { sort, offset: 100, limit: 100, expectedVersion: view.version });
+    assert.equal(last.total, 150);
+    assert.equal(last.nextCursor, null);
+    assert.deepEqual(last.items.flatMap((item) => [item.id, item.variants[0].id]), ids.slice(200));
+    assert.deepEqual(catalog(view, { sort, offset: 150 }).items, []);
     if (sort === 'path') assert.deepEqual(ids.slice(0, 2), [b.id, a.id]);
     if (sort === 'updated') assert.equal(ids[0], a.id);
     if (sort === 'state') assert.deepEqual(ids.slice(0, 2), [b.id, a.id]);
@@ -146,12 +152,15 @@ test('300 个方法合为 150 个路径，三种排序均整组翻页，跨页�
   assert.ok(safeSelection.every(({ id }) => id.startsWith('POST ')));
   const selected = [safeSelection[0], safeSelection.at(-1)];
   assert.equal(catalog(view, { cursor, selected }).validSelected.length, 2);
+  assert.throws(() => catalog(view, { cursor, offset: 0 }), { code: 'INVALID_TARGET' });
+  assert.equal(catalog(view, { offset: 100, selected }).validSelected.length, 2);
   for (const args of [{ scopeKey: 'other' }, { cursor, query: 'new' }, { cursor, sort: 'state' }]) {
     assert.throws(() => catalog(view, args), { code: 'PLAN_CHANGED' });
   }
   endpoints.find((item) => item.id === selected[1].id).summary = 'changed';
   const updated = buildView(state);
   assert.throws(() => catalog(updated, { cursor }), { code: 'PLAN_CHANGED' });
+  assert.throws(() => catalog(updated, { offset: 100, expectedVersion: view.version }), { code: 'PLAN_CHANGED' });
   assert.deepEqual(catalog(updated, { selected }).validSelected.map((item) => item.id), [selected[0].id]);
 });
 

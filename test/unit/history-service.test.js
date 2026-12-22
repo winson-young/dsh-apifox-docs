@@ -46,6 +46,35 @@ test('相同时间的记录按编号稳定翻页，筛选统计与逐项结果�
   assert.equal(totals.uncertainItems, 1);
 });
 
+test('历史偏移直达以筛选后的会话记录为准，汇总取同一快照并可续用游标', async (t) => {
+  const { history, query } = await fixture(t);
+  for (const result of ['success', 'failed', 'success', 'success', 'success']) {
+    const op = await history.begin(input);
+    await op.finish({ items: [{ endpointId, result }] });
+  }
+  const other = await history.begin({ ...input, sessionId: 'another' });
+  await other.finish({ items: [{ endpointId, result: 'success' }] });
+  const filters = { kind: ['sync'], status: ['success'] };
+  const all = await query('historyList', filters);
+  assert.equal(all.total, 4);
+  assert.equal(all.totals, undefined);
+  const jump = await query('historyList', { ...filters, offset: 2, limit: 1 });
+  assert.equal(jump.total, 4);
+  assert.deepEqual(jump.rows, all.rows.slice(2, 3));
+  assert.deepEqual(jump.totals, { operations: 4, succeededItems: 4, failedItems: 0, uncertainItems: 0 });
+  const last = await query('historyList', { ...filters, cursor: jump.nextCursor, limit: 1 });
+  assert.deepEqual(last.rows, all.rows.slice(3));
+  assert.equal(last.nextCursor, null);
+  const end = await query('historyList', { ...filters, offset: 4, limit: 100 });
+  assert.deepEqual(end.rows, []);
+  assert.equal(end.nextCursor, null);
+  for (const offset of [-1, 0.5, null, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal((await query('historyList', { offset })).code, 'INVALID_TARGET');
+  }
+  assert.equal((await query('historyList', { offset: 0, cursor: jump.nextCursor })).code, 'INVALID_TARGET');
+  assert.equal((await query('historyList', { offset: 1, limit: 101 })).code, 'INVALID_TARGET');
+});
+
 test('核实只采信相同操作编号与指纹，保留原始结果且不改基线', async (t) => {
   const { history, identity, query, storageHome } = await fixture(t);
   for (const expected of ['confirmed', 'failed']) {

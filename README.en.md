@@ -83,6 +83,8 @@ Saving a source file triggers a local check of routes, parameters, validation ru
 2. Choose individual endpoints or click **Select safe on page**. Use **Selected method** to switch methods. Only one method per path can be selected.
 3. Check the count across pages, click **Preview sync**, review the destination, folders and endpoints, then click **Confirm sync**.
 
+In the workbench, sync history and first-publish preview, click a page number or enter one in **Go to** and press Enter. Choose 10, 20 (default), 50 or 100 items per page. Changing a filter or page size returns to the first page.
+
 > Filtering, changing pages or reopening the same workbench preserves your valid selections. Select an endpoint again if its version changes. You can ignore an endpoint until its definition changes again.
 
 **Locally removed paths** are not deleted by an upload. Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. Ignoring a removal only affects local records.
@@ -150,7 +152,7 @@ Try asking DSH to scan the current PHP project and save an OpenAPI preview of th
 | `apifox_docs_baseline` | Use `show`, `ignore` or `unignore`. `reset` resets sync baseline observations for the next complete scan, not the separate local change records. |
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
 | `apifox_docs_sync` | Pass one method ID per path. Validate offline with `dryRun: true`. |
-| `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. `verify` checks local records only and never resends an upload. |
+| `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. For `list`, use a zero-based `offset` with `limit` for direct access or `cursor` to continue, never both. `verify` checks local records only and never resends an upload. |
 | `apifox_docs_report` | Read a local report in chunks by `key`. Pass `offset` to continue. |
 
 `apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. To filter `list`, use `query`, `method`, `kind` and `issue` for search text, uppercase HTTP method, local status and parsing issue, e.g. `{"method":"POST","issue":"responseUnknown"}`. Keep the same filters on the next page, passing `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload and check the item again. Open the panel for truncated details.

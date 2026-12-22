@@ -22,16 +22,49 @@ function setup(responses = {}) {
   return { model, calls, get view() { return state; } };
 }
 
-test('history filters, paging and refresh retain the session, scope and binding, without carrying stale cursors', async () => {
-  const app = setup();
+test('history jumps in one request, keeping the binding and resetting to page one on size, filters and refresh', async () => {
+  const app = setup({ historyList: () => ({ ok: true, rows: [op], total: 253, warning: 'HISTORY_WRITE_FAILED', corrupt: true }) });
   await app.model.list({ status: 'partial', kind: 'delete' });
   assert.equal(app.view.corrupt, true);
   assert.equal(app.view.warning, 'HISTORY_WRITE_FAILED');
-  assert.equal(app.view.total, 21);
-  await app.model.list({ cursors: [app.view.nextCursor] });
-  assert.deepEqual(app.calls[1], { method: 'historyList', ...target, status: ['partial'], kind: ['delete'], cursor: 'next' });
+  assert.equal(app.view.total, 253);
+  const args = { method: 'historyList', ...target, status: ['partial'], kind: ['delete'] };
+  assert.deepEqual(app.calls[0], { ...args, offset: 0, limit: 20 });
+  await app.model.list({ page: 13 });
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.view.page, 13);
+  assert.deepEqual(app.calls[1], { ...args, offset: 240, limit: 20 });
+  for (const size of [10, 50, 100, 20]) {
+    await app.model.list({ page: app.view.page, size });
+    assert.equal(app.view.page, 1);
+    assert.deepEqual(app.calls.at(-1), { ...args, offset: 0, limit: size });
+    await app.model.list({ page: 3, size });
+    assert.deepEqual(app.calls.at(-1), { ...args, offset: size * 2, limit: size });
+  }
   await app.model.list({ status: '' });
-  assert.deepEqual(app.calls[2], { method: 'historyList', ...target, status: [], kind: ['delete'] });
+  assert.deepEqual(app.calls.at(-1), { ...args, status: [], offset: 0, limit: 20 });
+  await app.model.list({ page: 2 });
+  await app.model.list();
+  assert.equal(app.view.page, 1);
+});
+
+test('failed page changes retain the displayed page, old size and filters; closing ignores late pages', async () => {
+  const late = Promise.withResolvers();
+  const app = setup({ historyList: ({ offset, limit }) => limit === 50 ? { ok: false, code: 'STORAGE_ERROR' }
+    : offset === 20 ? late.promise : { ok: true, rows: [op], total: 83 } });
+  await app.model.list({ kind: 'retry' });
+  await app.model.list({ page: 4 });
+  await app.model.list({ page: 1, size: 50 });
+  assert.equal(app.view.code, 'STORAGE_ERROR');
+  assert.equal(app.view.page, 4);
+  assert.equal(app.view.size, 20);
+  assert.equal(app.view.kind, 'retry');
+  const pending = app.model.list({ page: 2 });
+  const before = app.view;
+  app.model.dispose();
+  late.resolve({ ok: true, rows: [], total: 0 });
+  await pending;
+  assert.equal(app.view, before);
 });
 
 test('核对上传先请求当前绑定的远端复扫，离线不伪造成功，不重复提交', async () => {
@@ -168,31 +201,37 @@ test('closing the panel stops pagination and discards late results', async () =>
   assert.equal(app.view, before);
 });
 
-test('relative dates stay anchored across pages and all-page totals use the same filters without a cursor', async () => {
+test('relative dates and newest record stay anchored across direct jumps and detail returns; totals use the same read', async () => {
   const totals = { operations: 21, failedItems: 11, succeededItems: 18, uncertainItems: 0 };
-  const app = setup({ historySummarize: () => ({ ok: true, ...totals }) });
+  const to = new Date().toISOString();
+  const app = setup({ historyList: () => ({ ok: true, rows: [{ ...op, startedAt: to }], total: 21, totals }) });
   const start = Date.now();
   await app.model.list({ kind: 'sync', status: 'partial', range: 'week' });
   const from = app.view.from;
   const anchor = Date.parse(from) + 7 * 86400000;
   assert.ok(anchor >= start && anchor <= Date.now());
   const args = { ...target, kind: ['sync'], status: ['partial'], from };
-  assert.deepEqual(app.calls[0], { method: 'historyList', ...args });
-  assert.deepEqual(app.calls[1], { method: 'historySummarize', ...args });
+  assert.deepEqual(app.calls[0], { method: 'historyList', ...args, offset: 0, limit: 20 });
   assert.equal(app.view.totals.failedItems, 11);
-  await app.model.list({ cursors: [app.view.nextCursor] });
-  assert.deepEqual(app.calls[2], { method: 'historyList', ...args, cursor: 'next' });
-  assert.deepEqual(app.calls[3], app.calls[1]);
+  await app.model.list({ page: 2 });
+  assert.deepEqual(app.calls[1], { method: 'historyList', ...args, to, offset: 20, limit: 20 });
+  await app.model.detail(op.operationId);
+  await app.model.back();
+  assert.equal(app.view.page, 2);
+  assert.equal(app.calls.length, 3);
+  await app.model.list({ page: 1 });
+  assert.deepEqual(app.calls[3], { method: 'historyList', ...args, to, offset: 0, limit: 20 });
   await app.model.list({ kind: '', status: '', range: '' });
-  assert.deepEqual(app.calls[4], { method: 'historyList', ...target, kind: [], status: [] });
-  assert.equal(app.view.cursors.length, 0);
+  assert.deepEqual(app.calls[4], { method: 'historyList', ...target, kind: [], status: [], offset: 0, limit: 20 });
+  assert.equal(app.view.page, 1);
 });
 
 test('single-page totals need no second read, and completed operations refresh their list once', async () => {
   const running = { ...op, status: 'running', summary: { selected: 1, succeeded: 0, failed: 0, uncertain: 0 } };
   const done = { ...running, status: 'success', summary: { ...running.summary, succeeded: 1 } };
   let row = running;
-  const app = setup({ historyList: () => ({ ok: true, rows: [row], total: 1 }), historyDetail: () => ({ ok: true, operation: done }) });
+  const app = setup({ historyList: () => ({ ok: true, rows: [row], total: 1, totals: { operations: 1, succeededItems: row.summary.succeeded } }),
+    historyDetail: () => ({ ok: true, operation: done }) });
   await app.model.list();
   assert.equal(app.view.totals.succeededItems, 0);
   row = done;
@@ -204,9 +243,26 @@ test('single-page totals need no second read, and completed operations refresh t
   assert.deepEqual(app.calls.map(call => call.method), ['historyList', 'historyDetail', 'historyList', 'historyDetail']);
 });
 
+test('a completed operation can remove the last filtered page while its details are open', async () => {
+  let total = 81;
+  const app = setup({
+    historyList: ({ offset }) => ({ ok: true, rows: offset < total ? [{ ...op, status: 'running' }] : [], total }),
+    historyDetail: () => ({ ok: true, operation: { ...op, status: 'success' } }),
+  });
+  await app.model.list({ status: 'running' });
+  await app.model.list({ page: 5 });
+  await app.model.detail(op.operationId);
+  total = 80;
+  await app.model.back();
+  assert.deepEqual(app.calls.filter(call => call.method === 'historyList').map(call => call.offset), [0, 80, 80, 0]);
+  assert.equal(app.view.page, 1);
+  assert.equal(app.view.total, 80);
+  assert.equal(app.view.status, 'running');
+});
+
 test('unavailable or out-of-date totals never replace a matching page with misleading counts', async () => {
-  for (const summary of [{ ok: false, code: 'STORAGE_ERROR' }, { ok: true, operations: 22, failedItems: 1 }]) {
-    const app = setup({ historySummarize: () => summary });
+  for (const totals of [undefined, { operations: 22, failedItems: 1 }]) {
+    const app = setup({ historyList: () => ({ ok: true, rows: [op], total: 21, totals }) });
     await app.model.list();
     assert.equal(app.view.rows[0], op);
     assert.equal(app.view.total, 21);
@@ -218,18 +274,29 @@ test('unavailable or out-of-date totals never replace a matching page with misle
 test('endpoint search includes rows beyond the display limit and composes with the original result', () => {
   const items = Array.from({ length: 100 }, (_, i) => ({ endpointId: `GET /v1/items/${i}`, result: 'success' }));
   items.push({ endpointId: 'POST /商品', result: 'uncertain' });
-  const { filterItems } = entry.factory();
+  const { filterItems, itemPage } = entry.factory();
   assert.equal(filterItems(items, '  post /商品  ', 'uncertain')[0], items.at(-1));
   assert.equal(filterItems(items, '商品', 'success').length, 0);
   assert.equal(filterItems(items, 'items/99', '')[0], items[99]);
   assert.equal(filterItems(items, '', '').length, 101);
+  const end = itemPage(items, '', '', 6, 20);
+  assert.equal(end.total, 101);
+  assert.equal(end.rows[0], items.at(-1));
+  const filtered = itemPage(items, 'items', 'success', 2, 50);
+  assert.equal(filtered.total, 100);
+  assert.deepEqual(filtered.rows, items.slice(50, 100));
+  assert.equal(itemPage(items, '商品', 'uncertain', 6, 20).page, 1);
 });
 
 test('clear resets dates, summary and consent even when applied from a filtered page', async () => {
-  const app = setup({ historyClear: () => ({ ok: true }), historySummarize: () => ({ ok: true, operations: 21, failedItems: 3 }) });
+  const app = setup({ historyClear: () => ({ ok: true }),
+    historyList: () => ({ ok: true, rows: [op], total: 21, totals: { operations: 21, failedItems: 3 } }) });
   await app.model.list({ range: 'day', status: 'failed' });
+  await app.model.list({ page: 2 });
+  assert.equal(app.view.totals.failedItems, 3);
   app.model.confirm(true);
   await app.model.clear();
+  assert.equal(app.view.page, 1);
   assert.equal(app.view.status, '');
   assert.equal(app.view.range, '');
   assert.equal(app.view.from, null);

@@ -60,7 +60,7 @@ test('本地列表校验分页版本，旧详情不能覆盖新选择，查看�
   const model = entry.factory().localController({
     localList(args) {
       requests.push({ ...args });
-      return args.offset ? { ok: false, code: 'PLAN_CHANGED' } : { ok: true, items: [a, b], version: 'v1', nextOffset: 20 };
+      return args.offset ? { ok: false, code: 'PLAN_CHANGED' } : { ok: true, items: [a, b], version: 'v1', operations: 21 };
     },
     localDetail: ({ id }) => id === a.id ? wait.promise : { ok: true, ...b },
     localDismiss: () => requests.push('dismiss'),
@@ -73,7 +73,7 @@ test('本地列表校验分页版本，旧详情不能覆盖新选择，查看�
   assert.equal(view.detail.id, b.id);
   await model.detail(null);
   assert.equal(view.detail, null);
-  await model.list(view.next, view.version);
+  await model.list({ page: 2, expectedVersion: view.version });
   assert.equal(view.notice, 'pageReset');
   const first = { ...target, offset: 0, limit: 20 };
   assert.deepEqual(requests, [first, { ...first, offset: 20, expectedVersion: 'v1' }, first]);
@@ -441,18 +441,49 @@ test('按任务筛选：需处理按具体原因查询，已忽略仍能从全�
   assert.deepEqual(app.view.items, [rows[0]]);
 });
 
-test('本地搜索和翻页保持同一筛选，清空后不带旧游标', async () => {
+test('本地列表按方法数直达任意页，切换条数和筛选回首页，清空时保留条数', async () => {
   const calls = [];
+  let view;
   const model = entry.factory().localController({ localList(args) {
     calls.push({ ...args });
-    return { ok: true, items: [row('GET /keys')], version: 'v' };
-  } }, target, () => {});
+    return { ok: true, items: [row('GET /keys')], version: 'v', total: 60, operations: 120 };
+  } }, target, (state) => { view = state; });
   const filters = { query: 'keys', method: 'GET', kind: 'reviewRequired', issue: 'paramsUnknown' };
   await model.filter(filters);
-  await model.list(20, 'v');
+  await model.list({ page: 6, expectedVersion: view.version });
+  assert.equal(view.page, 6);
+  await model.list({ page: 6, size: 50, expectedVersion: view.version });
+  assert.equal(view.page, 1);
+  await model.list({ page: 3, expectedVersion: view.version });
+  await model.filter({ method: 'POST' });
+  assert.equal(view.page, 1);
   await model.filter();
   assert.deepEqual(calls, [{ ...target, ...filters, offset: 0, limit: 20 },
-    { ...target, ...filters, offset: 20, limit: 20, expectedVersion: 'v' }, { ...target, offset: 0, limit: 20 }]);
+    { ...target, ...filters, offset: 100, limit: 20, expectedVersion: 'v' },
+    { ...target, ...filters, offset: 0, limit: 50, expectedVersion: 'v' },
+    { ...target, ...filters, offset: 100, limit: 50, expectedVersion: 'v' },
+    { ...target, ...filters, method: 'POST', offset: 0, limit: 50 }, { ...target, offset: 0, limit: 50 }]);
+});
+
+test('本地列表末页处理最后一个方法后按当前条数退一页，不沿用处理前版本', async () => {
+  let view;
+  const calls = [];
+  const item = row('GET /last');
+  const model = entry.factory().localController({
+    localList(args) {
+      calls.push({ ...args });
+      return { ok: true, items: [item], version: 'v' };
+    },
+    localDetail: () => ({ ok: true, ...item }),
+    localDismiss: () => ({ ok: true }),
+  }, target, (state) => { view = state; }, () => {});
+  await model.list({ size: 10 });
+  await model.list({ page: 8, expectedVersion: view.version });
+  await model.detail(item);
+  await model.dismiss(view.detail);
+  assert.deepEqual(calls.at(-1), { ...target, offset: 60, limit: 10 });
+  assert.equal(view.page, 7);
+  assert.equal(view.notice, 'localHandled');
 });
 
 test('offline blocks network previews and commits but allows local ignore and restore', async () => {

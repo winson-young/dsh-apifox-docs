@@ -42,6 +42,18 @@ function setup(rows, overrides = {}, workspaceState) {
   return { model, data, calls, get view() { return state; } };
 }
 
+test('954 条路径从首页直达第 40 页和末页，各只请求一次', async () => {
+  const app = setup(Array.from({ length: 954 }, (_, i) => row(String(i).padStart(3, '0'))));
+  await app.model.onStatus('catalog');
+  await app.model.list({ page: 40 });
+  assert.equal(app.view.items[0].id, '780');
+  assert.equal(app.view.items.length, 20);
+  await app.model.list({ page: 48 });
+  assert.equal(app.view.items.length, 14);
+  assert.equal(app.view.items.at(-1).id, '953');
+  assert.deepEqual(app.calls.map(call => call.offset), [0, 780, 940]);
+});
+
 test('待同步默认不选，跨页手选后刷新只保留版本有效的选择，不追加新变化', async () => {
   const rows = Array.from({ length: 43 }, (_, i) => row(String(i).padStart(2, '0'), i % 2 ? 'added' : 'modified'));
   rows.push(...['unpublished', 'removed', 'failed', 'ignored', 'uncertain', 'synced'].map((kind) => row(kind, kind)));
@@ -56,14 +68,15 @@ test('待同步默认不选，跨页手选后刷新只保留版本有效的选�
   assert.equal(app.view.selection.size, 20);
   app.model.choose([app.view.items[0]], false);
   await app.model.list({ page: 2 });
-  assert.ok(app.calls.at(-1).cursor);
+  assert.equal(app.calls.at(-1).offset, 20);
+  assert.equal(app.calls.at(-1).expectedVersion, 'first');
   assert.equal(app.view.selection.size, 19);
   app.model.choose(pageItems(app.view), true);
   app.model.choose([app.view.items[0]], false);
   await app.model.list({ page: 3 });
   app.model.choose(pageItems(app.view), true);
   await app.model.list({ query: '42', methods: ['GET'] });
-  assert.equal(app.calls.at(-1).cursor, undefined);
+  assert.equal(app.calls.at(-1).offset, 0);
   assert.equal(app.view.selection.size, 41);
   app.data.version = 'second';
   app.data.items[3] = { ...rows[3], version: 'changed' };
@@ -142,28 +155,67 @@ test('reopen restores lightweight picks after validation, respects cancellations
   assert.equal(reset.view.query, '');
 });
 
-test('reopening a later page restores its cursor and never sends an offset', async () => {
+test('工作台直达远页只读取一次，恢复页码、条数和跨页手选，不依赖游标链', async () => {
   const memory = {};
-  const rows = Array.from({ length: 45 }, (_, i) => row(String(i).padStart(2, '0')));
+  const rows = Array.from({ length: 245 }, (_, i) => row(String(i).padStart(3, '0')));
   const first = setup(rows, {}, memory);
   await first.model.onStatus();
   first.model.choose([first.view.items[0]], true);
-  await first.model.list({ page: 2 });
-  await first.model.list({ page: 3 });
+  await first.model.list({ page: 8, size: 10 });
+  assert.equal(first.view.page, 1);
+  assert.equal(first.view.items.length, 10);
+  await first.model.list({ page: 25, size: 10 });
+  assert.equal(first.calls.length, 3);
+  assert.equal(first.calls.at(-1).offset, 240);
+  assert.equal(first.view.items.length, 5);
   first.model.choose([first.view.items[0]], true);
   first.model.dispose();
+  assert.ok(!('cursors' in memory.snapshot.filters));
   const next = setup(rows, {}, memory);
   await next.model.onStatus();
-  assert.equal(next.view.page, 3);
-  assert.equal(next.view.items[0].id, '40');
-  assert.deepEqual([...next.view.selection.keys()], ['00', '40']);
+  assert.equal(next.calls.length, 1);
+  assert.equal(next.calls[0].offset, 240);
+  assert.equal(next.calls[0].limit, 10);
+  assert.equal(next.calls[0].expectedVersion, 'first');
+  assert.equal(next.view.page, 25);
+  assert.equal(next.view.items[0].id, '240');
   await next.model.list({ page: 2 });
-  assert.equal(next.view.items[0].id, '20');
-  assert.deepEqual([...next.view.selection.keys()], ['00', '40']);
-  assert.ok(next.calls.every((call) => call.cursor && !('page' in call)));
+  assert.equal(next.view.items[0].id, '010');
+  await next.model.list({ size: 100 });
+  assert.equal(next.view.page, 1);
+  assert.equal(next.view.items.length, 100);
+  await next.model.list({ page: 3, size: 100 });
+  await next.model.list({ query: '24' });
+  assert.equal(next.view.page, 1);
+  assert.equal(next.calls.at(-1).limit, 100);
+  assert.equal(next.calls.at(-1).offset, 0);
+  assert.deepEqual([...next.view.selection.keys()], ['000', '240']);
+  assert.ok(next.calls.every((call) => !('cursor' in call) && !('page' in call)));
 });
 
-test('an obsolete cursor goes back to the first page with the same filters, without mixing rows', async () => {
+test('重开时目录版本改变则回首页，保留筛选及仍有效的勾选', async () => {
+  const memory = {};
+  const rows = Array.from({ length: 138 }, (_, i) => row(`books${i}`));
+  const first = setup(rows, {}, memory);
+  await first.model.onStatus('sync');
+  await first.model.list({ query: 'books', size: 50 });
+  first.model.choose([first.view.items[0]], true);
+  await first.model.list({ page: 3 });
+  const stale = first.view.items[0];
+  first.model.choose([stale], true);
+  first.model.dispose();
+  const next = setup(rows.map(item => item === stale ? { ...item, version: 'new' } : item), {}, memory);
+  next.data.version = 'second';
+  await next.model.onStatus('sync');
+  assert.deepEqual(next.calls.map(call => call.offset), [100, 0]);
+  assert.ok(next.calls.every(call => call.limit === 50 && call.query === 'books'));
+  assert.equal(next.view.notice, 'pageReset');
+  assert.equal(next.view.page, 1);
+  assert.deepEqual([...next.view.selection.keys()], ['books0']);
+  assert.deepEqual([...next.view.dropped], [stale.id]);
+});
+
+test('a changed version goes back to the first page with the same filters, without mixing rows', async () => {
   const app = setup(Array.from({ length: 43 }, (_, i) => ({ ...row(`test${i}`), tags: ['tag'], controller: 'Users' })));
   await app.model.list({ kind: 'catalog', states: ['added'], query: 'test', tag: 'tag', controller: 'Users', sort: 'path' });
   await app.model.list({ page: 2 });
@@ -175,7 +227,8 @@ test('an obsolete cursor goes back to the first page with the same filters, with
   assert.equal(app.calls.at(-1).tag, 'tag');
   assert.equal(app.calls.at(-1).controller, 'Users');
   assert.equal(app.calls.at(-1).query, 'test');
-  assert.equal(app.calls.at(-1).cursor, undefined);
+  assert.equal(app.calls.at(-1).offset, 0);
+  assert.equal(app.calls.at(-1).expectedVersion, undefined);
 });
 
 test('浏览目录不自动勾选，加入一个接口后不会一并预览其他安全建议', async () => {
