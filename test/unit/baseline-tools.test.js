@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { readBaseline, withBaseline } from '../../lib/baseline.js';
+import { databasePath, withStore } from '../../lib/sqlite.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
 import { inspectWatchDiff, readBaselineStatus, runBaseline, runDiff } from '../../lib/baseline-tools.js';
 import { resolvePreviewConfig } from '../../lib/config.js';
@@ -242,17 +243,22 @@ test('超过摘要限制时导出完整差异，JSON 摘要不超过 4 KiB', asy
   assert.ok(result.truncated);
   assert.ok(result.changes.length <= 50);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 4096);
-  assert.equal(JSON.parse(await readFile(result.file, 'utf8')).changes.length, 60);
+  assert.equal(result.report.database, databasePath(project.storageHome));
+  assert.match(result.report.key, /^diff:/);
+  const { value } = withStore(project.storageHome, false, db => db.get('reports', result.report.key));
+  assert.equal(Buffer.byteLength(value), result.report.bytes);
+  assert.equal(JSON.parse(value).changes.length, 60);
 });
 
-test('旧版基线阻止自动重建，显式重置后可建立当前版本', async (t) => {
+test('无法识别的基线记录阻止自动重建，显式重置后可建立当前版本', async (t) => {
   const project = await fixture(t, 'webman');
   const { baseline } = await project.diff();
-  const file = join(project.storageHome, '.dsh', 'apifox-docs', 'baselines', baseline.key + '.json');
-  const legacy = JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), version: 1 });
-  await writeFile(file, legacy);
+  const read = () => withStore(project.storageHome, false, db => db.get('baselines', baseline.key));
+  const invalid = JSON.stringify({ ...JSON.parse(read().value), version: -1 });
+  const revision = withStore(project.storageHome, true, db => db.put('baselines', baseline.key, invalid));
   assert.equal((await project.diff()).code, 'BASELINE_INVALID');
-  assert.equal(await readFile(file, 'utf8'), legacy);
+  assert.equal(read().revision, revision);
+  assert.equal(read().value, invalid);
   assert.equal((await project.baseline({ action: 'reset' })).ok, true);
   assert.equal((await project.status()).warning, undefined);
   const rebuilt = await project.diff();

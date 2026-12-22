@@ -1,6 +1,6 @@
 {
   "name": "dsh-apifox-docs",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "DeepSeek Harness plugin for scanning PHP APIs and syncing selected OpenAPI endpoints to Apifox.",
   "repository": {
     "type": "git",
@@ -47,6 +47,7 @@
   ],
   "license": "MIT",
   "engines": {
+    "node": "^22.13.0 || >=23.4.0",
     "dsh": "^0.3.0-rc.2"
   },
   "dsh": {

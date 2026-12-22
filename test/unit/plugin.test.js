@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
+import { databasePath } from '../../lib/sqlite.js';
 import { apply, Config } from '../../lib/index.js';
-import { describeConfig, resolveConfig, resolvePreviewConfig, resolveStoragePaths, resolveSyncConfig, resolveWatchConfig } from '../../lib/config.js';
+import { describeConfig, resolveConfig, resolvePreviewConfig, resolveSyncConfig, resolveWatchConfig } from '../../lib/config.js';
 import { TARGET_FIELDS } from '../../lib/project-identity.js';
 
 const host = () => {
@@ -20,7 +21,7 @@ test('配置默认值、路径和数组副本与文档一致', () => {
   assert.equal(config.overwriteBehavior, 'AUTO_MERGE');
   config.include.push('local/**');
   assert.equal(resolveConfig({}, {}).include.length, 4);
-  assert.equal(resolveStoragePaths('example').previewDir, join('example', '.dsh', 'apifox-docs', 'preview'));
+  assert.equal(databasePath('example'), resolve('example', '.dsh', 'apifox-docs', 'state.sqlite'));
 });
 
 test('全局配置仅投影已声明字段，目录目标字段不会被读取', () => {
@@ -57,7 +58,7 @@ test('运行状态读取当前配置，但未绑定会话不会使用旧全局�
 test('插件工具可注册，未配置时拒绝同步，且要求确认', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
-  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'sync', 'baseline', 'history', 'local_changes', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
+  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'report', 'sync', 'baseline', 'history', 'local_changes', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
   const sync = tools.get('apifox_docs_sync');
   const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
   assert.equal(result.ok, false);

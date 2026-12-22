@@ -574,7 +574,7 @@ test('folder choice precedes binding and switching folders never copies the old 
 });
 
 test('a damaged folder binding or invalid root is explained without offering to overwrite it', async () => {
-  for (const [code, message] of [['BINDING_CORRUPT', /目录绑定文件已损坏/], ['PROJECT_ROOT_INVALID', /项目目录不可用/]]) {
+  for (const [code, message] of [['BINDING_CORRUPT', /目录绑定记录已损坏/], ['PROJECT_ROOT_INVALID', /项目目录不可用/]]) {
     const { mount } = setup({ overview: () => snapshot(null, { ok: false, code,
       candidateId: code === 'BINDING_CORRUPT' ? 'one' : null }) }, {}, 'zh');
     const picker = mount('blocked');
@@ -754,6 +754,7 @@ test('check now gives immediate feedback, joins a scan once and keeps the last s
   assert.ok(hasText(panel.view(), '刚刚检查'));
   assert.equal(field(panel.view(), 'progress'), undefined);
   assert.ok(hasText(panel.view(), '首次发布 5'));
+  assert.ok(hasText(panel.view(), '本地未发布不代表远端没有文档。已有文档请先点「立即检查」。'));
   assert.equal(hasText(panel.view(), '上次结果可能已过期'), false);
   assert.equal(metric(panel.diagnostics(), 'pending'), 5);
 });
@@ -828,7 +829,7 @@ test('只有待确认项时可以直接进入需处理列表', async t => {
   assert.equal(opened.route.projectId, 11);
 });
 
-test('工作台默认进入本地，旧通知优先本地再按日常分类定位，后续刷新不跳转', async t => {
+test('工作台默认进入本地，日常通知优先本地再按日常分类定位，后续刷新不跳转', async t => {
   const route = { signature: 'notice' };
   const local = { ...ready, localChanges: { total: 1 } };
   const issues = { ...ready, counts: { ...initialCounts, unpublished: 0, failed: 1, issues: 1 } };

@@ -19,8 +19,8 @@ async function setup(t) {
   const identity = { key: 'a'.repeat(24), projectRoot: storageHome, branch: 'main' };
   const baseline = { meta: { initialized: true }, confirmations: {} };
   const writes = [];
-  const store = { read: storage.read, async write(key, record, valid) {
-    const ok = await storage.write(key, record, valid);
+  const store = { read: storage.read, async write(key, record, valid, previous) {
+    const ok = await storage.write(key, record, valid, previous);
     if (ok) writes.push(record);
     return ok;
   } };
@@ -168,7 +168,7 @@ test('拒绝无效筛选；搜索按 Unicode 字符限制为 200，不改动本�
   assert.equal(writes.length, 1);
 });
 
-test('后发扫描、切换分支或取消会使即将替换文件的结果失效；不同范围各自起算', async t => {
+test('后发扫描、切换分支或取消会使即将提交的结果失效；不同范围各自起算', async t => {
   const { open, session, writes, store, identity } = await setup(t);
   const service = open();
   const a = session(service);
@@ -260,28 +260,35 @@ test('覆盖不完整或写入失败保留最后可读记录，不允许处理�
   assert.equal(a.member.status.code, undefined);
 });
 
-test('解析器升级后保留旧待办而非把识别提升当作编辑，旧版本不能关闭新项', async t => {
-  const { open, session } = await setup(t);
+test('解析器升级只在完整扫描后静默重建起点，旧版本不能关闭新项或回写', async t => {
+  const { open, session, writes } = await setup(t);
   const old = session(open());
   await old.accept([endpoint('a')], 1);
   await old.accept([endpoint('b')], 2);
-  const prior = (await old.list()).items[0];
+  const before = await old.list();
+  const prior = before.items[0];
   old.close();
   const next = session(open(2));
+  await next.accept([], 3, { complete: false });
+  assert.equal(next.member.status.total, 0);
+  assert.equal((await next.list()).code, 'LOCAL_INCOMPLETE');
+  assert.equal(writes.length, 2);
   await next.accept([endpoint('newly-parsed'), endpoint('known', 'POST')], 3);
   const page = await next.list();
-  assert.equal(page.code, 'LOCAL_UPGRADED');
-  assert.equal(page.operations, 1);
-  assert.deepEqual(page.methods, ['GET']);
-  assert.deepEqual(await next.list({ method: 'GET', kind: 'localModified', query: '/files' }), page);
-  assert.ok(page.items[0].legacy);
+  assert.equal(page.code, undefined);
+  assert.equal(page.operations, 0);
+  assert.deepEqual(page.items, []);
+  assert.equal((await next.list({ expectedVersion: before.version })).code, 'PLAN_CHANGED');
   assert.equal((await next.dismiss(prior)).code, 'PLAN_CHANGED');
-  assert.equal((await next.dismiss(page.items[0])).ok, true);
-  assert.equal(next.member.status.code, undefined);
   await next.accept([endpoint('edit'), endpoint('known', 'POST')], 4);
   const row = (await next.list()).items[0];
   assert.equal(row.kind, 'localModified');
-  assert.ok(!row.legacy);
+  assert.equal((await next.dismiss(prior)).code, 'PLAN_CHANGED');
+  const downgrade = session(open(1));
+  await downgrade.accept([endpoint('old')], 5);
+  assert.equal(downgrade.member.status.code, 'LOCAL_STORAGE');
+  assert.deepEqual((await next.list()).items, [row]);
+  assert.ok((await next.dismiss(row)).ok);
 });
 
 test('只匹配真实新上传确认，预览、失败、远端观测和旧版本成功不会清理本地项', async t => {

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { createProjectBindingStore, rootKeyOf } from '../../lib/project-bindings.js';
+import { databasePath, withStore } from '../../lib/sqlite.js';
 
 const first = { projectId: 11, projectName: '商城' };
 const second = { projectId: 22, projectName: '库存' };
@@ -20,14 +21,17 @@ async function fixture(t) {
   const workspace = join(home, '工作区');
   await mkdir(join(workspace, 'Shop'), { recursive: true });
   await mkdir(join(workspace, 'Inventory'));
-  const dir = join(home, '.dsh', 'apifox-docs', 'project-bindings');
+  const file = databasePath(home);
   const shop = await realpath(join(workspace, 'Shop'));
   const key = createHash('sha256').update(windows ? shop.toLowerCase() : shop).digest('hex');
-  return { home, workspace, dir, shop, key, file: join(dir, key + '.json'), store: createProjectBindingStore(home) };
+  const row = () => withStore(home, false, db => db.get('project_bindings', key));
+  const replace = (data, at) => withStore(home, true, db => db.put('project_bindings', key, data, at));
+  const list = (table = 'project_bindings') => withStore(home, false, db => db.list(table));
+  return { home, workspace, dir: dirname(file), shop, key, file, row, replace, list, store: createProjectBindingStore(home) };
 }
 
 test('按真实目录复用绑定，隔离不同子目录，读取不创建文件', async (t) => {
-  const { store, workspace, home, shop, key, dir, file } = await fixture(t);
+  const { store, workspace, home, shop, key, dir, file, row, list } = await fixture(t);
   assert.equal(await store.read(workspace, 'Shop'), null);
   await assert.rejects(stat(dir), { code: 'ENOENT' });
   const target = { branchId: 3, targetSchemaFolderId: 9 };
@@ -37,7 +41,8 @@ test('按真实目录复用绑定，隔离不同子目录，读取不创建文�
     ...first, target, revision: record.revision, createdAt: record.createdAt, updatedAt: record.createdAt });
   assert.match(record.revision, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   assert.equal(new Date(record.createdAt).toISOString(), record.createdAt);
-  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), record);
+  const { value, updatedAt, revision } = row();
+  assert.deepEqual({ ...JSON.parse(value), revision, updatedAt: new Date(updatedAt).toISOString() }, record);
   if (!windows) {
     assert.equal((await stat(file)).mode & 0o777, 0o600);
     assert.equal((await stat(dir)).mode & 0o777, 0o700);
@@ -52,7 +57,8 @@ test('按真实目录复用绑定，隔离不同子目录，读取不创建文�
   assert.deepEqual(await reopened.read(shop, '.'), record);
   assert.deepEqual(await reopened.read(workspace, 'Inventory'), inventory);
   assert.equal(await reopened.read(workspace, '.'), null);
-  assert.equal((await readdir(dir)).length, 2);
+  assert.equal(list().length, 2);
+  assert.deepEqual(await readdir(dir), [basename(file)]);
 });
 
 test('链接解析到同一项目，越界、文件和不存在的路径均拒绝', async (t) => {
@@ -71,7 +77,7 @@ test('链接解析到同一项目，越界、文件和不存在的路径均拒�
 });
 
 test('并发更新只提交一次，过期写入与过期清除都不能执行取消回调', async (t) => {
-  const { store, home, workspace, shop, key, dir } = await fixture(t);
+  const { store, home, workspace, shop, key, list } = await fixture(t);
   const previous = await store.write(workspace, 'Shop', first, null);
   const other = createProjectBindingStore(home);
   let calls = 0;
@@ -98,11 +104,12 @@ test('并发更新只提交一次，过期写入与过期清除都不能执行�
   }), null);
   assert.equal(calls, 2);
   assert.equal(await other.read(shop, '.'), null);
-  assert.deepEqual(await readdir(dir), []);
+  assert.deepEqual(list(), []);
+  assert.deepEqual(list('binding_locks'), []);
 });
 
 test('回调失败或提交时项目目录切换均保留旧记录并释放写锁', async (t) => {
-  const { store, workspace, shop, key, dir } = await fixture(t);
+  const { store, workspace, shop, key, list } = await fixture(t);
   const previous = await store.write(workspace, 'Shop', first, null);
   await assert.rejects(store.write(workspace, 'Inventory', second, null, assert.fail, key), changed);
   for (const project of [second, null]) {
@@ -114,20 +121,34 @@ test('回调失败或提交时项目目录切换均保留旧记录并释放写�
     await unlink(alias);
     await linkDirectory(join(workspace, 'Inventory'), alias);
   }, key), changed);
-  assert.deepEqual(await readdir(dir), [key + '.json']);
+  assert.deepEqual(list().map(item => item.key), [key]);
+  assert.deepEqual(list('binding_locks'), []);
   assert.deepEqual(await store.read(shop, '.'), previous);
   assert.equal(await store.read(workspace, 'alias'), null);
   assert.equal((await store.write(shop, '.', second, previous.revision)).projectId, second.projectId);
 });
 
 test('异步回调期间外部修改记录后不覆盖其他版本，也不删除损坏记录', async (t) => {
-  const { store, file, shop } = await fixture(t);
+  const { store, shop, row, replace } = await fixture(t);
   const old = await store.write(shop, '.', first, null);
+  const { value, updatedAt } = row();
   const replacement = await store.write(shop, '.', second, old.revision);
-  await assert.rejects(store.write(shop, '.', first, replacement.revision, () => writeFile(file, JSON.stringify(old))), changed);
-  assert.deepEqual(await store.read(shop, '.'), old);
-  await assert.rejects(store.write(shop, '.', null, old.revision, () => writeFile(file, '{')), corrupt);
-  assert.equal(await readFile(file, 'utf8'), '{');
+  await assert.rejects(store.write(shop, '.', first, replacement.revision, () => replace(value, updatedAt)), changed);
+  const { revision } = row();
+  assert.deepEqual(await store.read(shop, '.'), { ...old, revision });
+  await assert.rejects(store.write(shop, '.', null, revision, () => replace('{')), corrupt);
+  assert.equal(row().value, '{');
+});
+
+test('取消期间锁被替换，不能提交或删除后续写者的锁', async (t) => {
+  const { store, home, shop, key, list } = await fixture(t);
+  const previous = await store.write(shop, '.', first, null);
+  let revision;
+  await assert.rejects(store.write(shop, '.', second, previous.revision, () => {
+    revision = withStore(home, true, db => db.put('binding_locks', key, String(process.pid)));
+  }), changed);
+  assert.equal(list('binding_locks')[0].revision, revision);
+  assert.deepEqual(await store.read(shop, '.'), previous);
 });
 
 test('项目与目标值只接受正整数 ID 和明确支持的配置项', async (t) => {
@@ -143,25 +164,25 @@ test('项目与目标值只接受正整数 ID 和明确支持的配置项', asyn
 });
 
 test('损坏、未知版本、身份不符与超限记录不会被覆盖或删除', async (t) => {
-  const { store, workspace, file, shop } = await fixture(t);
+  const { store, workspace, file, shop, row, replace } = await fixture(t);
   const good = await store.write(workspace, 'Shop', first, null);
-  const json = JSON.stringify(good);
+  const { value: json, updatedAt } = row();
   const limit = json + ' '.repeat(65536 - Buffer.byteLength(json));
-  await writeFile(file, limit);
-  assert.deepEqual(await store.read(shop, '.'), good);
+  const revision = replace(limit, updatedAt);
+  assert.deepEqual(await store.read(shop, '.'), { ...good, revision });
   const broken = [{ version: 2 }, { projectRoot: workspace }, { rootKey: '0'.repeat(64) }, { revision: 1 },
     { projectId: 0 }, { target: { moduleId: '3' } }, { createdAt: 'invalid' }, { sessionId: 'test' }];
-  for (const data of ['{', 'null', limit + ' ', Buffer.from([255]), ...broken.map((item) => JSON.stringify({ ...good, ...item }))]) {
-    await writeFile(file, data);
+  for (const data of ['{', 'null', limit + ' ', Buffer.from([255]), ...broken.map(item => JSON.stringify({ ...JSON.parse(json), ...item }))]) {
+    const brokenRevision = replace(data);
     await assert.rejects(store.read(shop, '.'), corrupt);
     await assert.rejects(store.write(shop, '.', second, null, assert.fail), corrupt);
-    await assert.rejects(store.write(shop, '.', null, good.revision, assert.fail), corrupt);
-    assert.deepEqual(await readFile(file), Buffer.from(data));
+    await assert.rejects(store.write(shop, '.', null, brokenRevision, assert.fail), corrupt);
+    assert.deepEqual(row().value, data);
   }
-  await writeFile(file, json);
-  assert.deepEqual(await store.read(shop, '.'), good);
+  const restored = replace(json, updatedAt);
+  assert.deepEqual(await store.read(shop, '.'), { ...good, revision: restored });
   await link(file, join(workspace, 'hard-link'));
-  await assert.rejects(store.write(shop, '.', second, good.revision), corrupt);
+  await assert.rejects(store.write(shop, '.', second, restored), corrupt);
 });
 
 test('拒绝通过存储目录链接把绑定写到工作区', async (t) => {

@@ -36,7 +36,7 @@
 
 ### 1. 安装并连接账号
 
-需要 DeepSeek Harness（DSH）`^0.3.0-rc.2`。在终端执行以下命令，将 `web` 换成你使用的 DSH 配置名。
+需要 DeepSeek Harness（DSH）`^0.3.0-rc.2`，宿主运行时需支持 Node.js 内置的 `node:sqlite`，建议使用 Node.js 24。在终端执行以下命令，将 `web` 换成你使用的 DSH 配置名。
 
 ```bash
 dsh plugin --profile web add dsh-apifox-docs
@@ -47,6 +47,8 @@ dsh plugin --profile web add dsh-apifox-docs
 ![Apifox 文档设置页，包含 API Key 输入框、连接并获取项目按钮、变更提醒和高级选项](docs/images/settings-zh.png)
 
 ### 2. 给本地目录绑定项目
+
+> **从旧版文件存储升级？** 插件不读取、迁移或自动删除旧文件。旧绑定、确认、忽略、上传状态和同步历史不会恢复。请重新绑定目录，点 **立即检查** 核对远端，再决定是否首次发布。
 
 打开主会话的 **会话面板 → Apifox 文档**。工作区内有多个 PHP 项目时，先选本地目录。点击 **选择 Apifox 项目**，按项目名、团队或 ID 搜索。核对目标后点 **确认绑定目录**。
 
@@ -150,22 +152,30 @@ dsh plugin --profile web add dsh-apifox-docs
 
 ## 工具速查
 
-只想离线检查时，可以直接在 DSH 对话里说「扫描当前 PHP 项目，导出创建订单接口的 OpenAPI 文件，不要上传」。无需配置令牌。
+只想离线检查时，可以直接在 DSH 对话里说「扫描当前 PHP 项目，把创建订单接口的 OpenAPI 预览保存在本地，不要上传」。无需配置令牌。
 
 | DSH 工具 | 常用操作 |
 | --- | --- |
 | `apifox_docs_status` | 查看配置、框架和当前绑定。 |
-| `apifox_docs_scan` | 查找接口 ID。`full: true` 导出完整扫描报告。 |
-| `apifox_docs_preview` | 传 `endpointIds` 预览 OpenAPI 3.0.3。`output: "file"` 导出可[手动导入 Apifox](https://docs.apifox.com/import-openapi-swagger) 的 JSON。 |
+| `apifox_docs_scan` | 查找接口 ID。`full: true` 将完整扫描报告保存到 SQLite。 |
+| `apifox_docs_preview` | 传 `endpointIds` 预览 OpenAPI 3.0.3。默认返回摘要，`output: "sqlite"` 保存完整的 OpenAPI JSON。 |
 | `apifox_docs_diff` | 查看日常变更。`includeUncertain: true` 包含待确认项。 |
 | `apifox_docs_local_changes` | 查看当前绑定项目的本地变化。`action` 默认 `list`；查看详情用 `detail`，明确要标记为本地已处理时才用 `dismiss`。后两者都需条目的 `id` 和 `version`。 |
 | `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 重置同步基线的观测（不清除独立的本地变化记录），下次完整扫描时重建。 |
 | `apifox_docs_watch` | `status` 查看进度，`check` 请求检查，`stop` 暂停当前会话。 |
 | `apifox_docs_sync` | 每条路径传一个方法的 ID。先用 `dryRun: true` 离线校验。 |
+| `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`verify` 只核对本地记录，不会重发。 |
+| `apifox_docs_report` | 传 `key` 分段读取本地报告，后续用 `offset` 续读。 |
 
 `apifox_docs_local_changes` 的 `list` 和 `detail` 只读，不推进观测。`list` 可按关键词 `query`、大写请求方法 `method`、本地状态 `kind` 和解析问题 `issue` 筛选，例如 `{"method":"POST","issue":"responseUnknown"}`。翻页保留相同筛选，将 `nextOffset` 传给 `offset`，列表顶层 `version` 传给 `expectedVersion`。版本过期时重新列出并核对条目；详情截断时在面板查看。
 
-`apifox_docs_preview` 和 `dryRun` 只使用本地信息，不会带入远端内容。请勿用解析不完整的离线文件覆盖已有文档。下面是 `apifox_docs_sync` 的离线校验示例，请把 ID 替换成扫描结果中的实际值。
+**读取完整报告。** 完整扫描、`output: "sqlite"` 的预览，以及超出返回上限的扫描、差异和同步结果会提供 `report: { key, database, bytes }`，不再生成独立文件。`database` 是本地数据库路径，`key`（例如 `scan:<uuid>`）对应 `reports` 表中一条记录，其 `value` 是完整 JSON。
+
+调用 `apifox_docs_report({key: report.key})`。若返回 `nextOffset`，用同一个 `key` 和 `offset: nextOffset` 继续读取。按顺序拼接各段 `text` 后再解析 JSON。需要[手动导入 Apifox](https://docs.apifox.com/import-openapi-swagger) 时，使用完整的 OpenAPI 预览内容。
+
+报告仅保存在本机，最多 100 份、合计不超过 128 MiB。写入新报告时，超出任一限制就从最旧的报告开始清理。
+
+`apifox_docs_preview` 和 `dryRun` 只使用本地信息，不会带入远端内容。请勿用解析不完整的离线预览覆盖已有文档。下面是 `apifox_docs_sync` 的离线校验示例，请把 ID 替换成扫描结果中的实际值。
 
 ```json
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}
@@ -188,7 +198,7 @@ PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段
 
 默认使用 `AUTO_MERGE` 合并策略，不删除 Apifox 中的其他接口，也不改动已有目录归属。`overwriteBehavior` 还可选 `OVERWRITE_EXISTING`、`KEEP_EXISTING` 或 `CREATE_NEW`。`folderId`、`schemaFolderId`、`branchId`、`moduleId` 可用于为本次同步指定项目内目标。
 
-关闭面板不影响任务，取消只停止后续批次。宿主重启后不会自动续传。超过 4 KiB 的工具输出会提供摘要和完整报告路径 `~/.dsh/apifox-docs/sync/`。
+关闭面板不影响任务，取消只停止后续批次。宿主重启后不会自动续传。同步结果超过 4 KiB 时，可按[工具速查](#tool-reference)读取完整报告。
 
 </details>
 
@@ -219,12 +229,12 @@ PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段
 
 在 **设置 → Apifox 文档 → 高级选项 → 增量扫描** 选择模式。自动模式在候选文件达到 100 个时启用解析缓存。小项目默认全量解析。也可强制开启、关闭，或选择「对照全量结果」排查差异，后者始终采用全量结果。
 
-删除 `~/.dsh/apifox-docs/cache/` 下对应目录的扫描缓存会触发重新解析，保留基线、确认和忽略项。
+在会话面板的 **更多操作 → 详细统计与诊断** 中点击 **清理此目录的扫描缓存**，下次扫描会重新解析，基线、确认和忽略项不受影响。**不要删除数据库来清理缓存**，其中还保存了其他项目的记录。
 
 </details>
 
 <details>
-<summary>项目推荐、换绑与旧版升级</summary>
+<summary>项目推荐、换绑与本地存储</summary>
 
 首次绑定或主动更换目录项目时，插件用本地 Git 仓库名、Composer 元数据、目录名和上次选择，在当前账号已加载的项目中推荐候选。核对团队和项目 ID 后点击绑定。多个候选相近时需要手动选择。临时切换项目不会改写目录偏好。
 
@@ -232,17 +242,15 @@ PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段
 
 **更换此目录的项目** 或 **解除目录绑定** 会影响所有正在使用该默认值的会话。已有临时选择继续生效。受影响的旧发布计划失效，未完成的上传会停止，已发出的请求仍可能生效，请核对远端结果。换绑不会删除远端接口。
 
-目录绑定保存在 `~/.dsh/apifox-docs/project-bindings/`，不含 API Key。已有目录绑定继续有效。仅用过旧版全局项目设置或旧会话绑定的用户需要重新绑定。
+插件将本地状态统一保存在 `~/.dsh/apifox-docs/state.sqlite`，包括目录绑定、会话偏好、项目匹配历史、基线、扫描缓存、监听状态、通知回执、本地变化、发布日志、同步历史和工具报告。插件配置和凭据仍由 DSH 管理。
 
-基线保存在用户目录 `~/.dsh/apifox-docs/baselines/`。有 Git 时按仓库、项目子目录和当前分支隔离，无 Git 时按项目实际目录隔离。基线同时区分绑定的 Apifox 项目与目标分支。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，也无需 Apifox 令牌。
+基线按 Git 仓库、项目子目录、当前分支、Apifox 项目和目标分支隔离。无 Git 时按项目实际目录区分本地项目。动态路由、源码读取错误或扫描范围变更都会使本次比较跳过删除判断。差异和基线工具可以离线使用，无需 Apifox 令牌。
 
-本地变化独立保存在 `~/.dsh/apifox-docs/local-observations/`，按实际目录、Git 分支、Apifox 目标和扫描范围隔离，同一范围重启后继续跟踪。旧版只有同步基线时，从升级后的首次完整扫描开始，不追溯历史。解析器版本变化时静默重建对比起点，未处理的旧项保留摘要。
+本地变化与同步基线独立，按实际目录、Git 分支、Apifox 目标和扫描范围隔离。同一范围重启后继续跟踪。解析器版本变化时，下一次完整、稳定的扫描会重建本地跟踪起点，不保留旧版待办摘要。
 
 扫描不完整时保留上次结果，不推断移除。遇到读写错误先检查存储空间和权限；超过跟踪上限时缩小扫描范围。修复后重新扫描，不要为恢复本地提醒而重置基线或批量上传。
 
-遇到“基线版本不受支持”时，插件会保留原文件并停止自动重建。需要保留旧记录时，请先备份对应的基线文件。对同一目录运行 `apifox_docs_baseline`（`action: "reset"`），再运行 `apifox_docs_diff` 重建。旧版确认和忽略记录不会迁移，首次上传前请核对远端。
-
-项目推荐和同步历史不调用语言模型。推荐偏好和同步历史保存在本机 `~/.dsh/apifox-docs/` 下。历史按作用域最多保留 90 天、1000 条或 10 MiB，全局上限 100 MiB，先达到的限制生效。确认清除后只移除当前会话和作用域的历史，保留远端文档、本地确认和扫描缓存。
+项目推荐和同步历史不调用语言模型。同步历史按作用域最多保留 90 天、1000 条或 10 MiB，全局上限 100 MiB，先达到的限制生效。确认清除后只移除当前会话和作用域的历史，保留远端文档、本地确认和扫描缓存。
 
 </details>
 

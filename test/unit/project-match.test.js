@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,6 +7,9 @@ import { readEvidence } from '../../lib/project-match/evidence.js';
 import { matchProjects } from '../../lib/project-match/index.js';
 import { classify, normalizeName, normalizeSignals, scoreCandidates, similarity } from '../../lib/project-match/score.js';
 import { createSessionProjects } from '../../lib/session-projects.js';
+import { rootKeyOf } from '../../lib/project-bindings.js';
+import { createMatchHistory } from '../../lib/project-match/history.js';
+import { withStore } from '../../lib/sqlite.js';
 
 const shop = { id: 10, name: 'Shop-admin' };
 const other = { id: 11, name: '库存' };
@@ -71,7 +74,7 @@ async function fixture(t) {
     t.after(service.dispose);
     return service;
   }
-  return { root, composer, remote, account, listProjects, connect, history: join(home, '.dsh', 'apifox-docs', 'match-history') };
+  return { home, root, composer, remote, account, listProjects, connect };
 }
 
 test('只取 Git 仓库名，忽略损坏、超限和非 UTF-8 的 Composer 内容', async (t) => {
@@ -116,16 +119,16 @@ test('只读取已选根和当前成功目录，推荐不访问网络、不创�
 });
 
 test('显式目录绑定写入精简历史，临时覆盖不学习，解除后仍可推荐，换绑后更新', async (t) => {
-  const { root, history, connect, account } = await fixture(t);
+  const { root, home, connect, account } = await fixture(t);
   const service = connect();
   const bind = (id, previous = null, mode = 'directory') => service.bind('main', id, previous?.id ?? null, root,
     { mode, revision: previous?.revision ?? null });
   const first = await bind(11);
-  const file = join(history, (await service.getBinding('main')).rootKey + '.json');
-  const read = async () => JSON.parse(await readFile(file, 'utf8'));
+  const { rootKey } = await service.getBinding('main');
+  const read = () => JSON.parse(withStore(home, false, db => db.get('match_history', rootKey).value));
   const override = await bind(10, first.binding, 'session-override');
-  assert.equal((await read()).projectId, 11);
-  assert.deepEqual(Object.keys(await read()).sort(), ['confirmedAt', 'name', 'projectId', 'source']);
+  assert.equal(read().projectId, 11);
+  assert.deepEqual(Object.keys(read()).sort(), ['confirmedAt', 'name', 'projectId', 'source']);
   const restored = await bind(null, override.binding, 'restore');
   await bind(null, restored.binding);
   const next = connect();
@@ -135,19 +138,23 @@ test('显式目录绑定写入精简历史，临时覆盖不学习，解除后�
   assert.deepEqual(result.candidates[0], { projectId: 11, score: 0.9, confidence: 'high', reasonCodes: ['history'] });
   assert.equal(result.ambiguity, true);
   await bind(10);
-  assert.equal((await read()).projectId, 10);
+  assert.equal(read().projectId, 10);
   account.projects = [other];
   await next.overview('second', true, root);
   assert.deepEqual((await recommend()).candidates, []);
 });
 
 test('历史写入失败不会撤销已保存的绑定，超时无推荐', async (t) => {
-  const { root, history, connect } = await fixture(t);
-  await mkdir(join(history, '..'), { recursive: true });
-  await writeFile(history, 'broken');
+  const { root, home, connect } = await fixture(t);
+  const key = rootKeyOf(root);
+  withStore(home, true, db => db.put('match_history', key, 'broken'));
   const service = connect();
   const saved = await service.bind('main', 11, null, root, { mode: 'directory', revision: null });
   assert.equal(saved.bindingSaved, true);
+  assert.equal(withStore(home, false, db => db.get('match_history', key).value), 'broken');
+  const history = createMatchHistory(home);
+  assert.equal(await history.read(key), undefined);
+  await assert.rejects(history.read(key, AbortSignal.abort()), { name: 'AbortError' });
   const row = { workspaceRoot: root, canonicalRoot: root, choice: { root: '.' }, epoch: new AbortController() };
   const result = await matchProjects(row, [shop], {}, undefined, 0);
   assert.deepEqual(result, { candidates: [], ambiguity: false });

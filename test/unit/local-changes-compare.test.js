@@ -139,8 +139,10 @@ test('从未可信的区域恢复时不编造差异，后续再变动则正常�
   const restored = compareLocal(restore(seen), [a]);
   assert.deepEqual(restored.pending, {});
   assert.deepEqual(added(compareLocal(restored, [b])), ['query.vin']);
-  const legacy = compareLocal(null, [{ ...a, confidence: 'uncertain' }]);
-  assert.deepEqual(compareLocal(legacy, [b]).pending, {});
+  const untrusted = compareLocal(null, [{ ...a, confidence: 'uncertain' }]);
+  assert.deepEqual(compareLocal(untrusted, [b]).pending, {});
+  delete untrusted.observations[id].reviewable;
+  assert.equal(validLocalState(untrusted), false);
 });
 
 test('可信无请求体与未知请求体有别；部分结果不能抹去可信索引或误报删除', () => {
@@ -158,7 +160,7 @@ test('可信无请求体与未知请求体有别；部分结果不能抹去可�
   assert.deepEqual(compareLocal(removed, [body]).pending, {});
 });
 
-test('旧账本、远端观测及其他版本成功都不能清除本地变化，新上传确切版本才会关闭', () => {
+test('既有确认、远端观测及其他版本成功都不能清除本地变化，新上传确切版本才会关闭', () => {
   const receipt = (endpoint, extra) => ({ confirmations: { [id]: { ...fingerprintEndpoint(endpoint),
     confirmedAt: '2026-12-21T12:00:00.000Z', ...extra } } });
   const first = compareLocal(null, [a], receipt(b));

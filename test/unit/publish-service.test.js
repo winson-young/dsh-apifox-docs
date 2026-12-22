@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { appendFile, cp, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHost } from '../../lib/index.js';
 import { createJournal } from '../../lib/publish/journal.js';
 import { createPublisher } from '../../lib/publish/service.js';
 import { createHistory } from '../../lib/history/service.js';
+import { databasePath } from '../../lib/sqlite.js';
 
 
 
@@ -715,8 +717,11 @@ test('取消不再发送后续批次', { timeout: 10000 }, async (t) => {
 
 test('历史存储不可用时继续结算，恢复后补录原任务且不重复发送', async (t) => {
   const { call, status, home, requests } = await fixture(t, () => 1);
-  const blocked = join(home, '.dsh', 'apifox-docs', 'history');
-  await writeFile(blocked, 'blocked', { flag: 'wx' });
+  const exec = sql => {
+    const db = new DatabaseSync(databasePath(home));
+    try { db.exec(sql); } finally { db.close(); }
+  };
+  exec("CREATE TRIGGER block_history BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'blocked'); END");
   await publishInitial(call, status);
   const state = await status();
   assert.equal(state.job.historyWarning, true);
@@ -724,7 +729,7 @@ test('历史存储不可用时继续结算，恢复后补录原任务且不重�
   assert.deepEqual(await journal.pendingIds(state.scopeKey), [state.job.jobId]);
   const record = await journal.readPending(state.scopeKey, state.job.jobId);
   assert.doesNotMatch(JSON.stringify(record), /fixture-only|sessionId"|requestBody|contract/);
-  await rm(blocked);
+  exec('DROP TRIGGER block_history');
   const history = createHistory({ storageHome: home });
   const publisher = createPublisher({ history, storageHome: home });
   assert.equal(await publisher.recover(state.scopeKey), true);

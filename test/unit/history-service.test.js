@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createBaseline, readBaseline, withBaseline } from '../../lib/baseline.js';
 import { createHistory } from '../../lib/history/service.js';
 import { createHistoryStore } from '../../lib/history/store.js';
+import { withStore } from '../../lib/sqlite.js';
 
 const sessionId = 'private-session';
 const endpointId = 'POST /orders';
@@ -69,7 +70,7 @@ test('核实只采信相同操作编号与指纹，保留原始结果且不改�
 });
 
 test('历史写入故障可补录，敏感字段和异常信息不进入记录', async (t) => {
-  const { store, history, query } = await fixture(t);
+  const { storageHome, store, history, query } = await fixture(t);
   const original = store.put;
   store.put = async () => { throw new Error('disk full'); };
   const op = await history.begin({ ...input, token: 'example-private-key',
@@ -80,4 +81,6 @@ test('历史写入故障可补录，敏感字段和异常信息不进入记录',
   const detail = await query('historyDetail', { operationId: op.operationId });
   assert.equal(detail.operation.status, 'failed');
   assert.doesNotMatch(JSON.stringify(detail), /private/);
+  const value = withStore(storageHome, false, db => db.get('history', db.list('history')[0].key).value);
+  assert.doesNotMatch(value, /private|disk full/);
 });

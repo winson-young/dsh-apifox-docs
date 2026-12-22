@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { apply } from '../../lib/index.js';
+import { registerHost } from '../../lib/index.js';
 import { scanProject } from '../../lib/scan.js';
 import { formatScan } from '../../lib/scan-result.js';
 import { resolveProjectRoot } from '../../lib/project-files.js';
+import { withStore } from '../../lib/sqlite.js';
 
 const workspace = fileURLToPath(new URL('../fixtures/', import.meta.url));
 const fixtureRoot = (framework) => join(workspace, framework + '-basic');
@@ -26,7 +27,7 @@ test('同路径有任一方法待确认时只算一个待确认接口，仍保�
   assert.equal(result.endpoints.length, 4);
 });
 
-test('长结果导出完整 JSON，工具摘要限制为 4 KiB', async (t) => {
+test('长结果以 SQLite 保存完整扫描报告，工具摘要限制为 4 KiB', async (t) => {
   const storageHome = await tempHome(t);
   const endpoints = Array.from({ length: 35 }, (_, index) => ({
     id: 'GET /example/' + index,
@@ -35,10 +36,11 @@ test('长结果导出完整 JSON，工具摘要限制为 4 KiB', async (t) => {
   }));
   const result = { adapter: 'php', framework: 'webman', complete: true, endpoints, diagnostics: [] };
   const view = await formatScan(result, { storageHome });
-  assert.ok(view.file, view.exportWarning);
+  assert.match(view.report.key, /^scan:/, view.exportWarning);
   assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 4096);
   assert.equal(view.truncated, true);
-  assert.deepEqual(JSON.parse(await readFile(view.file, 'utf8')).endpoints, endpoints);
+  const raw = withStore(storageHome, false, store => store.get('reports', view.report.key).value);
+  assert.deepEqual(JSON.parse(raw).endpoints, endpoints);
   assert.equal(view.summary.total, endpoints.length);
 });
 
@@ -103,22 +105,33 @@ for (const framework of ['thinkphp', 'laravel', 'webman']) {
   });
 }
 
-test('工具在当前会话目录扫描并拒绝越界、停用和取消', async () => {
+test('工具在当前会话目录扫描并拒绝越界、停用和取消', async (t) => {
   const registered = new Map();
   const ctx = { tools: { register: (tool) => registered.set(tool.name, tool) } };
   const agent = { session: { header: { cwd: fixtureRoot('webman') } } };
-  // 过滤控制器和大部分路由，确保该工具用例不会写入用户目录。
-  apply(ctx, { include: ['app/controller/AssetController.php'] });
+  const storageHome = await tempHome(t);
+  registerHost(ctx, {}, { storageHome });
   const scan = registered.get('apifox_docs_scan');
-  const value = await scan.execute({}, { agent });
+  const value = await scan.execute({ full: true }, { agent });
   assert.equal(value.ok, true);
   assert.equal(value.framework, 'webman');
   assert.ok(Number.isInteger(value.summary.total));
+  const report = registered.get('apifox_docs_report');
+  let offset = 0, text = '';
+  do {
+    const page = await report.execute({ key: value.report.key, offset }, { agent });
+    assert.ok(page.ok);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 4096);
+    text += page.text;
+    offset = page.nextOffset;
+  } while (offset !== undefined);
+  assert.deepEqual(JSON.parse(text).summary, value.summary);
   assert.equal((await registered.get('apifox_docs_status').execute({}, { agent })).framework, 'webman');
   const outside = await scan.execute({ root: '..' }, { agent });
   assert.equal(outside.code, 'SCAN_FAILED');
   assert.match(outside.message, /工作区/);
   await assert.rejects(scan.execute({}, { agent, signal: AbortSignal.abort(new Error('扫描取消')) }), /扫描取消/);
-  apply(ctx, { enabled: false });
+  registerHost(ctx, { enabled: false }, { storageHome });
+  assert.equal((await registered.get('apifox_docs_report').execute({ key: value.report.key }, { agent })).code, 'DISABLED');
   assert.equal((await registered.get('apifox_docs_scan').execute({}, { agent })).code, 'DISABLED');
 });

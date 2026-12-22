@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { withStore } from '../../lib/sqlite.js';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { apply } from '../../lib/index.js';
@@ -25,7 +26,7 @@ async function tempHome(t) {
 }
 
 for (const [framework, readId, createId] of samples) {
-  test(framework + ' 的 OpenAPI 摘要与文件仅包含所选接口', async (t) => {
+  test(framework + ' 的 OpenAPI 摘要与 SQLite 报告仅包含所选接口', async (t) => {
     const storageHome = await tempHome(t);
     const root = framework + '-basic';
     const request = { root, endpointIds: [createId, readId, readId] };
@@ -37,19 +38,20 @@ for (const [framework, readId, createId] of samples) {
     assert.equal(summary.summary.pathCount, 2);
     assert.ok(summary.summary.fieldCount > 4);
     assert.equal(summary.title, JSON.parse(await readFile(join(workspace, root, 'composer.json'), 'utf8')).name);
-    for (const key of ['document', 'content', 'file']) assert.equal(Object.hasOwn(summary, key), false);
+    for (const key of ['document', 'content', 'file', 'report']) assert.equal(Object.hasOwn(summary, key), false);
     assert.deepEqual(await readdir(storageHome), []);
     const [file, second] = await Promise.all([
-      runPreview({ ...request, output: 'file', title: '验收项目', version: '2.0' }, config, execution, { storageHome }),
-      runPreview({ ...request, output: 'file', title: '验收项目', version: '2.0' }, config, execution, { storageHome }),
+      runPreview({ ...request, output: 'sqlite', title: '验收项目', version: '2.0' }, config, execution, { storageHome }),
+      runPreview({ ...request, output: 'sqlite', title: '验收项目', version: '2.0' }, config, execution, { storageHome }),
     ]);
     assert.equal(file.ok, true, JSON.stringify(file));
     assert.equal(second.ok, true, JSON.stringify(second));
-    assert.notEqual(file.file, second.file);
-    assert.match(basename(file.file), /^openapi-.*.json$/);
-    assert.deepEqual(await readdir(dirname(file.file)), [basename(file.file)]);
-    const raw = await readFile(file.file, 'utf8');
-    assert.equal(raw, await readFile(second.file, 'utf8'));
+    assert.notEqual(file.report.key, second.report.key);
+    assert.match(file.report.key, /^preview:/);
+    assert.deepEqual(await readdir(dirname(file.report.database)), ['state.sqlite']);
+    const getReport = key => withStore(storageHome, false, store => store.get('reports', key).value);
+    const raw = getReport(file.report.key);
+    assert.equal(raw, getReport(second.report.key));
     assert.equal(file.summary.byteSize, Buffer.byteLength(raw));
     const api = JSON.parse(raw);
     assert.doesNotMatch(raw, /x-dsh-/);
@@ -62,7 +64,7 @@ for (const [framework, readId, createId] of samples) {
     assert.equal(post.requestBody.content['multipart/form-data'].schema.type, 'object');
     assert.equal(Object.keys(api.paths).length, 2);
     assert.equal(validateOpenApi(api).valid, true);
-    if (process.platform !== 'win32') assert.equal((await stat(file.file)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(file.report.database)).mode & 0o777, 0o600);
   });
 }
 
@@ -104,12 +106,12 @@ test('包含大量 JSON 转义字符的元数据仍符合摘要上限', async (t
   const metadata = String.fromCharCode(0).repeat(512);
   const storageHome = await tempHome(t);
   const preview = await runPreview({
-    root: 'webman-basic', endpointIds: ['GET /v2/assets'], output: 'file', title: metadata, version: metadata,
+    root: 'webman-basic', endpointIds: ['GET /v2/assets'], output: 'sqlite', title: metadata, version: metadata,
   }, config, execution, { storageHome });
   assert.equal(preview.ok, true, JSON.stringify(preview));
   assert.equal(preview.truncated, true);
   assert.ok(Buffer.byteLength(JSON.stringify(preview)) <= 4096);
-  const document = JSON.parse(await readFile(preview.file, 'utf8'));
+  const document = JSON.parse(withStore(storageHome, false, store => store.get('reports', preview.report.key).value));
   assert.deepEqual(document.info, { title: metadata, version: metadata });
 });
 
@@ -129,7 +131,7 @@ test('拒绝导出至经 Windows junction 或目录符号链接指向的外部�
   const outside = await tempHome(t);
   await mkdir(join(storageHome, '.dsh'));
   await symlink(outside, join(storageHome, '.dsh', 'apifox-docs'), 'junction');
-  const result = await runPreview({ root: 'webman-basic', output: 'file', endpointIds: ['GET /v2/assets'] }, config, execution, { storageHome });
+  const result = await runPreview({ root: 'webman-basic', output: 'sqlite', endpointIds: ['GET /v2/assets'] }, config, execution, { storageHome });
   assert.equal(result.code, 'WRITE_FAILED');
   assert.deepEqual(await readdir(outside), []);
 });

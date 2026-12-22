@@ -13,7 +13,7 @@ function mount({ desktop = true, hidden = false, language, initialKind } = {}) {
   const window = { ...events, __ModuleLoader__: { load(value) { module = value; } } };
   runInNewContext(readFileSync(new URL('../../lib/client.notice-badge.js', import.meta.url), 'utf8'), { window, document });
   const route = { sessionId: 'abc', projectId: 8, scopeKey: 'scope', revision: 'version', signature: 'signature' };
-  const snapshot = { ok: true, route, pending: 7, unread: true, summary: { added: 1, failed: 1 } };
+  const snapshot = { ok: true, route, pending: 7, badgeCount: 7, unread: true, summary: { added: 1, failed: 1 } };
   let claimed = false;
   const api = {
     openWorkspace(target) { workspace = target; return true; }, setNoticeBadgeAvailable(value) { available = value; },
@@ -66,7 +66,7 @@ test('标题栏角标显示完整待处理数，权限未获准仍可打开工�
   assert.equal(ui.workspace.directoryRevision, 'dir');
   assert.equal(ui.workspace.route, ui.route);
   assert.doesNotMatch(ui.view().children[0].props['aria-label'], /unread/);
-  ui.snapshot.pending = 0; ui.refresh(); await setImmediate();
+  ui.snapshot.badgeCount = 0; ui.refresh(); await setImmediate();
   assert.equal(ui.view().children[0], false);
   ui.dispose(); assert.equal(ui.available, false);
 });
@@ -186,7 +186,7 @@ test('仅在点击打开失败时提示，重试成功、换绑或清空待处�
   ui.refresh(); await setImmediate();
   assert.ok(!ui.view().children[1]);
   await click();
-  ui.snapshot.pending = 0; ui.refresh(); await setImmediate();
+  ui.snapshot.badgeCount = 0; ui.refresh(); await setImmediate();
   assert.ok(!ui.view().children.some(Boolean));
   ui.dispose();
 });

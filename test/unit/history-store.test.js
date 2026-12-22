@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { link, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createHistoryStore } from '../../lib/history/store.js';
+import { databasePath, withStore } from '../../lib/sqlite.js';
 
 const day = 86_400_000;
 const epoch = Date.UTC(2026, 0, 1);
@@ -17,10 +19,10 @@ const operation = (id, scopeKey = 'a', time = epoch) => ({
 async function setup(t, options = {}) {
   const storageHome = await mkdtemp(join(tmpdir(), 'apifox-history-'));
   t.after(() => rm(storageHome, { recursive: true, force: true }));
-  const dir = join(storageHome, '.dsh', 'apifox-docs', 'history');
-  const file = key => join(dir, hash(key) + '.jsonl');
   const create = () => createHistoryStore({ storageHome, now: () => epoch, ...options });
-  return { store: create(), create, dir, file };
+  const mutate = fn => withStore(storageHome, true, fn);
+  const rows = () => withStore(storageHome, false, db => db.list('history'));
+  return { store: create(), create, mutate, rows, storageHome };
 }
 
 test('concurrent writers preserve all IDs, stable ordering and terminal state after replay', async t => {
@@ -52,13 +54,13 @@ test('terminal snapshots only accept verification and replays preserve the origi
 });
 
 test('clear is ordered with writes and isolated by scope and session, even for path-like keys', async t => {
-  const { store, create, dir } = await setup(t);
+  const { store, create, rows } = await setup(t);
   const key = '../其他/..';
   const other = { ...operation('second', key), sessionIdHash: 'two' };
   const separate = operation('first', 'b');
   await Promise.all([store.put(operation('first', key)), create().put(other), store.clear(key, 'one'), store.put(separate)]);
   assert.deepEqual((await store.read(key)).operations, [other]);
-  assert.ok((await readdir(dir)).every(name => /^[0-9a-f]{64}\.jsonl$/.test(name)));
+  assert.deepEqual(rows().map(row => row.key).sort(), [`${hash(key)}:second`, `${hash('b')}:first`].sort());
   await assert.rejects(store.clear(key));
   assert.deepEqual((await store.read(key)).operations, [other]);
   await store.clear(key, 'two');
@@ -80,14 +82,17 @@ test('rows at 90 days survive, older records expire even on read, count limit re
   assert.deepEqual((await store.read('a')).operations.map(row => row.operationId), ['late', 'mid']);
 });
 
-test('default 1000 row ceiling applies to a reloaded shard even if configured higher', async t => {
-  const { store, file } = await setup(t, { maxOperations: 5000 });
+function insert(db, op) {
+  const value = JSON.stringify({ checksum: hash(JSON.stringify(op)), operation: op });
+  db.put('history', `${hash(op.scopeKey)}:${op.operationId}`, value, Date.parse(op.startedAt));
+}
+
+test('default 1000 row ceiling applies to reloaded history even if configured higher', async t => {
+  const { store, mutate } = await setup(t, { maxOperations: 5000 });
   await store.put(operation('last'));
-  const lines = Array.from({ length: 1000 }, (_, i) => {
-    const op = operation(String(i), 'a', epoch - 1000 + i);
-    return JSON.stringify([hash(JSON.stringify(op)), op]);
+  mutate(db => {
+    for (let i = 0; i < 1000; i++) insert(db, operation(String(i), 'a', epoch - 1000 + i));
   });
-  await writeFile(file('a'), await readFile(file('a'), 'utf8') + lines.join('\n') + '\n');
   const result = await store.read('a');
   assert.equal(result.operations.length, 1000);
   assert.equal(result.operations.at(-1).operationId, '1');
@@ -96,48 +101,78 @@ test('default 1000 row ceiling applies to a reloaded shard even if configured hi
 
 test('scope and global quotas evict individual oldest operations, oversized writes preserve existing rows', async t => {
   const maxGlobalBytes = 850;
-  const { store, file } = await setup(t, { maxScopeBytes: 500, maxGlobalBytes });
+  const { store, rows } = await setup(t, { maxScopeBytes: 500, maxGlobalBytes });
   for (let i = 0; i < 3; i++) await store.put(operation(String(i), 'a', epoch + i));
   assert.deepEqual((await store.read('a')).operations.map(op => op.operationId), ['2', '1']);
   await store.put(operation('3', 'b', epoch + 3));
   await store.put(operation('4', 'b', epoch + 4));
-  assert.ok((await stat(file('a'))).size + (await stat(file('b'))).size <= maxGlobalBytes);
+  assert.ok(rows().reduce((sum, row) => sum + row.size, 0) <= maxGlobalBytes);
   assert.deepEqual((await store.read('a')).operations.map(op => op.operationId), ['2']);
   await assert.rejects(store.put(operation('大'.repeat(200), 'b')), RangeError);
   assert.deepEqual((await store.read('b')).operations.map(op => op.operationId), ['4', '3']);
 });
 
+test('global pressure prunes excess rows in other scopes before an older recovered operation', async t => {
+  const { store, storageHome } = await setup(t);
+  await store.put(operation('a', 'a', epoch + 1));
+  await store.put(operation('b', 'a', epoch + 2));
+  const limited = createHistoryStore({ storageHome, now: () => epoch, maxOperations: 1, maxGlobalBytes: 550 });
+  await limited.put(operation('c', 'b', epoch));
+  assert.deepEqual((await store.read('b')).operations, [operation('c', 'b', epoch)]);
+  assert.deepEqual((await store.read('a')).operations, [operation('b', 'a', epoch + 2)]);
+});
+
 test('unsupported or incomplete rows are isolated even with a valid checksum', async t => {
-  const { store, file } = await setup(t);
+  const { store, mutate } = await setup(t);
   const current = operation('current');
   await store.put(current);
   const rows = [{ ...operation('unknown'), version: 2 }, { ...operation('incomplete'), summary: undefined }];
   for (const row of rows) await assert.rejects(store.put(row));
-  const lines = rows.map(row => JSON.stringify([hash(JSON.stringify(row)), row]));
-  await writeFile(file('a'), await readFile(file('a'), 'utf8') + lines.join('\n'));
+  mutate(db => { for (const row of rows) insert(db, row); });
   assert.deepEqual(await store.read('a'), { operations: [current], corrupt: true, truncatedRange: false });
 });
 
-test('a broken header and a damaged row leave other operations readable after the next write', async t => {
-  const { store, file, create } = await setup(t);
+test('a broken marker and a damaged row leave other operations readable after the next write', async t => {
+  const { store, mutate, create } = await setup(t);
   await store.put(operation('bad'));
   await store.put(operation('ok'));
-  const text = await readFile(file('a'), 'utf8');
-  await writeFile(file('a'), text.replace(/^.*?\n/, 'broken\n').replace('bad', 'BAD'));
+  const scope = hash('a') + ':';
+  mutate(db => {
+    const row = db.get('history', scope + 'bad');
+    db.put('history', scope, 'broken');
+    db.put('history', row.key, row.value.replace('success', 'failed'), row.updatedAt);
+  });
+  await assert.rejects(store.put(operation('bad')));
   assert.deepEqual((await store.read('a')).operations, [operation('ok')]);
   await store.put(operation('new'));
   assert.deepEqual(await create().read('a'), { operations: [operation('ok'), operation('new')], corrupt: true, truncatedRange: false });
-  await writeFile(file('a'), '');
+  mutate(db => {
+    db.put('history', scope + 'ok', '', epoch);
+    db.put('history', scope + 'new', '{', epoch);
+  });
   assert.deepEqual(await create().read('a'), { operations: [], corrupt: true, truncatedRange: false });
 });
 
-test('hard-linked history files cannot be read, replaced or deleted by the store', async t => {
-  const { store, file, dir } = await setup(t);
+test('hard-linked databases cannot be read, replaced or deleted by the store', async t => {
+  const { store, storageHome } = await setup(t);
   await store.put(operation('safe'));
-  const text = await readFile(file('a'), 'utf8');
-  await link(file('a'), join(dir, 'other'));
+  const file = databasePath(storageHome);
+  const original = await readFile(file);
+  await link(file, join(storageHome, 'other'));
   await assert.rejects(store.read('a'));
   await assert.rejects(store.put(operation('write')));
   await assert.rejects(store.clear('a', 'one'));
-  assert.equal(await readFile(file('a'), 'utf8'), text);
+  assert.deepEqual(await readFile(file), original);
+});
+
+test('global eviction and the triggering write roll back together on failure', async t => {
+  const { store, rows, storageHome } = await setup(t, { maxGlobalBytes: 400 });
+  await store.put(operation('a'));
+  const db = new DatabaseSync(databasePath(storageHome));
+  try {
+    db.exec("CREATE TRIGGER block_eviction AFTER DELETE ON history BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+  } finally { db.close(); }
+  const before = rows();
+  await assert.rejects(store.put(operation('b', 'b', epoch + 1)));
+  assert.deepEqual(rows(), before);
 });

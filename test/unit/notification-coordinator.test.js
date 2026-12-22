@@ -196,17 +196,6 @@ test('旧回执保留已读及冷却，诊断语义变更合并一次，旧点�
   assert.equal((await api.poll('a')).claim, undefined);
 });
 
-test('升级只保留旧摘要入口，不将历史数据作为新变化通知', async t => {
-  const api = fixture(t);
-  api.state.counts.pending = 0;
-  await api.observe('a', mergeNoticeFacts(facts(), [{ id: added.id, kind: 'localModified', version: 'legacy' }]));
-  const item = await api.poll('a');
-  assert.equal(item.claim, undefined);
-  assert.equal(item.unread, false);
-  assert.equal(item.badgeCount, 1);
-  assert.equal((await api.request('noticeOpen', item.route)).initialKind, 'local');
-});
-
 test('重复稳定扫描撞上回执写盘时不丢掉唯一的桌面领取资格', async t => {
   const saving = Promise.withResolvers(), release = Promise.withResolvers();
   const store = { async read() { return null; }, async write(key, record) {

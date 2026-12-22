@@ -120,7 +120,7 @@
 | PHP adapter | `lib/adapters/php/*.js` | 框架探测、路由解析、控制器解析、校验规则解析、响应结构解析 |
 | 扫描器 | `lib/scan.js` | 调用 adapter、合并结果、产出 `EndpointDescriptor[]` 与诊断信息 |
 | 指纹 | `lib/fingerprint.js` | 规范化 JSON → sha256 → 短哈希 |
-| 基线 | `lib/baseline.js` | 读写基线文件、原子写、版本校验、按项目隔离 |
+| 本地存储 | `lib/sqlite.js`、`lib/baseline.js` | SQLite 事务、记录校验、按项目隔离 |
 | 差异 | `lib/diff.js` | 当前扫描结果 vs 基线 → `ChangeItem[]` |
 | 触发 | `lib/triggers/*.js` | 会话事件、turn 结束、文件监听、手动触发 |
 | 询问 | `lib/ask.js` | 生成询问文案、合并批次、记录忽略 |
@@ -242,52 +242,16 @@ interface ChangeItem {
 }
 ~~~
 
-### 4.3 基线文件格式
+### 4.3 SQLite 存储与基线
 
-路径：`~/.dsh/apifox-docs/baselines/<projectKey>.json`
+宿主使用 `node:sqlite`，插件本地状态只写 `~/.dsh/apifox-docs/state.sqlite`，不读取或迁移旧文件。配置及凭据仍由 DSH 管理。数据库通过 `application_id` 和 `user_version` 识别，未知数据库拒绝写入。各表按键保存正文、更新时间和修订号；扫描缓存使用 BLOB，其余业务记录为文本。
+
+基线表为 `baselines`，键为 `projectKey`。
 `projectKey` 取身份的 SHA-256 前 24 位。Git 身份包含标准化后的 origin（无 origin 时取 Git 公共目录）、仓库内项目相对路径和 Git 分支，游离 HEAD 以提交标识区分。Git 不可用时采用项目实际路径。Apifox 项目 ID 和目标分支 ID 也参与隔离。Git 探测只读取本地信息。
 
-~~~json
-{
-  "version": 1,
-  "projectRoot": "D:/Projects/lonsdor-center",
-  "key": "5ba9563ba9563ba9563ba956",
-  "mode": "git",
-  "branch": "master",
-  "projectId": 1234567,
-  "createdAt": "2026-12-15T09:00:00.000Z",
-  "updatedAt": "2026-12-15T09:30:00.000Z",
-  "endpoints": {
-    "GET /api/v1/user/{id}": {
-      "fingerprint": "3f9a1c2d",
-      "contract": {},
-      "status": "synced",
-      "source": { "file": "app/api/controller/User.php", "line": 42 },
-      "confidence": "certain"
-    },
-    "POST /api/v1/order": {
-      "fingerprint": "7b21e0aa",
-      "contract": {},
-      "status": "ignored",
-      "ignoredAt": "2026-12-15T09:10:00.000Z",
-      "ignoredBy": "user",
-      "source": { "file": "app/api/controller/Order.php", "line": 18 }
-    }
-  },
-  "meta": {
-    "adapter": "php",
-    "framework": "thinkphp",
-    "lastFullScanAt": "2026-12-15T09:00:00.000Z"
-  }
-}
-~~~
+基线包含 `endpoints`（初始观测）、`confirmations`（确认事实）、`ignores`（忽略版本）、`attempts`（待核对或失败记录）和 `meta`。指纹与字段差异索引用于版本比较；首次观测不等于已同步。基线最多 16 MiB，每个记录分区最多 10000 项。损坏记录不自动覆盖。
 
-字段说明：
-
-- `status` 的值包括 `synced`（M3 已纳入本地初始快照）、`pending`（待重新确认）和 `ignored`（用户明确忽略）。
-- `fingerprint` 是接口定义指纹。`contract` 为字段差异比较索引，记录字段名、类型和摘要。凭据以及完整请求和响应样例不进入基线。
-
-写入同一份基线时使用项目锁，临时文件写完后原子替换，最大 1 MiB 或 5000 项。无效版本和损坏文件会在重建前备份。
+`withStore` 只接受同步回调。跨扫描、网络请求或其他异步操作时，用 `baseline_locks` 或 `binding_locks` 的独立锁行保护同一作用域，提交前再次核对所有权和修订号，不跨 `await` 持有数据库事务。
 
 ---
 
@@ -463,7 +427,7 @@ return json(['code' => 0, 'msg' => 'ok', 'data' => [
 
 后台读现有基线。初次建立、重置、忽略和同步继续由相应工具执行。确定项进入待确认列表，不确定项单独计数。仅在基线与扫描范围一致且可完整判定时产生删除项。接口签名复用基线指纹来区分契约变化，输出最多 50 个接口 ID 并受字节上限约束。
 
-监听快照写在 `~/.dsh/apifox-docs/watch/<projectKey>.json`，按项目、Git 分支与 Apifox 目标隔离。快照使用版本校验和原子替换，大小上限为 64 KiB，读写异常时继续使用内存状态。
+监听快照保存在 `watch_state` 表，按项目、Git 分支与 Apifox 目标隔离。使用版本校验和事务更新，上限 64 KiB，读写异常时继续使用内存状态。
 
 ### 6.4 监听范围
 
@@ -499,7 +463,7 @@ tests/**
 | 单轮扫描软时限 | 15 秒，连续三次失败后停止监听 |
 | 监听目录 | 最高 512 个 |
 | 监听状态文件 | 64 KiB |
-| 基线文件 | 1 MiB（最多 5000 个接口） |
+| 基线记录 | 16 MiB（每个分区最多 10000 项） |
 
 ---
 
@@ -753,20 +717,20 @@ Content-Type: application/json
 ### 10.2 apifox_docs_scan
 
 参数：`{ root?: string, adapter?: string, full?: boolean }`
-默认从当前 DSH 会话目录扫描，`root` 可指定会话工作区内的子目录。结果包含框架、接口统计、诊断和本次扫描的完整性。`full: true` 或结果超出 4 KiB 时，工具会返回摘要和完整报告路径。报告保存在 `~/.dsh/apifox-docs/scan/`。
+默认从当前 DSH 会话目录扫描，`root` 可指定会话工作区内的子目录。`full: true` 或结果超出 4 KiB 时，返回摘要和 `report`，完整扫描结果保存在 SQLite。
 
 ### 10.3 apifox_docs_diff
 
 参数：`{ root?: string, includeUncertain?: boolean }`
-返回 `changes`、`summary`、基线统计和扫描覆盖信息。首次完整读取源码时保存确定接口并返回零条变更。默认只列确定项，最多 50 条和 4 KiB，超出时在用户目录的 `diff/` 下生成完整报告。
+返回 `changes`、`summary`、基线统计和扫描覆盖信息。首次完整读取源码时保存确定接口并返回零条变更。默认只列确定项，最多 50 条和 4 KiB，超出时返回 SQLite 报告引用。
 
 ### 10.4 apifox_docs_preview
 
-参数为非空的 `endpointIds: string[]`，以及可选的 `output: "summary" | "file"`、`root`、`title`、`version`。工具在当前会话工作区重新扫描，拒绝未知接口 ID，重复 ID 只保留一次。标题默认使用 Composer 项目名，缺省时取项目目录名。API 版本默认为 `1.0.0`。
+参数为非空的 `endpointIds: string[]`，以及可选的 `output: "summary" | "sqlite"`、`root`、`title`、`version`。工具在当前会话工作区重新扫描，拒绝未知接口 ID，重复 ID 只保留一次。标题默认使用 Composer 项目名，缺省时取项目目录名。API 版本默认为 `1.0.0`。
 
 预览生成 OpenAPI 3.0.3。`operationId` 由规范 HTTP 方法和路径稳定生成。可选路径参数在 OpenAPI 中设为必填，并记录转换警告。源码与诊断信息保留在本地，不向导出或同步文档添加 `x-dsh-*` 扩展；保留 `x-apifox-folder` 目录信息。比较和导出时忽略全局 `Authorization` 请求头。
 
-`summary` 模式返回路径、接口数、字段数、JSON 字节数、校验结果与警告。字段数累计参数和 Schema 中递归出现的 `properties` 字段。`file` 模式还会在 `~/.dsh/apifox-docs/preview/` 的独立目录中原子写入 `openapi-<时间戳>.json`。长列表会在 4 KiB 摘要内截断，计数仍包含完整结果。
+`summary` 模式返回路径、接口数、字段数、JSON 字节数、校验结果与警告。`sqlite` 模式将完整 OpenAPI 文档写入 `reports` 表并返回 `report`。
 
 离线校验使用本地 OpenAPI 3.0 Schema，并补充路径参数与操作标识等语义约束。Apifox 端的导入验收使用测试项目手动导入生成的 JSON。
 
@@ -802,7 +766,7 @@ Content-Type: application/json
 - 每批 50 个接口串行上传，遇不可重试错误立即停止剩余批次；
 - 只有确认写入的接口才在基线标记 `synced`，失败接口保持 `pending`；
 - 错误信息与日志对长度不小于 8 的令牌做脱敏；
-- 输出超过 4 KiB 时导出到 `~/.dsh/apifox-docs/sync/`。
+- 输出超过 4 KiB 时保存完整同步报告，返回摘要和 `report`。
 
 ### 10.6 apifox_docs_baseline
 
@@ -822,7 +786,7 @@ Content-Type: application/json
 ### 10.8 输出大小控制
 
 - 工具返回值默认限 4KB；
-- 超限时写文件 + 返回摘要 + 文件路径；
+- 扫描、差异、同步及显式预览报告返回 `report: { key, database, bytes }`；用 `apifox_docs_report({ key, offset? })` 读取，按 `nextOffset` 字节偏移续读、拼接 `text` 后解析 JSON。报告最多保留 100 份、合计 128 MiB；
 - 不在工具输出里回显 OpenAPI 全文（除非用户显式要求）。
 
 ---
@@ -871,8 +835,7 @@ Content-Type: application/json
 ### 11.4 路径安全
 
 - 所有文件操作限制在项目根目录内（`path.resolve` 后校验前缀）；
-- 基线文件写入 `~/.dsh/apifox-docs/`，不写项目仓库；
-- 预览文件同样写入 `~/.dsh/apifox-docs/preview/`。
+- 基线、缓存、绑定、观察、发布、历史及完整报告统一保存在插件 SQLite 数据库，不写项目仓库。
 
 ---
 

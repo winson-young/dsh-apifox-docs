@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { databasePath, withStore } from '../../lib/sqlite.js';
 import { readWatchState, writeWatchState } from '../../lib/watch/state.js';
 
 const identity = { key: 'ab01'.repeat(6), projectRoot: '/work/project' };
@@ -34,9 +36,10 @@ function sample(project = identity) {
 async function fixture(t) {
   const storageHome = await realpath(await mkdtemp(join(tmpdir(), 'apifox-watch-state-')));
   t.after(() => rm(storageHome, { recursive: true, force: true }));
-  const directory = join(storageHome, '.dsh', 'apifox-docs', 'watch');
-  const file = join(directory, identity.key + '.json');
-  return { storageHome, directory, file };
+  const file = databasePath(storageHome);
+  const get = () => withStore(storageHome, false, (db) => db.get('watch_state', identity.key));
+  const put = (value) => withStore(storageHome, true, (db) => db.put('watch_state', identity.key, value));
+  return { storageHome, directory: dirname(file), file, get, put };
 }
 
 test('持久化监听状态并恢复冷却，读取缺失状态不创建目录', async (t) => {
@@ -45,14 +48,27 @@ test('持久化监听状态并恢复冷却，读取缺失状态不创建目录',
   assert.deepEqual(await readWatchState(identity, options), { state: null });
   assert.deepEqual(await readdir(options.storageHome), []);
   assert.deepEqual(await writeWatchState(identity, state, options), {});
-  assert.deepEqual(JSON.parse(await readFile(options.file, 'utf8')), state);
+  assert.deepEqual(JSON.parse(options.get().value), state);
   assert.deepEqual(await readWatchState(identity, options), { state });
   if (process.platform !== 'win32') assert.equal((await stat(options.file)).mode & 0o777, 0o600);
 
   const next = { version: 2, projectRoot: identity.projectRoot, projectKey: identity.key, pending: null };
   assert.deepEqual(await writeWatchState(identity, next, options), {});
   assert.deepEqual(await readWatchState(identity, options), { state: next });
-  assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
+  assert.deepEqual(await readdir(options.directory), [basename(options.file)]);
+});
+
+test('忽略旧监听文件，首次保存时既不迁移也不改写', async (t) => {
+  const options = await fixture(t);
+  const old = join(options.directory, 'watch', identity.key + '.json');
+  await mkdir(dirname(old), { recursive: true });
+  await writeFile(old, JSON.stringify(sample()));
+  assert.deepEqual(await readWatchState(identity, options), { state: null });
+  assert.deepEqual(await readdir(options.directory), ['watch']);
+  const state = { ...sample(), pending: null };
+  assert.deepEqual(await writeWatchState(identity, state, options), {});
+  assert.deepEqual(await readWatchState(identity, options), { state });
+  assert.equal(await readFile(old, 'utf8'), JSON.stringify(sample()));
 });
 
 test('日常变更保留失败分组，失败 ID 与其他分组共用 50 条上限', async (t) => {
@@ -80,7 +96,7 @@ test('项目状态按 key 隔离并核对项目根目录和落盘 key', async (t
   const moved = await readWatchState({ ...identity, projectRoot: other.projectRoot }, options);
   assert.equal(moved.state, null);
   assert.match(moved.warning, /身份无效/);
-  await writeFile(options.file, JSON.stringify({ ...sample(), projectKey: other.key }));
+  options.put(JSON.stringify({ ...sample(), projectKey: other.key }));
   const mismatch = await readWatchState(identity, options);
   assert.equal(mismatch.state, null);
   assert.match(mismatch.warning, /身份无效/);
@@ -88,7 +104,6 @@ test('项目状态按 key 隔离并核对项目根目录和落盘 key', async (t
 
 test('损坏、旧版、无效 UTF-8 和超限内容均返回静态警告', async (t) => {
   const options = await fixture(t);
-  await mkdir(options.directory, { recursive: true });
   const cases = [
     ['private unfinished JSON', /损坏/],
     [Buffer.from([0xff]), /损坏/],
@@ -97,12 +112,12 @@ test('损坏、旧版、无效 UTF-8 和超限内容均返回静态警告', asyn
     [' '.repeat(64 * 1024 + 1), /大小上限/],
   ];
   for (const [data, pattern] of cases) {
-    await writeFile(options.file, data);
+    options.put(data);
     const result = await readWatchState(identity, options);
     assert.equal(result.state, null);
     assert.match(result.warning, pattern);
     assert.doesNotMatch(result.warning, /private|apifox-watch-state/);
-    assert.deepEqual(await readFile(options.file), Buffer.from(data));
+    assert.deepEqual(options.get().value, data);
   }
   assert.deepEqual(await writeWatchState(identity, sample(), options), {});
   assert.deepEqual(await readWatchState(identity, options), { state: sample() });
@@ -116,7 +131,7 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
   accepted.pending.summary.changed = 102;
   assert.deepEqual(await writeWatchState(identity, accepted, options), {});
   assert.deepEqual(await readWatchState(identity, options), { state: accepted });
-  const previous = await readFile(options.file);
+  const previous = options.get();
   const invalid = [
     (value) => { value.config = { token: 'secret-token' }; },
     (value) => { value.pending.source = 'raw-source'; },
@@ -150,13 +165,13 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
     const result = await writeWatchState(identity, candidate, options);
     assert.match(result.warning, /结构|大小上限/);
     assert.doesNotMatch(result.warning, /secret-token|raw-source/);
-    assert.deepEqual(await readFile(options.file), previous);
+    assert.deepEqual(options.get(), previous);
   }
-  assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
+  assert.deepEqual(await readdir(options.directory), [basename(options.file)]);
   for (const mutate of invalid) {
     const candidate = sample();
     mutate(candidate);
-    await writeFile(options.file, JSON.stringify(candidate));
+    options.put(JSON.stringify(candidate));
     const result = await readWatchState(identity, options);
     assert.equal(result.state, null);
     assert.match(result.warning, /结构|大小上限/);
@@ -166,10 +181,10 @@ test('校验白名单、ISO 时间、签名、摘要、ID 和 UTF-8 字节数', 
 test('允许恰好 64 KiB 的有效 JSON 并拒绝多一个字节', async (t) => {
   const options = await fixture(t);
   const state = { ...sample(), lastError: '' };
-  const overhead = Buffer.byteLength(JSON.stringify(state) + '\n');
+  const overhead = Buffer.byteLength(JSON.stringify(state));
   state.lastError = 'x'.repeat(64 * 1024 - overhead);
   assert.deepEqual(await writeWatchState(identity, state, options), {});
-  assert.equal((await stat(options.file)).size, 64 * 1024);
+  assert.equal(Buffer.byteLength(options.get().value), 64 * 1024);
   assert.deepEqual(await readWatchState(identity, options), { state });
   const tooLarge = { ...state, lastError: state.lastError + 'x' };
   assert.match((await writeWatchState(identity, tooLarge, options)).warning, /大小上限/);
@@ -215,7 +230,7 @@ test('拒绝路径注入、目录链接、硬链接和目标目录', async (t) =
   }
   await mkdir(options.file);
   await assertBlocked();
-  assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
+  assert.deepEqual(await readdir(options.directory), [basename(options.file)]);
 });
 
 test('取消沿用调用方原因且保留已提交状态', async (t) => {
@@ -226,8 +241,14 @@ test('取消沿用调用方原因且保留已提交状态', async (t) => {
   await assert.rejects(readWatchState(identity, { ...options, signal }), (error) => error === reason);
   await assert.rejects(writeWatchState(identity, { ...sample(), pending: null }, { ...options, signal }),
     (error) => error === reason);
+  const controller = new AbortController();
+  const reading = readWatchState(identity, { ...options, signal: controller.signal });
+  const pending = writeWatchState(identity, { ...sample(), pending: null }, { ...options, signal: controller.signal });
+  controller.abort(reason);
+  await assert.rejects(reading, (error) => error === reason);
+  await assert.rejects(pending, (error) => error === reason);
   assert.deepEqual(await readWatchState(identity, options), { state: sample() });
-  assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
+  assert.deepEqual(await readdir(options.directory), [basename(options.file)]);
 });
 
 test('替换期间读取方只看到完整快照，写后没有暂存文件', async (t) => {
@@ -235,7 +256,17 @@ test('替换期间读取方只看到完整快照，写后没有暂存文件', as
   const before = { ...sample(), lastError: '旧'.repeat(8_000) };
   const after = { ...sample(), pending: null, lastError: '新'.repeat(6_000) };
   assert.deepEqual(await writeWatchState(identity, before, options), {});
-  const writing = writeWatchState(identity, after, options);
+  const reader = new DatabaseSync(options.file, { readOnly: true });
+  try {
+    const select = reader.prepare('SELECT value FROM watch_state WHERE key = ?');
+    withStore(options.storageHome, true, (db) => {
+      db.put('watch_state', identity.key, JSON.stringify(after));
+      assert.deepEqual(JSON.parse(select.get(identity.key).value), before);
+    });
+    assert.deepEqual(JSON.parse(select.get(identity.key).value), after);
+  } finally { reader.close(); }
+  assert.deepEqual(await writeWatchState(identity, before, options), {});
+  const writing = writeWatchState(identity, after, { ...options, signal: new AbortController().signal });
   for (let i = 0; i < 8; i++) {
     const result = await readWatchState(identity, options);
     assert.ok(result.state, result.warning);
@@ -243,5 +274,5 @@ test('替换期间读取方只看到完整快照，写后没有暂存文件', as
   }
   assert.deepEqual(await writing, {});
   assert.deepEqual(await readWatchState(identity, options), { state: after });
-  assert.deepEqual(await readdir(options.directory), [identity.key + '.json']);
+  assert.deepEqual(await readdir(options.directory), [basename(options.file)]);
 });

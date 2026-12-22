@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHost } from '../../lib/index.js';
-import { resolveStoragePaths } from '../../lib/config.js';
+import { withStore } from '../../lib/sqlite.js';
 
 async function fixture(t, { multi = false, inventoryReader = null } = {}) {
   const storageHome = await mkdtemp(join(tmpdir(), 'directory-context-'));
@@ -41,13 +41,7 @@ async function fixture(t, { multi = false, inventoryReader = null } = {}) {
   const session = (id) => ({ header: { id, cwd } });
   const open = (id) => events.get('session/created')(session(id));
   const close = (id) => events.get('session/disposed')(session(id));
-  async function bindingFiles() {
-    const dir = join(resolveStoragePaths(storageHome).baselineDir, 'project-bindings');
-    return Promise.all((await readdir(dir)).map(async (name) => {
-      const { ino, mtimeNs } = await stat(join(dir, name), { bigint: true });
-      return { name, ino, mtimeNs };
-    }));
-  }
+  const bindings = () => withStore(storageHome, false, db => db.list('project_bindings'));
   const tool = (id, name, args = {}) => tools.get('apifox_docs_' + name).execute(args, {
     agent: { session: session(id) }, signal: new AbortController().signal,
   });
@@ -70,11 +64,11 @@ async function fixture(t, { multi = false, inventoryReader = null } = {}) {
     } while (Date.now() < deadline);
     assert.fail(`${id} 未就绪 ${JSON.stringify(state)}`);
   }
-  return { call, bind, ready, tool, open, close, bindingFiles, async reload() { await unload(); load(); } };
+  return { call, bind, ready, tool, open, close, bindings, async reload() { await unload(); load(); } };
 }
 
 test('单个 PHP 子目录绑定一次，新开三个会话都继承同一绑定并自动初始化', async (t) => {
-  const { call, bind, ready, open, bindingFiles } = await fixture(t);
+  const { call, bind, ready, open, bindings } = await fixture(t);
   const initial = await call('first');
   assert.equal(initial.binding, null);
   assert.equal(initial.candidateId, initial.candidates[0].id);
@@ -85,8 +79,8 @@ test('单个 PHP 子目录绑定一次，新开三个会话都继承同一绑定
   assert.ok(saved.binding.revision);
   const baseline = await ready('first', 7);
   assert.equal(baseline.counts.unpublished, 4);
-  const files = await bindingFiles();
-  assert.equal(files.length, 1);
+  const rows = bindings();
+  assert.equal(rows.length, 1);
   await Promise.all(['a', 'b', 'c'].map(async (id) => {
     await open(id);
     const view = await call(id);
@@ -94,7 +88,7 @@ test('单个 PHP 子目录绑定一次，新开三个会话都继承同一绑定
     assert.deepEqual(view.directoryBinding, saved.directoryBinding);
     assert.deepEqual((await ready(id, 7)).counts, baseline.counts);
   }));
-  assert.deepEqual(await bindingFiles(), files);
+  assert.deepEqual(bindings(), rows);
 });
 
 test('临时覆盖只影响发起会话，主动恢复或重载宿主后使用目录默认值', async (t) => {

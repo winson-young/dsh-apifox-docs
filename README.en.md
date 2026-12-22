@@ -34,7 +34,7 @@ The order quantity `items[].quantity` changed from a `string` to an `integer`. S
 
 ### 1. Install and connect
 
-Requires DeepSeek Harness (DSH) `^0.3.0-rc.2`. Replace `web` with your DSH profile name.
+Requires DeepSeek Harness (DSH) `^0.3.0-rc.2` and a host runtime with built-in `node:sqlite` support. We recommend Node.js 24. Replace `web` with your DSH profile name.
 
 ```bash
 dsh plugin --profile web add dsh-apifox-docs
@@ -45,6 +45,8 @@ Create a system-level access token in your Apifox account settings. Open **Setti
 ![Apifox connection settings with the API key field, change notifications and advanced options](docs/images/settings-en.png)
 
 ### 2. Link a local folder
+
+> **Upgrading from file-based storage?** The plugin does not read, migrate or automatically delete old files. It does not restore previous bindings, confirmations, ignores, upload status or sync history. Relink the folder and use **Check now** to review the remote project before deciding what to publish.
 
 Open **Session panel → Apifox Docs** in a main session. If several PHP projects share the workspace, select a local folder first. Click **Choose Apifox project**, search by name, team or ID, verify the destination and click **Link folder**.
 
@@ -136,22 +138,30 @@ History preserves the original outcome. For unconfirmed uploads, use **Rescan** 
 
 ## Tool reference
 
-Try asking DSH to scan the current PHP project and export the order endpoint as OpenAPI without uploading it. This works offline without a key.
+Try asking DSH to scan the current PHP project and save an OpenAPI preview of the order endpoint locally without uploading it. This works offline without a key.
 
 | DSH tool | Common use |
 | --- | --- |
 | `apifox_docs_status` | Check configuration, framework and binding. |
-| `apifox_docs_scan` | Find endpoint IDs. Set `full: true` to export the report. |
-| `apifox_docs_preview` | Pass `endpointIds` to preview OpenAPI 3.0.3. Use `output: "file"` for a [manually importable JSON file](https://docs.apifox.com/import-openapi-swagger). |
+| `apifox_docs_scan` | Find endpoint IDs. Set `full: true` to save the complete scan report in SQLite. |
+| `apifox_docs_preview` | Pass `endpointIds` to preview OpenAPI 3.0.3. The default is a summary. Use `output: "sqlite"` to save the full OpenAPI JSON. |
 | `apifox_docs_diff` | List daily changes. Set `includeUncertain: true` to include uncertain paths. |
 | `apifox_docs_local_changes` | Inspect local changes for the linked session. `action` defaults to `list`. Use `detail` to inspect an item and `dismiss` only to mark it handled locally. Both require the item’s `id` and `version`. |
 | `apifox_docs_baseline` | Use `show`, `ignore` or `unignore`. `reset` resets sync baseline observations for the next complete scan, not the separate local change records. |
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
 | `apifox_docs_sync` | Pass one method ID per path. Validate offline with `dryRun: true`. |
+| `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. `verify` checks local records only and never resends an upload. |
+| `apifox_docs_report` | Read a local report in chunks by `key`. Pass `offset` to continue. |
 
 `apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. To filter `list`, use `query`, `method`, `kind` and `issue` for search text, uppercase HTTP method, local status and parsing issue, e.g. `{"method":"POST","issue":"responseUnknown"}`. Keep the same filters on the next page, passing `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload and check the item again. Open the panel for truncated details.
 
-`apifox_docs_preview` and `dryRun` use local information only. They do not include remote sections. Avoid overwriting existing documentation with an incomplete offline export. For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
+**Read a full report.** Full scans, previews with `output: "sqlite"` and oversized scan, diff and sync results return `report: { key, database, bytes }` instead of a separate file. `database` is the local database path. The `key` (e.g. `scan:<uuid>`) identifies a row in the `reports` table whose `value` contains the full JSON.
+
+Call `apifox_docs_report({key: report.key})`. If the result includes `nextOffset`, repeat with the same `key` and `offset: nextOffset`. Concatenate the `text` chunks in order before parsing the JSON. Use the complete OpenAPI preview for [manual import into Apifox](https://docs.apifox.com/import-openapi-swagger).
+
+Reports stay on this machine. The database retains up to 100 reports totaling at most 128 MiB. When a new report would exceed either limit, the plugin removes the oldest reports first.
+
+`apifox_docs_preview` and `dryRun` use local information only. They do not include remote sections. Avoid overwriting existing documentation with an incomplete offline preview. For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 
 ```json
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}
@@ -170,7 +180,7 @@ Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` for
 
 Comparisons and exports skip the global `Authorization` header, regardless of case. Other headers and query parameters with the same name are unaffected. Source locations, confidence and diagnostics stay local. Exported and synced documents omit `x-dsh-*` extensions.
 
-All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Batches of 50 run in sequence. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically.
+All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Batches of 50 run in sequence. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically. For sync results over 4 KiB, see the [tool reference](#tool-reference) to read the full report.
 
 </details>
 
@@ -194,24 +204,26 @@ Desktop alerts require a connected client with a mounted session header. A blank
 
 Bound sessions share directory watchers. Up to eight directories are watched with two concurrent scans. Extra directories queue. Saves are grouped over 400 ms by default, up to five seconds. Automatic scans of one folder start at least two seconds apart. A pause persists across reloads until you click **Resume watching**.
 
-Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files from 100 candidate files onward. Open **More actions → Statistics and diagnostics** in the session panel to check timings and cache hits. Clearing the scan cache preserves confirmations and ignores.
+Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files from 100 candidate files onward. Open **More actions → Statistics and diagnostics** in the session panel to check timings and cache hits.
+
+Click **Clear scan cache for this folder** in that dialog to reparse files on the next scan. This keeps baselines, confirmations and ignores. **Do not delete the database to clear the cache.** It also holds records for other projects.
 
 </details>
 
 <details>
-<summary>Bindings, upgrades and storage</summary>
+<summary>Bindings, project suggestions and local storage</summary>
 
 Suggestions use Git and Composer metadata, folder names and past selections. Temporary overrides expire when the host releases the session or the plugin reloads. Changing a folder default invalidates affected plans and stops pending uploads. Verify any requests already sent.
 
-Folder bindings under `~/.dsh/apifox-docs/project-bindings/` contain no keys. Relink if you used only legacy global or session targets. Baselines under `~/.dsh/apifox-docs/baselines/` distinguish local repository, subdirectory, Git branch, Apifox project and target branch. Without Git, the actual folder identifies the local project.
+The plugin stores local state in `~/.dsh/apifox-docs/state.sqlite`: folder bindings, session preferences, project matching history, baselines, scan cache, watcher state, notification receipts, local changes, publish logs, sync history and tool reports. DSH still manages plugin settings and credentials.
 
-Local changes persist separately under `~/.dsh/apifox-docs/local-observations/` by actual folder, Git branch, Apifox destination and scan scope. Tracking resumes after restart. If only a sync baseline exists, tracking starts with the first complete scan after upgrade, without backfilling earlier edits. A parser version change silently rebuilds the comparison data and keeps summaries of outstanding older entries.
+Baselines distinguish local repository, subdirectory, Git branch, Apifox project and target branch. Without Git, the actual folder identifies the local project.
+
+Local changes are independent of the sync baseline and scoped by actual folder, Git branch, Apifox destination and scan scope. Tracking resumes after restart. When the parser version changes, the next complete, stable scan establishes a new starting point without keeping summaries of previous pending changes.
 
 An incomplete scan retains previous results and cannot establish removals. Check disk space and permissions for storage errors, or narrow the scan scope if the tracking limit is reached. Rescan after resolving the issue. Do not reset the baseline or bulk upload to restore local notifications.
 
-If the baseline version is unsupported, the plugin leaves the file intact and stops automatic rebuilding. Back up the file if you need its contents. Run `apifox_docs_baseline` with `action: "reset"`, then `apifox_docs_diff` for the same folder. Previous confirmations and ignores do not migrate. Check Apifox before uploading.
-
-Local history retains up to 90 days, 1,000 operations or 10 MiB per scope, whichever comes first, with a 100 MiB global limit. Clearing history affects only the current session and scope.
+Sync history retains up to 90 days, 1,000 operations or 10 MiB per scope, whichever comes first, with a 100 MiB global limit. Clearing history affects only the current session and scope.
 
 </details>
 

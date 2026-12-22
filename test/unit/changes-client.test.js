@@ -333,18 +333,18 @@ test('远端缺失需手动勾选，远端核对恢复后即使列表未变化�
   assert.equal(app.view.selection.get(item.id), item);
 });
 
-test('旧快照只恢复手选项，不把自动勾选项送去校验或跨筛选重新勾选', async () => {
+test('不恢复旧快照中的手选或自动勾选项', async () => {
   const manual = row('GET /orders'), auto = row('GET /cart', 'added');
   const memory = { snapshot: { ...target, selected: [manual, auto], automatic: [auto.id] } };
   const app = setup([manual, auto], {}, memory);
   await app.model.onStatus('sync');
-  assert.deepEqual(Array.from(app.calls[0][1].selected, ({ id }) => id), [manual.id]);
-  assert.deepEqual([...app.view.selection.keys()], [manual.id]);
+  assert.deepEqual(Array.from(app.calls[0][1].selected, ({ id }) => id), []);
+  assert.deepEqual([...app.view.selection.keys()], []);
   app.data.items[1] = { ...auto, remoteMissing: true };
   app.data.version = 'v2';
   await app.model.list({ query: 'other' });
   assert.equal(app.view.items.length, 0);
-  assert.deepEqual([...app.view.selection.keys()], [manual.id]);
+  assert.deepEqual([...app.view.selection.keys()], []);
 });
 
 test('同步预览保留计划中的方法、目录依据和导入规则，配置的目录优先', () => {

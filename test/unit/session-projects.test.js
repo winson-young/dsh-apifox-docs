@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { registerProjectRpc, sessionWorkspace } from '../../lib/project-rpc.js';
 import { createSessionProjects } from '../../lib/session-projects.js';
 import { resolveConfig } from '../../lib/config.js';
+import { createSessionPreferences } from '../../lib/session-preferences.js';
+import { rootKeyOf } from '../../lib/project-bindings.js';
+import { createMatchHistory } from '../../lib/project-match/history.js';
+import { withStore } from '../../lib/sqlite.js';
 
 const first = { id: 10, name: '订单' };
 const second = { id: 20, name: '库存' };
@@ -53,20 +58,73 @@ test('目录绑定离线恢复，登录账号发生变化后发送前重新检�
   assert.equal(result.binding, null);
 });
 
+test('旧目录绑定、会话偏好与推荐历史不读取、不迁移、不改写', async t => {
+  const { workspace, storageHome, connect } = await fixture(t);
+  const projectRoot = await realpath(workspace);
+  const rootKey = rootKeyOf(projectRoot);
+  const sessionKey = createHash('sha256').update('main').digest('hex');
+  const now = new Date().toISOString();
+  const old = [
+    ['project-bindings', rootKey, { version: 1, rootKey, projectRoot, workspaceRoot: projectRoot, projectId: 20,
+      projectName: second.name, target: null, revision: randomUUID(), createdAt: now, updatedAt: now }],
+    ['session-preferences', sessionKey, { version: 1, sessionId: 'main', workspaceRoot: workspace, localRoot: '.',
+      paused: true, revision: randomUUID() }],
+    ['match-history', rootKey, { projectId: 20, name: second.name, confirmedAt: now, source: 'directory' }],
+  ];
+  const files = new Map();
+  for (const [folder, key, value] of old) {
+    const dir = join(storageHome, '.dsh', 'apifox-docs', folder);
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, key + '.json');
+    files.set(path, JSON.stringify(value));
+    await writeFile(path, files.get(path));
+  }
+  const service = connect();
+  assert.equal((await service.overview('main', false, workspace)).binding, null);
+  assert.equal(await createSessionPreferences(storageHome).read('main'), null);
+  assert.equal(await createMatchHistory(storageHome).read(rootKey), undefined);
+  const saved = await service.bind('main', 10, null, workspace, { mode: 'directory', revision: null });
+  assert.equal(saved.binding.id, 10);
+  assert.equal(saved.binding.paused, false);
+  assert.deepEqual(await createMatchHistory(storageHome).read(rootKey), { projectId: 10 });
+  for (const [path, value] of files) assert.equal(await readFile(path, 'utf8'), value);
+});
+
 test('损坏的目录记录不能自动替换', async (t) => {
   const { workspace, storageHome, connect } = await fixture(t);
-  const dir = join(storageHome, '.dsh', 'apifox-docs');
   const service = connect();
   assert.equal((await service.overview('main', false, workspace)).binding, null);
   await service.bind('main', 20, null, workspace, { mode: 'directory', revision: null });
   const key = (await service.getBinding('main')).rootKey;
-  const file = join(dir, 'project-bindings', key + '.json');
-  await writeFile(file, '{');
+  withStore(storageHome, true, db => db.put('project_bindings', key, '{'));
   const broken = await service.overview('main', false, workspace);
   assert.equal(broken.code, 'BINDING_CORRUPT');
   assert.equal(broken.binding, null);
   assert.equal((await service.bind('main', 10, null, workspace, { mode: 'directory', revision: null })).code, 'BINDING_CORRUPT');
-  assert.equal(await readFile(file, 'utf8'), '{');
+  assert.equal(withStore(storageHome, false, db => db.get('project_bindings', key).value), '{');
+});
+
+test('会话偏好仅保存本地选项，拒绝覆盖损坏或超限的记录', async t => {
+  const { storageHome, workspace } = await fixture(t);
+  const prefs = createSessionPreferences(storageHome);
+  const state = { workspaceRoot: workspace, localRoot: '.', paused: true, revision: randomUUID() };
+  const read = () => withStore(storageHome, false, db => db.get('session_projects', 'main'));
+  await prefs.write('main', { ...state, projectId: 10, accessToken: 'secret' });
+  assert.deepEqual(JSON.parse(read().value), { version: 1, sessionId: 'main', ...state });
+  assert.deepEqual(await createSessionPreferences(storageHome).read('main'), state);
+  assert.equal(await prefs.read('other'), null);
+  await assert.rejects(prefs.write('main', { ...state, localRoot: '../api' }));
+  await assert.rejects(prefs.write('main', { ...state, localRoot: 'x'.repeat(16384) }));
+  assert.deepEqual(await prefs.read('main'), state);
+  await prefs.write('main', null);
+  assert.equal(await prefs.read('main'), null);
+  for (const value of ['{', ' '.repeat(16385), JSON.stringify({ version: 1, sessionId: 'other', ...state })]) {
+    withStore(storageHome, true, db => db.put('session_projects', 'main', value));
+    await assert.rejects(prefs.read('main'));
+    await assert.rejects(prefs.write('main', state));
+    await assert.rejects(prefs.write('main', null));
+    assert.equal(read().value, value);
+  }
 });
 
 test('其他会话改绑时保留临时目标，恢复后沿用最新目录默认项目', async (t) => {

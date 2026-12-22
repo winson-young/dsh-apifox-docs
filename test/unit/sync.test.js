@@ -442,8 +442,8 @@ test('错误过多时导出完整报告并裁剪输出', async (t) => {
   );
   assert.equal(result.ok, false);
   assert.equal(result.truncated, true);
-  assert.ok(result.file);
-  assert.match(result.file, /result-.*\.json$/);
+  assert.match(result.report.key, /^sync:/);
+  assert.ok(result.report.bytes > 4096);
   assert.ok(result.errors.length > 0);
   assert.ok(result.errors.length <= 20);
   assert.equal(result.baseline.updated, 0);

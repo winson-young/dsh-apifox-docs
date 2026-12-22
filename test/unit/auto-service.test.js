@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFile, cp, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createLocalChanges } from '../../lib/local-changes/service.js';
 import { scanProject } from '../../lib/scan.js';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { registerHost } from '../../lib/index.js';
-import { resolveStoragePaths } from '../../lib/config.js';
+import { withStore } from '../../lib/sqlite.js';
 import { createAutoService } from '../../lib/auto/service.js';
 
 async function until(read, check) {
@@ -72,10 +72,8 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const status = () => call('autoStatus');
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, options);
   assert.equal((await call('bind', { mode: 'directory', revision: null, projectId: 7, previousProjectId: null })).bindingSaved, true);
-  const { baselinesDir } = resolveStoragePaths(home);
-  const file = await until(() => readdir(baselinesDir).catch(() => []), (files) => files.some((s) => s.endsWith('.json')));
-  const snapshot = join(baselinesDir, file.find((s) => s.endsWith('.json')));
-  const before = await stat(snapshot);
+  const snapshot = () => withStore(home, false, store => store.list('baselines')[0]);
+  const before = await until(snapshot, Boolean);
   const state = await until(status, (s) => s.phase === 'ready');
   assert.equal(state.code, 'WATCH_DISABLED');
   assert.equal(state.root, 'api');
@@ -95,7 +93,7 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   // 在第一次 RPC 之前验证重新加载后主动开始扫描。
   await until(() => backgroundScan.mock.callCount(), (count) => count > 0);
   await until(status, (s) => s.phase === 'watching');
-  assert.equal((await stat(snapshot)).mtimeMs, before.mtimeMs);
+  assert.equal(snapshot().revision, before.revision);
   assert.equal(catalogs, 1);
   assert.equal(inventoryReader.mock.callCount(), 0);
   events.get('session/disposed')({ header: { id: 'one', cwd } });
