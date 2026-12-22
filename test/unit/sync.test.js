@@ -185,11 +185,14 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
   }
 });
 
+function route(path) {
+  return { method: 'GET', id: 'GET ' + path, path, confidence: 'certain', params: [], responses: [] };
+}
+
 test('首次只上传部分接口，首发前新建的未选项仍待首次发布，之后新增才算日常变更', async (t) => {
   const storageHome = await tempHome(t);
   await runDiff({ root }, baselineConfig, execution, { storageHome });
   const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
-  const route = (path) => ({ method: 'GET', id: `GET ${path}`, path, confidence: 'certain', params: [], responses: [] });
   const before = route('/before');
   scan.endpoints.push(before);
   const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
@@ -217,6 +220,41 @@ async function multiMethodScan() {
   delete post.reviewable;
   return scan;
 }
+
+test('51 个接口的等价路径模板无论同批或跨批，都在读写远端和记录发送前拒绝', async (t) => {
+  const storageHome = await tempHome(t);
+  const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
+  const first = route('/orders/{id}');
+  const conflict = route('/orders/{number}');
+  const distinct = route('/orders/{number}/items');
+  const others = Array.from({ length: 49 }, (_, i) => route('/items/' + i));
+  scan.endpoints = [first, ...others, conflict, distinct];
+  const inventoryReader = t.mock.fn(async () => new Map());
+  const sent = [];
+  const fetchImpl = async (_, init) => {
+    const count = Object.keys(JSON.parse(JSON.parse(init.body).input).paths).length;
+    sent.push(count);
+    return respond(200, success(count));
+  };
+  const sync = (endpoints, dryRun) => runSync({ root, endpointIds: endpoints.map(e => e.id), confirm: true, dryRun },
+    config, execution, { storageHome, scan, inventoryReader, fetchImpl });
+  for (const endpoints of [[first, conflict, ...others], [first, ...others, conflict]]) {
+    const dry = await sync(endpoints, true);
+    const upload = await sync(endpoints, false);
+    assert.deepEqual(sent, []);
+    assert.equal(inventoryReader.mock.callCount(), 0);
+    assert.equal((await baselineOf(storageHome)).baseline, null);
+    for (const result of [dry, upload]) {
+      assert.equal(result.code, 'INVALID_OPENAPI');
+      assert.match(result.errors[0], /路径模板.*等价/);
+    }
+  }
+
+  const valid = [conflict, ...others, distinct];
+  assert.deepEqual((await sync(valid, true)).batches.map(b => b.endpointCount), [50, 1]);
+  assert.equal((await sync(valid, false)).succeededCount, 51);
+  assert.deepEqual(sent, [50, 1]);
+});
 
 test('同路径多方法整次拒绝，预演和拆批均不能绕过', async (t) => {
   const storageHome = await tempHome(t);

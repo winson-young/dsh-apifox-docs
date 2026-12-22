@@ -123,6 +123,42 @@ test('按远端文档校正格式后再次打开仍一致，预览后远端修�
   assert.equal(requests(), 0);
 });
 
+for (const retry of [false, true]) {
+  test(`${retry ? '全局失败重试' : '工作台同步'}：部分解析接口的远端参数再次改变，旧计划不能上传`, async t => {
+    const { readInventory } = await import('../../lib/changes/inventory.js');
+    const path = '/v2/fleet/metadata';
+    const param = { in: 'query', name: 'before', schema: { type: 'string' } };
+    const doc = { openapi: '3.0.3', info: { title: 'test', version: '1' },
+      components: { parameters: { Filter: param } },
+      paths: { [path]: { parameters: [{ $ref: '#/components/parameters/Filter' }],
+        post: { responses: { 200: { description: 'OK' } } } } } };
+    t.mock.method(globalThis, 'fetch', async () => Response.json(doc));
+    const { call, status, requests } = await fixture(t, n => n === 1 && retry
+      ? Response.json({ data: { counters: { endpointFailed: 1 }, errors: [] } }) : 1, undefined, readInventory);
+    const { revision, scopeKey } = await status();
+    const request = (name, args) => call(name, { revision, scopeKey, ...args });
+    const list = await request('changeList', { kind: 'modified', refresh: true });
+    const row = list.items.find(item => item.id === `POST ${path}`);
+    assert.deepEqual(row?.partialSections, ['requestBody', 'responses']);
+    const expectedVersion = list.version;
+    const preview = await request('changePrepare', { action: 'sync', expectedVersion, selected: [row] });
+    assert.ok(preview.ok, JSON.stringify(preview));
+    const commit = () => request('changeCommit', { expectedVersion, planId: preview.plan.planId });
+    let confirm = commit;
+    if (retry) {
+      assert.ok((await commit()).ok);
+      await until(status, s => s.job?.phase === 'failed' && s.counts.failed === 1);
+      const result = await call('publishPlan', { retry: true });
+      assert.equal(result.plan?.total, 1, JSON.stringify(result));
+      confirm = () => call('publishConfirm', { planId: result.plan.planId });
+    }
+    // Both names differ from the local field; a boolean mismatch is not a version.
+    param.name = 'after';
+    assert.equal((await confirm()).code, 'PLAN_CHANGED');
+    assert.equal(requests(), retry ? 1 : 0);
+  });
+}
+
 test('手动重扫按路径恢复远端缺失的接口，保留同步历史和三级目录，离线不改确认', async (t) => {
   const path = '/v2/assets';
   const folder = '商城/资产/图片';

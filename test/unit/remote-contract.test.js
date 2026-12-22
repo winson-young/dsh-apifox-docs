@@ -5,6 +5,7 @@ import { readInventory } from '../../lib/changes/inventory.js';
 import { reconcile } from '../../lib/changes/reconcile.js';
 import { uploadDifference } from '../../lib/changes/remote-contract.js';
 import { isRemoteUnverified, project } from '../../lib/endpoint-state/projector.js';
+import { remotePlanDigest } from '../../lib/publish/plan.js';
 import { generateOpenApi } from '../../lib/openapi.js';
 
 const path = '/apps/feedback/close';
@@ -27,6 +28,24 @@ async function inventory(t, change = () => {}) {
   return readInventory({ projectId: 7, accessToken: 'fixture-only' });
 }
 const state = confirmations => project({ currentScan: [endpoint], baseline: { confirmations } }).byId.get(id).state;
+
+test('复杂契约仅绑定所选操作及其引用，循环不展开，未选组件和沿用段不影响确认', async t => {
+  const current = { ...endpoint, confidence: 'uncertain', reviewable: true, diagnosticCodes: ['response_schema_unknown'],
+    completeness: { params: 'complete', requestBody: 'complete', responses: 'unknown' } };
+  const version = async (type, other = 'ignored') => {
+    const rows = await inventory(t, (op, doc) => {
+      const ref = { $ref: '#/components/schemas/Tree' };
+      doc.components = { schemas: { Tree: { oneOf: [ref, { type }] }, Other: { description: other } } };
+      op.requestBody.content[json] = { schema: ref };
+      op.responses[200].description = other;
+      doc.paths['/other'] = { get: { summary: other } };
+    });
+    return remotePlanDigest(rows, [current]);
+  };
+  const original = await version('string');
+  assert.equal(await version('string', 'new'), original);
+  assert.notEqual(await version('integer'), original);
+});
 
 test('未知上传的核对不借用旧快照：参数、约束、响应和说明缺失均不能确认', () => {
   const { document } = generateOpenApi([endpoint], { title: 'test', version: '1' });
