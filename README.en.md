@@ -8,27 +8,21 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
-[Quick start](#quick-start) · [Local changes](#local-changes) · [Daily changes](#daily-changes) · [Remote checks](#remote-checks) · [Sync history](#sync-history) · [Tool reference](#tool-reference) · [Offline demo in Chinese](docs/demo.html)
+[Quick start](#quick-start) · [First publish](#first-publish) · [Local changes](#local-changes) · [Daily changes](#daily-changes) · [Needs attention](#needs-attention) · [Remote checks](#remote-checks) · [Sync history](#sync-history) · [Tool reference](#tool-reference)
 
-Open **Session panel → Apifox Docs**. The workbench starts on **Local changes**. Choose any other view directly, without setting a filter first.
+Suppose `items[].quantity` in `POST /api/v2/orders/create` changes from `string` to `integer`. Open **Session panel → Apifox Docs → To sync** to review the field before sending anything. In this example, only one of 46 paths has been selected by hand.
 
-| View | When to use it |
+![To sync shows the quantity type change, numbered pages and one order endpoint selected across pages](docs/images/workbench-en.png)
+
+Screenshots use the 0.5.0 UI components with fictional project data. Download the [offline demo in Chinese](docs/demo.html) and open it in a browser for a walkthrough.
+
+| Goal | Where to start |
 | --- | --- |
-| Local changes | Review edits since tracking began, even before the first upload. |
-| To sync | Preview additions and modifications, or check paths removed locally. |
-| Needs attention | Review uncertain endpoints, failed operations and unconfirmed outcomes. |
-| All endpoints | Browse in read-only mode, including synced and ignored paths. Removed paths are hidden by default. |
-
-In **Needs attention**, select a reason to filter by it, then select it again to clear it. Use **More filters** to narrow the results by HTTP method and other criteria. **First publish** has its own card outside these views.
-
-<details>
-<summary>Example field change (older interface; follow the navigation above)</summary>
-
-![The workbench shows four selected paths and an order quantity changing from string to integer](docs/images/workbench-en.png)
-
-The order quantity `items[].quantity` changed from a `string` to an `integer`. Screenshots and the offline demo use fictional data.
-
-</details>
+| Publish for the first time | Use the **First publish** card in the session panel. If Apifox already has documentation, use **Check now** first. |
+| See what changed on save | **Local changes** includes edits to unpublished endpoints. |
+| Choose what to upload | **To sync** lists additions, changes and local removals. Nothing is selected by default. |
+| Investigate parsing issues or an unknown outcome | In **Needs attention**, filter by reason and open the affected endpoint. |
+| Find a definition or its source | **All endpoints** includes synced and ignored paths. Removed paths are hidden by default. |
 
 ## Quick start
 
@@ -42,11 +36,14 @@ dsh plugin --profile web add dsh-apifox-docs
 
 Create a system-level access token in your Apifox account settings. Open **Settings → Apifox Docs** in DSH, enter the **API key** and click **Connect and load projects**. The host environment variable `APIFOX_ACCESS_TOKEN` takes precedence over a saved key.
 
+<details>
+<summary>Show connection and notification settings</summary>
+
 ![Apifox connection settings with the API key field, change notifications and advanced options](docs/images/settings-en.png)
 
-### 2. Link a local folder
+</details>
 
-> **Upgrading from file-based storage?** The plugin does not read, migrate or automatically delete old files. It does not restore previous bindings, confirmations, ignores, upload status or sync history. Relink the folder and use **Check now** to review the remote project before deciding what to publish.
+### 2. Link a local folder
 
 Open **Session panel → Apifox Docs** in a main session. If several PHP projects share the workspace, select a local folder first. Click **Choose Apifox project**, search by name, team or ID, verify the destination and click **Link folder**.
 
@@ -54,38 +51,53 @@ Open **Session panel → Apifox Docs** in a main session. If several PHP project
 
 Other main sessions in `store-api` inherit this choice. Each folder, clone and worktree has its own binding. For a temporary test, choose **Switch for this session only**.
 
-### 3. Preview the initial upload
+> **Upgrading from file-based storage before 0.4.0?** The plugin now uses SQLite. It does not read, migrate or delete legacy files. Relink the folder and check Apifox. Previous confirmations, ignored versions, upload status and sync history are not restored automatically.
 
-Linking a folder starts a scan and creates a local baseline. **If the project already has documentation, click Check now first** to compare existing paths. On the **First publish** card in the session panel, choose **Review and publish**. This opens a preview without uploading anything.
+<a name="first-publish"></a>
 
-![Initial upload preview with four paths, their selected methods, the main branch and automatic merge](docs/images/publish-en.png)
+### 3. Check for existing documentation before publishing
 
-- **Check the destination.** Verify the project ID, Git branch and write mode. Expand the branch, module and folder IDs to verify the Apifox target. Automatic merge preserves existing folder assignments.
-- **Choose one method per path.** First publication and selection of safe items prefer fully resolved methods, then POST, GET, and other methods in alphabetical order. Manual choices take precedence. Preview again after changing a method.
-- **Review [parsing warnings](#incomplete-requests-or-responses).** If the scanner cannot fully parse a new endpoint’s response, its first upload omits the response body.
-- **Confirm upload** within five minutes. Preview again if the target or content changes. Remaining initial paths stay on this list. After the first successful upload, new eligible paths appear in **To sync**. Review uncertain endpoints in **Needs attention**.
+Linking starts a scan. In this example, **All endpoints 4**, **First publish 4** and **Local changes 0** mean the scan found four paths and no edits since tracking began. These counts do not prove that the Apifox project is empty.
+
+![Session panel with the Check now icon beside Watching, four workbench shortcuts and the First publish card](docs/images/panel-en.png)
+
+- **Existing documentation, or not sure?** Click the refresh icon (**Check now**) next to **Watching**. Wait for the check to finish. If it cannot verify the project, check permissions and the linked destination before proceeding.
+- **Paths still unpublished?** Click **First publish → Review and publish**. This opens a preview without uploading anything. If there is no card, go to [Local changes](#local-changes) or [To sync](#daily-changes).
+
+![First publish preview for project #12790, main branch, automatic merge, one parsing warning, four operations and two folders](docs/images/publish-en.png)
+
+**Check the total at the bottom.** First publish includes all eligible unpublished paths. Searching or changing pages only changes what you see. This preview includes four operations, one with a [parsing warning](#incomplete-requests-or-responses).
+
+1. Verify the project, local folder, Git branch and write mode. Expand **Branch, module and folder IDs** to check the Apifox destination. Automatic merge preserves existing folders.
+2. Choose one method per path. The plugin prefers fully parsed methods, then POST, GET and other methods alphabetically. If you change a method, click **Refresh preview** and review the folders again.
+3. Click **Confirm upload** within five minutes. Preview again if the plan expires or the target or content changes. Remaining initial paths stay on the first-publish list. After the first successful upload, newly discovered eligible paths appear in **To sync**.
+
+**Publishing just one endpoint?** Find it in **All endpoints**. If eligible, click **Add to selection** in its details and verify that the preview contains only that endpoint before confirming.
 
 ## Local changes
 
-**No upload is required to see what changed.** After linking a folder, the first complete, stable scan starts tracking silently. Existing unpublished and uncertain endpoints do not trigger alerts. Open **Local changes** to see **Tracking since**.
+**Local changes compares versions of your source code, not the live Apifox document.** The first complete, stable scan after linking sets the starting point. Subsequent saves check routes, parameters, validation rules, response shapes and documentation comments. Logging or formatting changes alone usually produce no entries.
 
-For example, if an unpublished endpoint goes from 3 parameters to 9, the details show the 6 additions. The endpoint stays unpublished, not a daily modification. Edits accumulate from the start of the outstanding change. Restoring the original definition clears the net change.
+![Local changes shows when tracking began, the last trusted local and confirmed remote versions, and the order quantity type change](docs/images/local-en.png)
 
-- Review additions, modifications, removals and items that need review by method and path. Details distinguish the last trusted local version from the last confirmed remote version. An unknown response does not hide reliable parameter changes. Missing information is not evidence of deletion, and a matching remote path does not prove the definitions match.
-- **Mark handled locally** closes only that version. It neither syncs nor ignores the endpoint. A later edit can appear again. A successful upload of the matching version can clear the entry. Viewing, previewing, a failed upload or a successful upload of an older version cannot clear newer edits.
-- The local list does not preselect, upload or delete endpoints. If a sync record is available, its status determines which action appears: **Review sync changes**, **Review issue** or **View endpoint**.
+Search by method or path and open an entry to see field changes. Edits accumulate until handled. Reverting to the original definition clears the net change. If an unpublished endpoint goes from 3 parameters to 9, you see 6 additions without the endpoint becoming a daily sync task.
+
+- **Ready to publish?** The order endpoint is marked **Modified**. Click **Review sync changes**. Other states may offer **Review issue** or **View endpoint**.
+- **Just clearing a local reminder?** Choose **Mark handled locally**. This closes only that version. It does not upload, ignore the endpoint or remove it from **To sync**. Further edits can appear again.
+- **Undecided?** Close the view. Reading and previewing leave the entry open. A successful sync can clear the matching version but not newer edits.
 
 ## Daily changes
 
-Saving a source file triggers a local check of routes, parameters, validation rules, response shapes and documentation comments. Formatting or logging changes alone usually produce no entries. Saving, opening a notification and previewing are all read-only with respect to Apifox.
+1. Open **To sync** and check **Overview and changes**. Clicking a path opens its details without selecting it. **Nothing is selected by default.** Use **More filters** to narrow the list by method or other criteria.
+2. Select endpoints individually or click **Select safe on page**. Choose one method per path. Use **Selected method** to switch when several are available.
+3. Check **Selected across pages** and click **Preview sync**. Below, only the order endpoint will go to project `#12790` in its original `Store/Orders` folder.
+4. Verify the destination, branch, folder and count. Click **Back to selection** to make changes, or **Confirm sync** before the deadline. Check individual results in [Sync history](#sync-history).
 
-1. Open **To sync** and review added or modified fields under **Overview and changes**. **Nothing is selected by default.** New changes also stay unselected.
-2. Choose individual endpoints or click **Select safe on page**. Use **Selected method** to switch methods. Only one method per path can be selected.
-3. Check the count across pages, click **Preview sync**, review the destination, folders and endpoints, then click **Confirm sync**.
+![Preview sync (1) shows POST /api/v2/orders/create and its original folder, with Back to selection and Confirm sync actions](docs/images/confirm-en.png)
 
-In the workbench, sync history and first-publish preview, click a page number or enter one in **Go to** and press Enter. Choose 10, 20 (default), 50 or 100 items per page. Changing a filter or page size returns to the first page.
+**Changing pages does not clear selections.** In the workbench, sync history and longer first-publish lists, click a page number or enter one in **Go to** and press Enter. Choose 10, 20 (default), 50 or 100 items per page. Changing filters or page size returns to page one. The `1 / 20` above the details is the position within the current page, not the page number.
 
-> Filtering, changing pages or reopening the same workbench preserves your valid selections. Select an endpoint again if its version changes. You can ignore an endpoint until its definition changes again.
+Filtering, paging or reopening the same workbench preserves valid manual selections. New changes stay unselected. Select an endpoint again if its version changes. To send just one, check for selections on other pages and use **Clear selection** first if needed. You can ignore a change until the endpoint definition changes again.
 
 **Locally removed paths** are not deleted by an upload. Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. Ignoring a removal only affects local records.
 
@@ -96,12 +108,18 @@ If the scanner can identify the route and handler and only parts of the request 
 - **Existing endpoints:** The plugin treats parameters, the request body and responses as separate sections. For each incomplete section, it keeps the entire section from the latest Apifox export for the same method and path. For example, if only the response is unclear, the plugin updates the request from source and keeps all remote responses.
 - **Confirmed new endpoints:** The plugin keeps the request fields it recognized. If it cannot fully parse the response, OpenAPI includes only a `default` response with the required description and no body.
 
-### Endpoints that need attention
+## Needs attention
 
-Each reason counts distinct paths. Different methods on a path can have different issues, so the counts may overlap.
+Select a reason above the list to filter by it. Select it again to clear the filter. Each reason counts distinct paths. Different methods on the same path may have different issues, so the counts can overlap.
 
-- **Other parsing or matching issues:** The rule above does not apply to duplicate routes, missing handlers, incomplete scans or ambiguous remote matches. Resolve these first.
-- **Failed or unconfirmed:** Inspect the original operation in [Sync history](#sync-history). If the outcome is unknown, use **Check Apifox** before retrying.
+![Needs attention shows incomplete scan data and an unknown sync result. Check Apifox is available before retrying the invoice endpoint.](docs/images/issues-en.png)
+
+| What you see | What to do |
+| --- | --- |
+| Incomplete scan data | Use **Open source** to check the route, handler and fields. Checking Apifox cannot fill gaps in the source. For incomplete fields, see [how sections are preserved](#incomplete-requests-or-responses). |
+| Remote unverified or remote mismatch | Verify the project, branch and module, then [check the remote document](#remote-checks). A matching path alone does not prove the method and fields match. |
+| Sync result unknown | As in the invoice example, click **Check Apifox** in the details. This does not resend anything. If still unresolved, inspect the remote document yourself. Only if the endpoint still needs syncing should you tick the verification box and click **Preview single retry**. |
+| Confirmed failure | Check the cause in [Sync history](#sync-history). Once resolved, use **More actions → Preview failed uploads** in the session panel to review eligible retries. |
 
 ## Remote checks
 
@@ -132,11 +150,11 @@ If a selected remote structure changes after preview, the plan expires. Rescan, 
 
 ## Sync history
 
-Open **Sync history** in the workbench or under **More actions** in the session panel. Filter by action, result or time and expand a record to inspect individual endpoints.
+Open **More actions → Sync history** in the session panel, or click **Sync history** at the top of **To sync**, **Needs attention** or **All endpoints**. Filter by action, result or time and expand a record to inspect individual endpoints.
 
-![Dark theme showing dated sync operations, outcome counts and filters](docs/images/history-en.png)
+![Dark theme with dated sync, ignore and retry records and controls for jumping between three pages](docs/images/history-en.png)
 
-History preserves the original outcome. For unconfirmed uploads, use **Rescan** or **Check Apifox** in sync history. Only an unchanged local version with a matching remote method, path and document can be confirmed. Verification is shown separately. Check the workbench for discrepancies. If the export is unavailable, verification uses local records only. Verify in Apifox before retrying individually. For known failures, use **More actions → Preview failed uploads**.
+**History shows the original outcome, not the current remote state.** For an unconfirmed upload, click **Check Apifox**. Verification appears separately. Confirmation requires the same local version, matching method and path, and a remote definition matching the upload. If the export is unavailable, only local records are checked. See [Needs attention](#needs-attention) for unresolved items.
 
 ## Tool reference
 
