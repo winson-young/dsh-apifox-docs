@@ -86,6 +86,97 @@ test('冷却期间只更新未读，移除部分项不提示，已处理的旧�
   assert.ok((await api.poll('a')).claim);
 });
 
+test('冷却中 A → A+B 后清理部分项，只有保留未投递的 B 才能再领取一次', async t => {
+  for (const remaining of [[added], [modified], [added, modified]]) {
+    const api = fixture(t);
+    await api.observe('a', facts(added));
+    assert.ok((await api.poll('a')).claim);
+    await api.observe('a', facts(added, modified));
+    if (remaining.length === 2) await api.observe('a', facts(modified));
+    api.reboot();
+    await Promise.all(['a', 'b'].map(id => api.observe(id, facts(...remaining))));
+    api.advance(44999);
+    assert.equal((await api.poll('a')).claim, undefined);
+    api.advance(1);
+    const results = await Promise.all(['a', 'b'].map(id => api.poll(id)));
+    assert.equal(results.filter(r => r.claim).length, remaining.includes(modified) ? 1 : 0);
+    api.advance(45000);
+    assert.equal((await api.poll('a')).claim, undefined);
+  }
+});
+
+test('日常指纹不变时重叠的本地解析问题更新应重报，旧点击不清除新问题', async t => {
+  const api = fixture(t);
+  const merged = (signature, kind = 'reviewRequired') => mergeNoticeFacts(facts(modified), [
+    { id: modified.id, kind, signature },
+  ]);
+  await api.observe('a', merged('complete', 'localModified'));
+  const first = await api.poll('a');
+  await api.request('noticeOpen', first.route);
+  for (const signature of ['request_unknown', 'response_unknown']) {
+    api.reboot();
+    await api.observe('a', merged(signature));
+    const next = await api.poll('a');
+    assert.equal(next.unread, true);
+    assert.equal(next.claim, undefined);
+    assert.deepEqual(next.summary, facts(modified).summary);
+    assert.equal((await api.request('noticeOpen', first.route)).expired, true);
+    api.advance(45000);
+    assert.ok((await api.poll('a')).claim);
+    await api.request('noticeOpen', next.route);
+    await api.observe('a', merged(signature));
+    assert.equal((await api.poll('a')).unread, false);
+  }
+});
+
+test('已读的日常项合并普通本地项不重报，冷却内已消失的解析问题也不报', async t => {
+  const api = fixture(t);
+  const daily = facts(modified);
+  await api.observe('a', daily);
+  const first = await api.poll('a');
+  await api.request('noticeOpen', first.route);
+  await api.observe('a', mergeNoticeFacts(daily, [{ id: modified.id, kind: 'localModified', signature: 'ok' }]));
+  assert.equal((await api.poll('a')).unread, false);
+  await api.observe('a', mergeNoticeFacts(daily, [{ id: modified.id, kind: 'reviewRequired', signature: 'issue' }]));
+  assert.equal((await api.poll('a')).unread, true);
+  await api.observe('a', daily);
+  api.advance(45000);
+  assert.equal((await api.poll('a')).claim, undefined);
+});
+
+test('冷却中日常与本地切换不丢待发资格，打开后不再补发', async t => {
+  const api = fixture(t);
+  const local = [{ id: modified.id, kind: 'localModified', signature: 'same' }];
+  await api.observe('a', facts(added));
+  assert.ok((await api.poll('a')).claim);
+  await api.observe('a', mergeNoticeFacts(facts(added, modified), local));
+  api.reboot();
+  await api.observe('a', mergeNoticeFacts(facts(), local));
+  api.advance(45000);
+  assert.ok((await api.poll('a')).claim);
+  await api.observe('a', mergeNoticeFacts(facts(added), local));
+  await api.request('noticeOpen', (await api.poll('a')).route);
+  api.reboot();
+  await api.observe('a', facts(added));
+  api.advance(45000);
+  assert.equal((await api.poll('a')).claim, undefined);
+});
+
+test('旧版冷却回执缺少逐项标志时，同版合并仍按原时间领取一次', async t => {
+  const api = fixture(t);
+  await api.observe('a', facts(added));
+  assert.ok((await api.poll('a')).claim);
+  await api.observe('a', facts(added, modified));
+  const [record] = api.records.values();
+  delete record.queued;
+  api.reboot();
+  await api.observe('a', mergeNoticeFacts(facts(added, modified), [{ id: modified.id, kind: 'localModified', signature: 'same' }]));
+  assert.equal((await api.poll('a')).claim, undefined);
+  api.advance(45000);
+  assert.ok((await api.poll('a')).claim);
+  assert.equal((await api.poll('a')).claim, undefined);
+});
+
 test('桌面通知异步报错时保留角标，断开超过两个心跳后能力过期', async (t) => {
   const api = fixture(t);
   await api.observe('a', facts(added));

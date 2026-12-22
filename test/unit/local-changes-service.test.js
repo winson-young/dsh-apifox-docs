@@ -66,6 +66,57 @@ test('已有 534 条未发布和 421 条待确认时静默建档，重启后仅�
   assert.deepEqual(list.items[0].fieldSummary, { added: 1, removed: 0, changed: 0 });
 });
 
+test('仅忽略或解除忽略也更新同范围本地状态，不改动源码观测和已处理版本', async t => {
+  const { open, session, baseline, writes } = await setup(t);
+  const service = open();
+  const a = session(service), b = session(service, 'two');
+  baseline.meta.hasPublished = true;
+  const edit = endpoint('changed');
+  await a.accept([endpoint('before')], 1);
+  await b.accept([edit], 2);
+  const original = await a.list();
+  assert.equal(original.items[0].syncState, 'added');
+  baseline.ignores = { [edit.id]: { fingerprint: fingerprintEndpoint(edit).fingerprint, ignoredAt: new Date().toISOString() } };
+  await b.accept([edit], 3);
+  const ignored = await a.list({ expectedVersion: original.version });
+  assert.equal(ignored.items[0].syncState, 'ignored');
+  assert.notEqual(a.member.status.syncVersion, original.syncVersion);
+  assert.equal(a.member.status.syncVersion, ignored.syncVersion);
+  assert.deepEqual(a.member.status, b.member.status);
+  assert.equal(ignored.items[0].version, original.items[0].version);
+  assert.equal((await a.request('localDetail', ignored.items[0])).syncState, 'ignored');
+  delete baseline.ignores[edit.id];
+  await a.accept([edit], 4);
+  assert.notEqual(b.member.status.syncVersion, ignored.syncVersion);
+  assert.deepEqual(await b.list(), original);
+  assert.equal(writes.length, 2);
+});
+
+test('复用同一扫描时，同路径其他方法被忽略会更新本地详情入口，无关路径不打断浏览', async t => {
+  const { open, session, baseline, identity, writes } = await setup(t);
+  const service = open();
+  const a = session(service);
+  baseline.meta.hasPublished = true;
+  const post = endpoint('body', 'POST');
+  await a.accept([endpoint('old'), post], 1);
+  const scan = { endpoints: [endpoint('changed'), post], sourceComplete: true, complete: true, adapter: 'php',
+    framework: 'webman', branch: identity.branch, projectRoot: identity.projectRoot };
+  const accept = () => service.accept(a.member, scan, () => true, 2);
+  await accept();
+  const original = await a.list();
+  const ignore = { fingerprint: fingerprintEndpoint(post).fingerprint, ignoredAt: new Date().toISOString() };
+  baseline.ignores = { 'POST /other': ignore };
+  await accept();
+  assert.equal(a.member.status.syncVersion, original.syncVersion);
+  baseline.ignores[post.id] = ignore;
+  await accept();
+  assert.notEqual(a.member.status.syncVersion, original.syncVersion);
+  const [item] = (await a.list()).items;
+  assert.equal(item.id, 'GET /files');
+  assert.equal(item.syncState, 'none');
+  assert.equal(writes.length, 2);
+});
+
 test('同范围会话共享列表，按路径计数、按操作翻页；已读和旧版本操作不推进观测', async t => {
   const { open, session, writes } = await setup(t);
   const service = open();

@@ -87,6 +87,15 @@ test('回执只存分类数和摘要，最大重叠集合仍在 1 MiB 上限内'
   await store.write(key, full);
   assert.ok(Buffer.byteLength(get().value) < 1024 * 1024);
   assert.deepEqual(await store.read(key), full);
+  const queued = { ...full, queued: '1'.repeat(20_000), lastSignature: null };
+  await store.write(key, queued);
+  assert.ok(Buffer.byteLength(get().value) < 1024 * 1024);
+  assert.deepEqual(await store.read(key), queued);
+  for (const invalid of ['1', '00', '1x', null, [1, 0], '011']) {
+    await assert.rejects(store.write(key, { ...sample(), lastSignature: null, covered: [covered[0]], queued: invalid }), TypeError);
+  }
+  assert.deepEqual(await store.read(key), queued);
+  await store.write(key, full);
   for (const bad of [-1, 0.5, null, 'source']) {
     await assert.rejects(store.write(key, { ...sample(), lastSummary: { ...lastSummary, reviewRequired: bad } }), TypeError);
   }

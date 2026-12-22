@@ -79,6 +79,70 @@ test('本地列表校验分页版本，旧详情不能覆盖新选择，查看�
   assert.deepEqual(requests, [first, { ...first, offset: 20, expectedVersion: 'v1' }, first]);
 });
 
+test('忽略状态变化保留本地分页和筛选，刷新打开的详情但不推进处理', async () => {
+  const calls = [];
+  let view, syncState = 'modified';
+  const item = () => ({ id: 'GET /keys', version: 'source', syncState });
+  const summary = () => ({ version: 'same-epoch', syncVersion: syncState });
+  const model = entry.factory().localController({
+    localList(args) { calls.push(args); return { ok: true, ...summary(), items: [item()], operations: 22 }; },
+    localDetail() { return { ok: true, ...item() }; },
+  }, target, next => { view = next; });
+  await model.filter({ query: 'keys' });
+  await model.list({ page: 2, expectedVersion: view.version });
+  await model.detail(view.items[0]);
+  for (syncState of ['ignored', 'modified']) {
+    const count = calls.length;
+    await model.onStatus(summary());
+    await model.onStatus(summary());
+    assert.equal(calls.length, count + 1);
+    assert.equal(calls.at(-1).offset, 20);
+    assert.equal(calls.at(-1).query, 'keys');
+    assert.equal(view.row, view.items[0]);
+    assert.equal(view.row.syncState, syncState);
+    assert.equal(view.detail.syncState, syncState);
+    assert.equal(view.detail.version, 'source');
+  }
+});
+
+test('快速忽略再恢复时，先发后到的旧列表不能覆盖最新状态', async () => {
+  const wait = Promise.withResolvers();
+  const data = syncVersion => ({ ok: true, version: 'same', syncVersion, items: [{ id: 'GET /keys', version: 'row', syncState: syncVersion }] });
+  let view, calls = 0;
+  const model = entry.factory().localController({
+    localList: () => ++calls === 2 ? wait.promise : data('modified'),
+  }, target, next => { view = next; });
+  await model.list();
+  const earlier = model.onStatus(data('ignored'));
+  await model.onStatus(data('modified'));
+  wait.resolve(data('ignored'));
+  await earlier;
+  assert.equal(view.items[0].syncState, 'modified');
+  assert.equal(view.loading, false);
+});
+
+test('同步状态刷新期间返回列表，不取消列表读取或重新打开原详情', async () => {
+  const wait = Promise.withResolvers();
+  const row = { id: 'GET /keys', version: 'row', syncState: 'modified' };
+  const data = { ok: true, version: 'same', syncVersion: 'first', items: [row] };
+  let view, reads = 0;
+  const model = entry.factory().localController({
+    localList: () => reads ? wait.promise : data,
+    localDetail: () => { reads++; return { ok: true, ...row }; },
+  }, target, next => { view = next; });
+  await model.list();
+  await model.detail(row);
+  const pending = model.onStatus({ version: 'same', syncVersion: 'second' });
+  await model.detail(null);
+  assert.equal(view.row, null);
+  wait.resolve({ ...data, syncVersion: 'second', items: [{ ...row, syncState: 'ignored' }] });
+  await pending;
+  assert.equal(view.items[0].syncState, 'ignored');
+  assert.equal(view.row, null);
+  assert.equal(view.detail, null);
+  assert.equal(reads, 1);
+});
+
 test('本地处理仅发送当前详情版本，阻止重复提交，冲突后刷新且不清除新版', async () => {
   let view, refreshed = 0;
   let item = row('GET /keys');
@@ -116,6 +180,29 @@ test('从本地详情进入工作台只定位当前方法、状态和路径，�
     assert.deepEqual(Array.from(app.view.items, r => r.id), [item.id]);
     assert.equal(app.view.selection.size, 0);
     assert.deepEqual(app.calls.map(([name]) => name), ['changeList']);
+  }
+});
+
+test('本地详情定位完整操作 ID，不会漏掉同前缀第二页或打开相似项', async () => {
+  for (const path of ['/keys', '/' + '长'.repeat(210) + '/keys']) {
+    const item = { ...row(`GET ${path}`), method: 'GET', path, updatedAt: '2025' };
+    const siblings = Array.from({ length: 45 }, (_, i) => ({ ...row(`${item.id}/${i}`), method: 'GET',
+      path: `${path}/${i}`, updatedAt: '2026' }));
+    const app = setup([...siblings, item], { changeDetail: () => ({ ok: true, ...item }) }, undefined, item);
+    await app.model.onStatus(item.kind);
+    assert.deepEqual(Array.from(app.view.items, row => row.id), [item.id]);
+    assert.equal(app.calls.length, 1);
+    assert.equal(app.view.selection.size, 0);
+    await app.model.detail(app.view.items[0]);
+    assert.equal(app.view.detail.id, item.id);
+    app.data.items = siblings; app.data.version = 'v2';
+    await app.model.onStatus(item.kind);
+    assert.equal(app.view.total, 0);
+    assert.equal(app.view.pinned, null);
+    assert.equal(app.view.detail, null);
+    await app.model.list({ query: 'GET /' });
+    assert.equal(app.view.total, siblings.length);
+    assert.equal(app.view.items.length, 20);
   }
 });
 
