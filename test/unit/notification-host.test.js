@@ -125,7 +125,7 @@ test('真实文件改动共享一条提醒，跨宿主重启保留未读，点�
   assert.equal((await call('a', 'noticeOpen', restored.route)).code, 'NOTICE_EXPIRED');
 });
 
-test('首绑 534 条待首次发布和 421 条待确认只建档，不投递存量', { timeout: 25000 }, async t => {
+test('首绑 534 条列表和 421 条响应未知的导出均待首次发布，只建档不投递存量', { timeout: 25000 }, async t => {
   const { stable, notice, poll } = await host(t, 'webman-change/B', {
     async prepare(cwd) {
       const routes = join(cwd, 'config/route.php');
@@ -136,30 +136,31 @@ test('首绑 534 条待首次发布和 421 条待确认只建档，不投递存�
     },
   });
   const state = await stable('a', 0, s => s.localChanges?.startedAt);
-  assert.equal(state.counts.unpublished, 534);
-  assert.equal(state.counts.uncertain, 421);
+  assert.equal(state.counts.unpublished, 955);
+  assert.equal(state.counts.uncertain, 0);
   assert.equal(state.localChanges.total, 0);
   await notice('a');
   const first = await poll('a');
-  assert.equal(first.pending, 534);
-  assert.equal(first.badgeCount, 534);
+  assert.equal(first.pending, 955);
+  assert.equal(first.badgeCount, 955);
   assert.equal(first.localPending, 0);
   assert.equal(first.route.signature, null);
   assert.equal(first.unread, false);
   assert.equal(first.claim, undefined);
 });
 
-test('仅新增待核对导出：双会话只投递一次，刷新重启不重报，打开只读，处理才清除', { timeout: 25000 }, async t => {
+test('新增无法定位处理器的导出：双会话只投递一次，刷新重启不重报，打开只读，处理才清除本地提醒', { timeout: 25000 }, async t => {
   const { cwd, registered, call, stable, notice, poll, unload, load } = await host(t, 'webman-change/B', { confirmed: 'all' });
   const sessions = ['a', 'b'];
   const initial = await Promise.all(sessions.map(s => stable(s, 0, state => state.localChanges?.startedAt)));
   assert.equal(initial[0].counts.pending, 0);
-  assert.equal(initial[0].counts.uncertain, 2);
+  assert.equal(initial[0].counts.synced, 5);
+  assert.equal(initial[0].counts.uncertain, 0);
   assert.equal(initial[0].localChanges.total, 0);
   const file = join(cwd, 'config/route.php');
-  const line = "Route::get('/apps/private-export', [VehicleConfigController::class, 'export']);";
+  const line = "Route::get('/apps/private-export', [VehicleConfigController::class, 'missingExport']);";
   await writeFile(file, `${await readFile(file, 'utf8')}\n${line}\n`);
-  const [state] = await Promise.all(sessions.map(s => stable(s, 0, next => next.counts.uncertain === 3 && next.localChanges?.total === 1)));
+  const [state] = await Promise.all(sessions.map(s => stable(s, 0, next => next.counts.uncertain === 1 && next.localChanges?.total === 1)));
   const { projectId, revision, scopeKey } = state;
   const target = { projectId, revision, scopeKey };
   await Promise.all(sessions.map(s => notice(s, next => next.localPending === 1)));
@@ -216,6 +217,8 @@ test('仅新增待核对导出：双会话只投递一次，刷新重启不重�
   const exec = { agent: { session: { header: { id: 'a', cwd } } } };
   assert.deepEqual(await registered.get('apifox_docs_local_changes').execute({}, exec), list);
   assert.deepEqual(list.items.map(row => [row.id, row.kind, row.syncState]), [['GET /apps/private-export', 'reviewRequired', 'uncertain']]);
+  assert.equal(list.items[0].issue, 'parseUnknown');
+  assert.ok(list.items[0].reasons.includes('handler_unknown'));
   const { id, version } = list.items[0];
   assert.equal((await call('a', 'localDismiss', { ...target, id, version })).ok, true);
   const closed = await notice('a', next => next.localPending === 0);
@@ -223,7 +226,7 @@ test('仅新增待核对导出：双会话只投递一次，刷新重启不重�
   assert.equal(closed.unread, false);
   assert.equal(closed.route.signature, null);
   assert.equal((await call('a', 'noticeOpen', restored.route)).expired, true);
-  assert.equal((await call('a', 'autoStatus')).counts.uncertain, 3);
+  assert.equal((await call('a', 'autoStatus')).counts.uncertain, 1);
 });
 
 test('只改公共规则时，同轮汇总受影响的列表和导出，未获桌面权限仍能打开', { timeout: 25000 }, async t => {
@@ -238,7 +241,8 @@ test('只改公共规则时，同轮汇总受影响的列表和导出，未获�
   assert.equal(badge.capability, 'badge');
   assert.equal(badge.claim, undefined);
   assert.equal(badge.unread, true);
-  assert.equal(badge.badgeCount, 4);
+  assert.equal(badge.pending, 5);
+  assert.equal(badge.badgeCount, 5);
   assert.equal(badge.summary.localModified, 1);
   assert.equal(badge.summary.reviewRequired, 1);
   const opened = await call('a', 'noticeOpen', badge.route);
@@ -317,30 +321,45 @@ for (const confirmed of [[], [key]]) {
       assert.equal(initial.localChanges.total, 0);
       await cp(new URL('../fixtures/webman-change/B/', import.meta.url), cwd, { recursive: true });
       const state = await stable('a', modified, next => next.localChanges?.total === 5);
-      assert.equal(state.counts.unpublished, 3 - modified);
-      assert.equal(state.counts.uncertain, 2);
+      const added = modified ? 2 : 0;
+      assert.equal(state.counts.unpublished, 5 - modified - added);
+      assert.equal(state.counts.added, added);
+      assert.equal(state.counts.uncertain, 0);
       await notice('a', next => next.localPending === 5);
       const delivery = await poll('a');
       assert.ok(delivery.claim);
-      assert.equal(delivery.pending, 3);
+      assert.equal(delivery.pending, 5);
       assert.equal(delivery.badgeCount, 5);
+      assert.equal(delivery.summary.added, added);
       assert.equal(delivery.summary.modified, modified);
       assert.equal(delivery.summary.localModified, 3 - modified);
-      assert.equal(delivery.summary.reviewRequired, 2);
+      assert.equal(delivery.summary.reviewRequired, modified ? undefined : 2);
       const opened = await call('a', 'noticeOpen', delivery.route);
       assert.equal(opened.initialKind, modified ? 'mixed' : 'local');
       const { projectId, revision, scopeKey } = opened.route;
       const target = { projectId, revision, scopeKey };
       const list = await call('a', 'localList', target);
       assert.equal(list.total, 5);
+      const exports = list.items.filter(item => item.kind === 'reviewRequired');
+      assert.equal(exports.length, 2);
+      for (const item of exports) {
+        assert.equal(item.issue, 'responseUnknown');
+        assert.equal(item.syncState, modified ? 'added' : 'unpublished');
+        const detail = await call('a', 'localDetail', { ...target, id: item.id, version: item.version });
+        assert.deepEqual(detail.partialSections, ['responses']);
+        assert.equal(detail.currentContract.completeness.responses, 'unknown');
+        assert.deepEqual(detail.currentContract.responses, []);
+      }
       const row = list.items.find(item => item.id === key);
       assert.equal(row.syncState, modified ? 'modified' : 'unpublished');
       assert.equal(row.fieldSummary.added, 6);
       assert.equal((await call('a', 'localDismiss', { ...target, id: key, version: row.version })).ok, true);
       const remaining = await notice('a', next => next.localPending === 4);
-      assert.equal(remaining.pending, 3);
+      assert.equal(remaining.pending, 5);
       assert.equal(remaining.badgeCount, 5);
       assert.equal(remaining.unread, false);
+      assert.equal(remaining.summary.added, added);
+      assert.equal(remaining.summary.reviewRequired, modified ? undefined : 2);
       assert.equal(remaining.summary.modified, modified);
       assert.equal(remaining.summary.localModified, 2);
       assert.equal((await poll('a')).claim, undefined);

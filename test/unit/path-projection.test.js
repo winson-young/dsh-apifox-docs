@@ -149,3 +149,68 @@ test('忽略后不会再次冒出同路径其他方法，原方法编辑或解�
   assert.equal(project({ baseline, currentScan }).counts.added, 1);
   assert.equal(project({ baseline, currentScan }).byId.size, 2);
 });
+
+const partial = { ...post, confidence: 'uncertain', reviewable: true, diagnosticCodes: ['response_schema_unknown'],
+  completeness: { params: 'complete', requestBody: 'complete', responses: 'partial' },
+  params: [{ in: 'query', name: 'page' }], responses: [{ status: 200 }] };
+
+test('只有明确的契约缺口可以首发或作为新增，其他风险仍独立阻断', () => {
+  const baseline = {};
+  const status = (...currentScan) => project({ baseline, currentScan }).items[0];
+  assert.equal(status(partial).state, 'unpublished');
+  baseline.meta = { hasPublished: true };
+  assert.equal(status(partial).state, 'added');
+  baseline.meta.initialIds = [post.id];
+  assert.equal(status(partial).state, 'unpublished');
+  assert.equal(status(partial, partial).reasonCode, 'DUPLICATE_ROUTE');
+  for (const risk of ['route_unknown', 'handler_unknown', 'duplicate_route', 'other']) {
+    assert.equal(status({ ...partial, diagnosticCodes: [...partial.diagnosticCodes, risk] }).state, 'uncertain');
+  }
+  assert.equal(status({ ...partial, reviewable: false }).state, 'uncertain');
+  assert.equal(status({ ...partial, diagnosticCodes: [] }).state, 'uncertain');
+  const { fingerprint } = fingerprintEndpoint(partial);
+  baseline.attempts = { [post.id]: { fingerprint, code: 'REMOTE_MISMATCH' } };
+  assert.equal(status(partial).reasonCode, 'REMOTE_MISMATCH');
+  baseline.attempts[post.id].code = 'UNCONFIRMED_BATCH';
+  baseline.ignores = { [post.id]: { fingerprint } };
+  assert.equal(status(partial).state, 'failed');
+  assert.equal(status({ ...partial, summary: '编辑后仍不可重试' }).state, 'failed');
+  assert.equal(status(get).reasonCode, 'PATH_UNCONFIRMED');
+});
+
+test('局部契约不产生假变更，可信字段、失败、忽略仍按原始版本区分', () => {
+  const old = confirmed({ ...partial, responses: [{ status: 200, schema: { type: 'string' } }] });
+  const baseline = { confirmations: { [post.id]: old } };
+  const status = endpoint => project({ baseline, currentScan: [endpoint] }).byId.get(post.id);
+  const current = status(partial);
+  assert.equal(current.state, 'synced');
+  assert.equal(current.fingerprint, fingerprintEndpoint(partial).fingerprint);
+  assert.notEqual(current.fingerprint, old.fingerprint);
+  assert.deepEqual(current.previous, old);
+  assert.equal(status({ ...partial, summary: '新说明' }).state, 'modified');
+  const edit = { ...partial, params: [] };
+  const { changes } = diffEndpoints([edit], baseline);
+  assert.deepEqual(changes[0].reasons, ['请求参数变更：移除 query.page']);
+  const { fingerprint } = fingerprintEndpoint(edit);
+  baseline.attempts = { [post.id]: { fingerprint, code: 'SYNC_FAILED' } };
+  assert.equal(status(edit).state, 'failed');
+  baseline.ignores = { [post.id]: { fingerprint } };
+  assert.equal(status(edit).state, 'ignored');
+  assert.equal(status({ ...edit, responses: [] }).state, 'modified');
+});
+
+test('响应重新完整时允许发布，即使指纹相同；旧人工复核不能掩盖可信段改动', () => {
+  const entry = confirmed(partial);
+  entry.reviewDigest = reviewDigest(partial, entry.contract);
+  const baseline = { confirmations: { [post.id]: entry } };
+  const status = endpoint => project({ baseline, currentScan: [endpoint] }).byId.get(post.id);
+  assert.equal(status({ ...partial, params: [] }).state, 'modified');
+  entry.completeness = partial.completeness;
+  const original = structuredClone(baseline);
+  assert.equal(status({ ...partial, responses: [] }).state, 'synced');
+  assert.equal(status({ ...partial, diagnosticCodes: ['route_unknown'] }).state, 'uncertain');
+  const recovered = status({ ...partial, confidence: 'certain', completeness: { ...partial.completeness, responses: 'complete' } });
+  assert.equal(recovered.state, 'modified');
+  assert.equal(recovered.fingerprint, entry.fingerprint);
+  assert.deepEqual(baseline, original);
+});

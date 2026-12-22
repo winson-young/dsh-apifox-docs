@@ -57,6 +57,53 @@ test('直接同步按实际目标检查其他方法，预演不读远端', async
   assert.equal(uploads, 0);
 });
 
+test('部分响应首发只留描述，更新完整沿用同方法远端响应，确认仅保存本地覆盖证据', async t => {
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const storageHome = await tempHome(t);
+  const path = '/v2/fleet/metadata';
+  const args = { root, endpointIds: ['POST ' + path], confirm: true };
+  const doc = { openapi: '3.0.3', info: { title: 'test', version: '1' }, paths: {} };
+  const sent = [];
+  const read = t.mock.method(globalThis, 'fetch', async () => Response.json(doc));
+  const options = { storageHome, inventoryReader: readInventory, fetchImpl: async (_, init) => {
+    sent.push(JSON.parse(JSON.parse(init.body).input).paths[path].post);
+    return respond(200, success());
+  } };
+  const dry = await runSync({ ...args, dryRun: true }, config, execution, options);
+  assert.equal(dry.partialCount, 1);
+  assert.equal(read.mock.callCount(), 0);
+  assert.ok((await runSync(args, config, execution, options)).ok);
+  assert.deepEqual(sent[0].responses, { default: { description: '默认响应' } });
+  const responses = { 200: { description: 'remote-only', content: { 'application/json': { schema: { type: 'string' }, example: 'private-remote-value' } } }, 404: { description: 'not found' } };
+  doc.paths[path] = { post: { responses } };
+  const result = await runSync({ ...args, overwriteBehavior: 'OVERWRITE_EXISTING' }, config, execution, options);
+  assert.equal(result.ok, true);
+  assert.deepEqual(sent[1].responses, responses);
+  const { baseline } = await baselineOf(storageHome);
+  assert.notEqual(baseline.confirmations[args.endpointIds[0]].completeness.responses, 'complete');
+  assert.doesNotMatch(JSON.stringify([baseline, result]), /remote-only|private-remote-value/);
+});
+
+test('远端读取失败、只有目录、无效响应或不同方法均不能让前面批次先发送', async t => {
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const storageHome = await tempHome(t);
+  const path = '/v2/fleet/metadata';
+  const args = { root, endpointIds: [listId, 'POST ' + path], confirm: true };
+  const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
+  const malformed = { responses: { 200: { description: 'invalid', content: { 'application/json': { schema: { type: 'private-invalid-type' } } } } } };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ openapi: '3.0.3', info: { title: 'test', version: '1' }, paths: { [path]: { post: malformed } } }));
+  const options = { scan, storageHome, batchSize: 1, fetchImpl: t.mock.fn() };
+  for (const inventoryReader of [undefined, async () => { throw Error('offline'); }, async () => new Map([['POST ' + path, null]]), readInventory]) {
+    const result = await runSync(args, config, execution, { ...options, inventoryReader });
+    assert.equal(result.code, 'REMOTE_PRESERVE_FAILED');
+    assert.doesNotMatch(JSON.stringify(result), /private-invalid-type/);
+  }
+  const other = { ...options, inventoryReader: async () => new Map([['GET ' + path, null]]) };
+  assert.equal((await runSync(args, config, execution, other)).code, 'PLAN_CHANGED');
+  assert.equal(options.fetchImpl.mock.callCount(), 0);
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+});
+
 test('dryRun 只生成与校验，不访问网络', async (t) => {
   const home = await tempHome(t);
   let calls = 0;
@@ -130,8 +177,8 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
     assert.equal(JSON.parse(payload.input).openapi, '3.0.3');
   }
   const { baseline } = await baselineOf(home);
-  assert.equal(Object.keys(baseline.endpoints).length, 6);
-  assert.equal(initial.baseline.counts.unpublished, 3);
+  assert.equal(Object.keys(baseline.endpoints).length, 8);
+  assert.equal(initial.baseline.counts.unpublished, 4);
   for (const id of [readId, listId]) {
     assert.equal(baseline.confirmations[id].fingerprint, baseline.endpoints[id].fingerprint);
     assert.ok(baseline.confirmations[id].confirmedAt);
@@ -149,19 +196,25 @@ test('首次只上传部分接口，首发前新建的未选项仍待首次发�
     storageHome, scan, fetchImpl: async () => respond(200, success()),
   });
   assert.equal(result.counts.synced, 1);
-  assert.equal(result.counts.unpublished, 3);
+  assert.equal(result.counts.unpublished, 4);
   assert.equal(result.counts.changed, 0);
   const after = route('/after');
   scan.endpoints.push(after);
   const diff = await runDiff({ root }, baselineConfig, execution, { storageHome, scanShared: async () => scan });
-  assert.equal(diff.counts.unpublished, 3);
-  assert.equal(diff.counts.pending, 4);
+  assert.equal(diff.counts.unpublished, 4);
+  assert.equal(diff.counts.pending, 5);
   assert.deepEqual(diff.changes.map((entry) => entry.id), [after.id]);
 });
 
 async function multiMethodScan() {
   const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
-  scan.endpoints.find(({ id }) => id === 'POST /v2/assets').confidence = 'certain';
+  // Simulate a fully resolved sibling. Partial operations require a separate export preflight.
+  const post = scan.endpoints.find(({ id }) => id === 'POST /v2/assets');
+  post.confidence = 'certain';
+  post.completeness = { params: 'complete', requestBody: 'complete', responses: 'complete' };
+  delete post.diagnosticCodes;
+  delete post.notes;
+  delete post.reviewable;
   return scan;
 }
 
@@ -297,8 +350,8 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
   const diff = await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   assert.equal(result.failedCount, 1);
   assert.equal(result.counts.failed, 1);
-  assert.equal(result.counts.unpublished, 1);
-  assert.equal(result.counts.pending, 2);
+  assert.equal(result.counts.unpublished, 2);
+  assert.equal(result.counts.pending, 3);
   assert.deepEqual(result.counts, diff.counts);
 });
 

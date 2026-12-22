@@ -168,6 +168,14 @@ test('待确认页手动勾选可同步项，刷新保留勾选，取消后不�
 });
 
 const operation = (method, path = '/orders', kind) => ({ ...row(`${method} ${path}`, kind), path, method });
+test('安全项优先完整的 GET，但不替换手选的部分解析 POST', () => {
+  const get = operation('GET');
+  const post = { ...operation('POST'), partialSections: ['responses'] };
+  const view = { kind: 'sync', items: [post, get] };
+  assert.deepEqual(pageItems(view), [get]);
+  assert.deepEqual(pageItems({ ...view, selection: new Map([[post.id, post]]) }), [post]);
+});
+
 test('同路径手动全选优先 POST，跨筛选替换方法后全选、预览与取消都使用准确的操作 ID', async () => {
   const rows = ['GET', 'POST', 'PATCH'].map((method) => operation(method));
   const app = setup(rows, { changePrepare: ({ selected }) => ({ ok: true, plan: { planId: 'only', action: 'sync',

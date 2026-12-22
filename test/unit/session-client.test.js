@@ -1089,7 +1089,7 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, remoteCheck }),
     publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, remoteCheck: 'unavailable',
-      folders: [{ path: '商店/订单', count: 2 }], total: 3 } }),
+      folders: [{ path: '商店/订单', count: 2 }], total: 3, partialExcluded: 2, partialCount: 0 } }),
   }, 'zh');
   const warning = '未能核对 Apifox 远端接口，当前显示本地结果。';
   assert.ok(hasText(panel.view(), warning));
@@ -1100,6 +1100,8 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   await setImmediate();
   const preview = panel.view();
   assert.ok(hasText(preview, warning));
+  assert.ok(hasText(preview, '未能核对远端，已跳过 2 个解析不完整的接口。'));
+  assert.equal(hasText(preview, '其中 0 个方法未能完整解析。'), false);
   assert.ok(hasText(preview, '商店/订单'));
   assert.ok(hasText(preview, '2 个方法'));
   assert.ok(hasText(preview, '将上传 3 个方法'));
@@ -1184,6 +1186,7 @@ test('首次上传可一次修改多条路径，仅允许确认重新预览的�
   const panel = await localPanel(t, {
     autoStatus: () => ready,
     publishPlan: ({ choices }) => ({ ok: true, plan: { ...initialPlan, planId: choices ? 'plan2' : 'plan1',
+      partialCount: choices ? 0 : 1,
       targetEndpointFolderId: undefined, folders: [{ path: choices ? '新目录' : '旧目录', count: 2 }],
       choices: ['/assets', '/users'].map((path, index) => ({ path, selected: choices?.[index] ?? 'POST ' + path,
         options: ['GET ' + path, 'POST ' + path] })),
@@ -1195,6 +1198,9 @@ test('首次上传可一次修改多条路径，仅允许确认重新预览的�
   const select = path => find(panel.view(), node => node.type === 'select' && node.props.value.endsWith(path));
   const oldConfirm = button(panel.view(), '确认上传').props.onClick;
   assert.ok(hasText(panel.view(), '旧目录'));
+  const partial = '其中 1 个方法未能完整解析。';
+  assert.ok(hasText(panel.view(), partial));
+  assert.ok(hasText(panel.view(), '解析不完整的部分以远端为准，无法核实时不覆盖。若远端没有此接口，保留已识别的请求字段，未完整识别的响应不写入返回体。'));
   for (const path of ['/assets', '/users']) {
     assert.equal(select(path).props.value, 'POST ' + path);
     select(path).props.onChange({ target: { value: 'GET ' + path } });
@@ -1203,11 +1209,13 @@ test('首次上传可一次修改多条路径，仅允许确认重新预览的�
   await panel.tick();
   assert.equal(button(panel.view(), '确认上传'), undefined);
   assert.equal(hasText(panel.view(), '旧目录'), false);
+  assert.equal(hasText(panel.view(), partial), false);
   button(panel.view(), '重新预览').props.onClick();
   await setImmediate();
   assert.deepEqual([...panel.calls.at(-1)[1].choices], ['GET /assets', 'GET /users']);
   assert.equal(select('/assets').props.value, 'GET /assets');
   assert.ok(hasText(panel.view(), '新目录'));
+  assert.equal(hasText(panel.view(), partial), false);
   oldConfirm();
   button(panel.view(), '确认上传').props.onClick();
   await setImmediate();
@@ -1265,6 +1273,26 @@ test('重试预览未返回所选方法时禁止确认', async (t) => {
   assert.equal(panel.calls.at(-1)[1].retry, true);
   assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
   assert.equal(button(panel.view(), '确认上传'), undefined);
+});
+
+test('an unverifiable partial upload explains the blocked overwrite instead of offering confirmation', async t => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: () => ({ ok: false, code: 'REMOTE_PRESERVE_FAILED' }),
+  });
+  button(panel.view(), 'Review and publish').props.onClick();
+  await setImmediate();
+  assert.ok(hasText(panel.view(), 'Nothing was uploaded because the remote content could not be preserved. Check Apifox export permissions and endpoint definitions, then retry.'));
+  assert.equal(button(panel.view(), 'Confirm upload'), undefined);
+});
+
+test('发送前因保留失败而中止的作业不提示网络故障或已发送风险', async t => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ({ ...ready, job: { ...running, phase: 'failed', succeeded: 0, code: 'REMOTE_PRESERVE_FAILED' } }),
+  }, 'zh');
+  assert.ok(hasText(panel.view(), '无法安全保留远端内容，本次未上传。请检查 Apifox 导出权限和接口定义后重试。'));
+  assert.equal(hasText(panel.view(), '上传失败，请核对目标和网络连接。'), false);
+  assert.equal(hasText(panel.view(), '已发送的请求可能已在 Apifox 生效，重试前请先核对。'), false);
 });
 
 test('缺少方法选项的预览不可确认上传', async (t) => {

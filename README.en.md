@@ -59,7 +59,8 @@ Linking a folder starts a scan and creates a local baseline. **If the project al
 ![Initial upload preview with four paths, their selected methods, the main branch and automatic merge](docs/images/publish-en.png)
 
 - **Check the destination.** Verify the project ID, Git branch and write mode. Expand the branch, module and folder IDs to verify the Apifox target. Automatic merge preserves existing folder assignments.
-- **Choose one method per path.** For `/api/v2/orders/create`, POST takes priority over GET. Other methods follow in alphabetical order. Preview again after changing a method.
+- **Choose one method per path.** First publication and selection of safe items prefer fully resolved methods, then POST, GET, and other methods in alphabetical order. Manual choices take precedence. Preview again after changing a method.
+- **Review [parsing warnings](#incomplete-requests-or-responses).** If the scanner cannot fully parse a new endpoint’s response, its first upload omits the response body.
 - **Confirm upload** within five minutes. Preview again if the target or content changes. Remaining initial paths stay on this list. After the first successful upload, new eligible paths appear in **To sync**. Review uncertain endpoints in **Needs attention**.
 
 ## Local changes
@@ -84,11 +85,18 @@ Saving a source file triggers a local check of routes, parameters, validation ru
 
 **Locally removed paths** are not deleted by an upload. Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. Ignoring a removal only affects local records.
 
+### Incomplete requests or responses
+
+If the scanner can identify the route and handler and only parts of the request or response are unclear, the endpoint can still appear in **First publish** or **To sync**. Check the parsing warnings in the preview.
+
+- **Existing endpoints:** The plugin treats parameters, the request body and responses as separate sections. For each incomplete section, it keeps the entire section from the latest Apifox export for the same method and path. For example, if only the response is unclear, the plugin updates the request from source and keeps all remote responses.
+- **Confirmed new endpoints:** The plugin keeps the request fields it recognized. If it cannot fully parse the response, OpenAPI includes only a `default` response with the required description and no body.
+
 ### Endpoints that need attention
 
 Each reason counts distinct paths. Different methods on a path can have different issues, so the counts may overlap.
 
-- **Incomplete source scan:** Checking Apifox cannot fill in missing request or response fields. Review the source and the recognized fields before selecting an endpoint manually. Resolve duplicate routes, missing handlers, incomplete scans and remote conflicts first.
+- **Other parsing or matching issues:** The rule above does not apply to duplicate routes, missing handlers, incomplete scans or ambiguous remote matches. Resolve these first.
 - **Failed or unconfirmed:** Inspect the original operation in [Sync history](#sync-history). If the outcome is unknown, use **Check Apifox** before retrying.
 
 ## Remote checks
@@ -108,7 +116,7 @@ Suppose the scanner infers `multipart/form-data` for `POST /api/orders`. The plu
 | Already a form, all other fields match | The plugin corrects its local record and clears the format change. No upload is needed. |
 | Still `application/json` | The format change remains. Preview and confirm only if you want to switch to a form. |
 | Already a form, but missing `note` | The format change clears. The new field stays visible for review. |
-| Export failed or part of the contract could not be read | The plugin retains earlier records for unverified fields. Check permissions, connectivity and the remote definition. |
+| Export failed or part of the contract could not be read | Earlier records remain available for comparison. If the source is incomplete, the plugin will not upload unless it can verify the endpoint is new or safely preserve the remote sections. Check permissions, connectivity and the remote definition, then rescan. |
 
 If a selected remote structure changes after preview, the plan expires. Rescan, review the changes and preview again.
 
@@ -143,7 +151,7 @@ Try asking DSH to scan the current PHP project and export the order endpoint as 
 
 `apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. To filter `list`, use `query`, `method`, `kind` and `issue` for search text, uppercase HTTP method, local status and parsing issue, e.g. `{"method":"POST","issue":"responseUnknown"}`. Keep the same filters on the next page, passing `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload and check the item again. Open the panel for truncated details.
 
-For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
+`apifox_docs_preview` and `dryRun` use local information only. They do not include remote sections. Avoid overwriting existing documentation with an incomplete offline export. For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 
 ```json
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}

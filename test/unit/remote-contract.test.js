@@ -4,7 +4,7 @@ import { fingerprintEndpoint } from '../../lib/fingerprint.js';
 import { readInventory } from '../../lib/changes/inventory.js';
 import { reconcile } from '../../lib/changes/reconcile.js';
 import { uploadDifference } from '../../lib/changes/remote-contract.js';
-import { project } from '../../lib/endpoint-state/projector.js';
+import { isRemoteUnverified, project } from '../../lib/endpoint-state/projector.js';
 import { generateOpenApi } from '../../lib/openapi.js';
 
 const path = '/apps/feedback/close';
@@ -283,4 +283,72 @@ test('标量、JSON 字面键、混合类型及同名字段冲突不折叠，真
     assert.equal(row.state, 'modified');
     assert.deepEqual(row.previous.contract, saved.confirmations[id].contract);
   }
+});
+
+const partial = { ...endpoint, confidence: 'uncertain', reviewable: true, responses: [],
+  diagnosticCodes: ['response_schema_unknown'], completeness: { params: 'complete', requestBody: 'complete', responses: 'unknown' } };
+function checkPartial(rows, current = partial, confirmations = {}) {
+  const unverified = new Set();
+  const next = reconcile({ confirmations, attempts: {} }, rows, { ...scan, endpoints: [current] }, unverified);
+  const result = project({ currentScan: [current], baseline: { confirmations: next } });
+  return { next, unverified, row: result.byId.get(id), safe: result.counts.safe };
+}
+
+test('仅未知响应不要求反复核对，远端只记可信段证据，独立参数差异仍可见', async t => {
+  const rows = await inventory(t);
+  const { next, row, unverified } = checkPartial(rows);
+  assert.equal(row.state, 'synced');
+  assert.equal(unverified.size, 0);
+  assert.equal(next[id].remoteVerified, undefined);
+  assert.deepEqual(next[id].remoteSections, ['params', 'requestBody']);
+  assert.equal(isRemoteUnverified(next[id]), true);
+  assert.equal(isRemoteUnverified(next[id], endpoint), true);
+  assert.equal(isRemoteUnverified(next[id], partial), false);
+  assert.deepEqual(checkPartial(rows, partial, next).next, next);
+  assert.equal(project({ baseline: { confirmations: next }, currentScan: [] }).counts.removed, 0);
+  assert.equal(uploadDifference(partial, {}), 'checkIncomplete');
+  const edited = checkPartial(await inventory(t, op => { op.parameters[0].name = 'page'; }));
+  assert.equal(edited.row.state, 'modified');
+  assert.equal(edited.safe, 1);
+  assert.equal(edited.next[id].contract.params[0].name, 'page');
+  const invalid = checkPartial(await inventory(t, op => { op.requestBody = {}; }), partial, edited.next);
+  assert.deepEqual(invalid.next[id].remoteSections, ['params']);
+  assert.equal(invalid.row.reasonCode, 'REMOTE_UNVERIFIED');
+  assert.ok(invalid.unverified.has(id));
+});
+
+test('动态请求参数和请求体沿用远端；原上传内容和人工复核证据不可被部分推断更改', async t => {
+  const rows = await inventory(t);
+  const current = { ...partial, params: [], requestBody: undefined, responses: endpoint.responses, diagnosticCodes: ['request_unknown'],
+    completeness: { params: 'unknown', requestBody: 'partial', responses: 'complete' } };
+  const remote = checkPartial(rows, current, baseline(endpoint).confirmations);
+  assert.equal(remote.row.state, 'synced');
+  assert.deepEqual(remote.next[id].remoteSections, ['responses']);
+  assert.deepEqual(remote.next[id].contract, fingerprintEndpoint(endpoint).contract);
+  const uploaded = { [id]: { ...fingerprintEndpoint(endpoint), reviewDigest: 'a'.repeat(32), confirmedAt: new Date().toISOString() } };
+  const match = checkPartial(rows, current, uploaded);
+  assert.equal(match.unverified.size, 0);
+  assert.deepEqual(match.next, uploaded);
+  const changed = await inventory(t, op => { op.responses[200].content[json].schema.type = 'string'; });
+  const drift = checkPartial(changed, current, uploaded);
+  assert.ok(drift.unverified.has(id));
+  assert.deepEqual(drift.next, uploaded);
+  const recovered = { ...fingerprintEndpoint(endpoint), observedRemote: true, operationId: 'recovered' };
+  const later = checkPartial(changed, current, { [id]: recovered });
+  assert.deepEqual(later.next[id], recovered);
+  assert.equal(later.row.reasonCode, 'REMOTE_UNVERIFIED');
+});
+
+test('缺少操作、同路径异方法、无法保留的响应和无可信段都不能冒充已核实', async t => {
+  const missing = await inventory(t, op => { delete op.responses; });
+  const sibling = await inventory(t, (op, doc) => { doc.paths[path] = { put: op }; });
+  const all = { ...partial, completeness: { params: 'unknown', requestBody: 'unknown', responses: 'unknown' } };
+  for (const result of [checkPartial(missing), checkPartial(new Map([[id, null]])), checkPartial(sibling),
+    checkPartial(await inventory(t), all)]) {
+    assert.equal(result.row.reasonCode, 'REMOTE_UNVERIFIED');
+    assert.equal(result.safe, 0);
+    assert.ok(result.unverified.has(id));
+    assert.equal(result.next[id].remoteVerified, undefined);
+  }
+  assert.equal(checkPartial(sibling).row.reviewable, false);
 });

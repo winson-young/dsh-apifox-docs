@@ -66,7 +66,8 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   };
   const unload = () => { for (const fn of cleanups.splice(0).reverse()) fn(); };
   t.after(async () => { unload(); await rm(home, { recursive: true, force: true, maxRetries: 3 }); });
-  const options = { storageHome: home, async listProjects() { catalogs++; return { projects: [{ id: 7, name: 'test' }] }; } };
+  const inventoryReader = t.mock.fn(async () => new Map());
+  const options = { storageHome: home, inventoryReader, async listProjects() { catalogs++; return { projects: [{ id: 7, name: 'test' }] }; } };
   const call = async (method, args = {}) => (await dispatch(method, { sessionId: 'one', ...args }, undefined, { principal: { kind: 'owner' } })).value;
   const status = () => call('autoStatus');
   registerHost(ctx, { accessToken: 'fixture-only', watch: false }, options);
@@ -78,8 +79,8 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   const state = await until(status, (s) => s.phase === 'ready');
   assert.equal(state.code, 'WATCH_DISABLED');
   assert.equal(state.root, 'api');
-  assert.equal(state.counts.unpublished, 4);
-  assert.equal(state.counts.pending, 4);
+  assert.equal(state.counts.unpublished, 5);
+  assert.equal(state.counts.pending, 5);
   assert.equal(state.counts.changed, 0);
   assert.equal(Object.hasOwn(state, 'pending'), false);
   assert.equal(state.counts.synced, 0);
@@ -96,6 +97,7 @@ test('绑定后无工具调用建立本地基准，重新加载离线复用，�
   await until(status, (s) => s.phase === 'watching');
   assert.equal((await stat(snapshot)).mtimeMs, before.mtimeMs);
   assert.equal(catalogs, 1);
+  assert.equal(inventoryReader.mock.callCount(), 0);
   events.get('session/disposed')({ header: { id: 'one', cwd } });
   await until(status, (s) => s.phase === 'watching');
   events.get('session/created')({ header: { id: 'one', cwd } });
@@ -141,10 +143,11 @@ test('Webman 离线跟踪：首扫静默，工作台显式刷新后跨重启可�
   const updated = await status();
   assert.equal(updated.localChanges.total, 5);
   assert.equal(updated.counts.changed, 0);
-  assert.equal(updated.counts.unpublished, 3);
-  assert.equal(updated.counts.uncertain, 2);
+  assert.equal(updated.counts.unpublished, 5);
+  assert.equal(updated.counts.uncertain, 0);
   const list = await call('localList', target);
-  assert.equal(list.items.filter(row => row.kind === 'reviewRequired').length, 2);
+  const reviews = list.items.filter(row => row.kind === 'reviewRequired');
+  assert.deepEqual(reviews.map(row => row.syncState), ['unpublished', 'unpublished']);
   assert.equal(list.items.filter(row => row.kind === 'localModified').length, 3);
   const key = list.items.find(row => row.id === 'GET /apps/vehiclekey/list');
   assert.equal(key.syncState, 'unpublished');
@@ -340,7 +343,7 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
     assert.equal(scans.length, before + 1);
     assert.equal(service.snapshotFor('a'), scans.at(-1));
     assert.equal(service.autoStatus('a').scan, undefined);
-    assert.equal(service.autoStatus('a').counts.pending, 4);
+    assert.equal(service.autoStatus('a').counts.pending, 5);
   assert.equal(Object.hasOwn(service.autoStatus('a'), 'pending'), false);
   }
   const state = { counts: service.autoStatus('a').counts, watching: true };
@@ -353,7 +356,7 @@ test('初始化、复用和刷新只保存内存原始扫描，监听替换引�
   publish(state, scans[0]);
   assert.equal(service.snapshotFor('a'), scans[0]);
   publish({ waiting: true, pending: 0 });
-  assert.equal(service.autoStatus('a').counts.pending, 4, '排队事件不能用其他字段覆盖统一计数');
+  assert.equal(service.autoStatus('a').counts.pending, 5, '排队事件不能用其他字段覆盖统一计数');
   publish(state, scans[1]);
   assert.equal(service.snapshotFor('a'), scans[1]);
   service.afterTool('a', '.', 'reset');

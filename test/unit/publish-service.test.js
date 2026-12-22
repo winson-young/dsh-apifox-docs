@@ -150,7 +150,7 @@ test('手动重扫按路径恢复远端缺失的接口，保留同步历史和�
     selected: [{ id: item.id, version: item.version }] });
   const commit = (data, plan) => request('changeCommit', { planId: plan.planId, expectedVersion: data.version });
   const id = 'POST ' + path;
-  const before = await list('uncertain');
+  const before = await list('unpublished');
   assert.equal(before.remoteCheck, 'checked');
   const item = all(before).find(row => row.id === id);
   assert.deepEqual(item.folder, { path: folder, source: 'prefix' });
@@ -176,7 +176,7 @@ test('手动重扫按路径恢复远端缺失的接口，保留同步历史和�
   offline = false;
   await call('checkNow', { revision });
   await until(status, s => s.scan?.phase === 'idle' && s.remoteCheck === 'checked' && s.counts.synced === 0);
-  const missing = await list('uncertain', false);
+  const missing = await list('added', false);
   const restored = all(missing).find(row => row.id === id);
   assert.ok(restored.remoteMissing && restored.canSync);
   assert.deepEqual(restored.folder, { path: folder, source: 'previous' });
@@ -205,14 +205,15 @@ test('首发排除远端已有的路径，保留多级目录，最后一个方�
     return 1;
   }, undefined, async () => new Map(rows));
   const { plan } = await call('publishPlan');
-  assert.equal(plan.total, 2);
+  assert.equal(plan.total, 3);
+  assert.equal(plan.partialCount, 1);
   assert.ok(plan.folders.some(item => item.path === folder));
   assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
   const { revision, scopeKey } = await until(status, s => s.job?.phase === 'completed');
   const check = kind => call('changeList', { revision, scopeKey, kind, refresh: true });
   rows.delete('PATCH ' + path);
   assert.deepEqual((await check('added')).items, []);
-  assert.equal((await check('synced')).counts.synced, 2, '只计真实上传，清单未提供第三条的契约');
+  assert.equal((await check('synced')).counts.synced, 3, '只计真实上传，清单未提供另一条的契约');
   const observed = (await check('uncertain')).items.find(item => item.path === path);
   assert.equal(observed.id, 'PUT ' + path);
   assert.equal(observed.remoteUnverified, true);
@@ -237,7 +238,7 @@ test('同路径或同方法不等于契约一致，阻止重复首发，确认�
   const check = kind => call('changeList', { revision, scopeKey, kind, refresh: true });
   const first = await check('uncertain');
   assert.equal(first.counts.synced, 0);
-  assert.equal(first.counts.unpublished, 1);
+  assert.equal(first.counts.unpublished, 2);
   const same = first.items.find(item => item.id === 'GET /v2/assets');
   const other = first.items.find(item => item.path === '/v2/assets/{id}');
   assert.equal(first.checkReport.unverified, 2);
@@ -245,7 +246,7 @@ test('同路径或同方法不等于契约一致，阻止重复首发，确认�
   assert.ok(other.remoteUnverified && !other.canSync);
   assert.deepEqual(first.safeSelection, []);
   const { plan } = await call('publishPlan');
-  assert.equal(plan.total, 1);
+  assert.equal(plan.total, 2);
   rows.set('PUT /v2/fleet/status', null);
   assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'PLAN_CHANGED');
   assert.equal(requests(), 0);
@@ -273,25 +274,29 @@ test('首发可以改选 PUT，拒绝同路径双选，确认后扫描不再出�
   assert.equal(sent.length, 3);
   assert.deepEqual(sent.filter(([p]) => p === path).map(([, verbs]) => Object.keys(verbs)), [['put']]);
   const synced = await call('changeList', { revision, scopeKey, refresh: true, kind: 'synced' });
-  assert.equal(synced.counts.unpublished, 0);
+  assert.equal(synced.counts.unpublished, 1);
   assert.equal(synced.items.find(row => row.path === path).id, 'PUT ' + path);
   assert.ok(synced.items.every(row => !row.variants));
 });
 
-test('待确认项只按人工勾选上传，重复路由不可选，成功后契约变化重新待确认', async (t) => {
+test('同路径的重复路由不可选；可靠的部分解析可首发，之后只更新可识别的响应', async (t) => {
   const sent = [];
+  const { readInventory } = await import('../../lib/changes/inventory.js');
+  const doc = { openapi: '3.0.3', info: { title: 'test', version: '1' }, paths: {} };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(doc));
   const { call, status, cwd } = await fixture(t, (_, req) => {
     sent.push(JSON.parse(JSON.parse(req.body).input).paths);
+    Object.assign(doc.paths, structuredClone(sent.at(-1)));
     return 1;
-  });
+  }, undefined, readInventory);
   const { revision, scopeKey } = await status();
   const request = (name, args = {}) => call(name, { revision, scopeKey, ...args });
-  const list = () => request('changeList', { kind: 'uncertain', refresh: true });
+  const list = kind => request('changeList', { kind, refresh: true });
   const route = join(cwd, 'api/config/route.php');
   await appendFile(route, "\nRoute::get('/v2/assets', [AssetController::class, 'index']);\n");
-  const before = await list();
-  const group = before.items.find((item) => item.path === '/v2/assets');
-  const [blocked, selected] = [group, ...group.variants];
+  const before = await list('unpublished');
+  const selected = before.items.find(item => item.id === 'POST /v2/assets');
+  const blocked = (await list('uncertain')).items.find(item => item.id === 'GET /v2/assets');
   assert.equal(blocked.canSync, false);
   assert.ok(selected.canSync && !selected.canIgnore);
   assert.equal(before.safeSelection.length, 0);
@@ -299,7 +304,8 @@ test('待确认项只按人工勾选上传，重复路由不可选，成功后�
     selected: [{ id: item.id, version: item.version }] });
   assert.equal((await prepare(blocked)).code, 'PLAN_CHANGED');
   const { plan } = await prepare(selected);
-  assert.equal(plan.summary.uncertain, 1);
+  assert.equal(plan.summary.unpublished, 1);
+  assert.deepEqual(plan.items[0].partialSections, ['params', 'requestBody']);
   assert.equal(sent.length, 0);
   const result = await request('changeCommit', { expectedVersion: before.version, planId: plan.planId });
   assert.ok(result.ok, JSON.stringify(result));
@@ -313,10 +319,23 @@ test('待确认项只按人工勾选上传，重复路由不可选，成功后�
   assert.deepEqual(synced.items.map((item) => item.id), [selected.id]);
   const file = join(cwd, 'api/app/controller/AssetController.php');
   await writeFile(file, (await readFile(file, 'utf8')).replace("'created' => true", "'created' => true, 'updated' => true"));
-  const changed = await list();
-  const operations = changed.items.flatMap((item) => [item, ...(item.variants ?? [])]);
-  assert.ok(operations.some((row) => row.id === selected.id && row.canSync && row.kind === 'uncertain'));
-  assert.ok(!operations.some((row) => row.id === blocked.id && !row.canSync));
+  const remote = doc.paths['/v2/assets'].post;
+  remote.parameters = [{ in: 'query', name: 'remoteOnly', schema: { type: 'string' } }];
+  remote.requestBody = { content: { 'application/json': { schema: { type: 'integer' } } } };
+  const changed = await list('modified');
+  const row = changed.items.find(item => item.id === selected.id);
+  assert.ok(row.canSync);
+  const update = await request('changePrepare', { action: 'sync', expectedVersion: changed.version, selected: [row] });
+  assert.ok(update.ok, JSON.stringify(update));
+  remote.requestBody.description = 'latest';
+  const committed = await request('changeCommit', { expectedVersion: changed.version, planId: update.plan.planId });
+  assert.ok(committed.ok, JSON.stringify(committed));
+  await until(status, state => sent.length === 2 && state.job?.phase === 'completed');
+  const payload = sent[1]['/v2/assets'].post;
+  assert.deepEqual(payload.parameters, remote.parameters);
+  assert.deepEqual(payload.requestBody, remote.requestBody);
+  assert.match(JSON.stringify(payload.responses), /updated/);
+  assert.ok((await list('synced')).items.some(item => item.id === selected.id));
 });
 
 test('预览和过期确认不上传，换绑拒绝旧计划', async (t) => {
@@ -349,7 +368,7 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   assert.equal(partial.target.projectName, 'test');
   assert.ok(partial.items.every((item) => item.action === 'create' && item.fingerprintAfter));
   assert.equal(first.canRetryUpload, true);
-  assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
+  assert.equal((await call('publishPlan')).code, 'REMOTE_PRESERVE_FAILED');
   const retry = await call('publishPlan', { retry: true });
   assert.equal(retry.plan.total, 2);
   assert.ok((await call('publishConfirm', { planId: retry.plan.planId })).ok);
@@ -359,7 +378,7 @@ test('部分成功只重试明确失败批次，旧计划不可重复消费', as
   assert.notEqual(retried.operationId, partial.operationId);
   assert.deepEqual(retried.items.map((item) => item.endpointId), partial.items.filter((item) => item.result === 'failed').map((item) => item.endpointId));
   assert.equal(requests(), 4);
-  assert.equal((await call('publishPlan')).code, 'NO_ENDPOINTS');
+  assert.equal((await call('publishPlan')).code, 'REMOTE_PRESERVE_FAILED');
 });
 
 test('远端检查按真实请求发布进度，权限错误有独立回执且不泄露原文', async t => {
@@ -391,10 +410,13 @@ test('回执不完整时重扫逐条比对远端；只恢复同版本、同方�
     assert.match(String(url), /export-openapi$/);
     return Response.json(doc);
   });
-  const { call, status, requests } = await fixture(t, (n, request) => {
+  const { call, status, requests, cwd } = await fixture(t, (n, request) => {
     Object.assign(doc.paths, JSON.parse(JSON.parse(request.body).input).paths);
     return n === 3 ? 1 : 2;
   }, undefined, readInventory, true);
+  // Keep three two-operation batches; the last batch must end at the dispatch boundary.
+  const routes = join(cwd, 'api/config/route.php');
+  await writeFile(routes, (await readFile(routes, 'utf8')).replace("Route::post('/metadata', [FleetController::class, 'metadata']);", ''));
   const { plan } = await call('publishPlan');
   await call('publishConfirm', { planId: plan.planId });
   const first = await until(status, s => s.job?.phase === 'partial' && s.counts?.synced === 4);
@@ -531,9 +553,9 @@ test('首次上传期间新增的接口只进入日常变更', async (t) => {
   assert.ok((await api.call('publishConfirm', { planId: plan.planId })).ok);
   const result = await until(api.status, (s) => s.job?.phase === 'completed' && s.counts?.added === 1);
   assert.equal(result.counts.synced, 3);
-  assert.equal(result.counts.unpublished, 0);
-  assert.equal(result.counts.pending, 1);
-  assert.equal((await api.call('publishPlan')).code, 'NO_ENDPOINTS');
+  assert.equal(result.counts.unpublished, 1);
+  assert.equal(result.counts.pending, 2);
+  assert.equal((await api.call('publishPlan')).code, 'REMOTE_PRESERVE_FAILED');
   const list = await api.call('changeList', { revision: result.revision, scopeKey: result.scopeKey, kind: 'added' });
   assert.deepEqual(list.counts, result.counts);
   assert.deepEqual(list.items.map((item) => item.id), ['GET /extra']);
@@ -667,7 +689,8 @@ test('工作台精确删除仅结算已确认的远端 ID', async (t) => {
   assert.equal(remaining.counts.removed, 0);
   assert.equal(remaining.counts.failed, 1);
   assert.equal((await status()).canRetryUpload, false);
-  assert.equal(remaining.counts.pending, 1);
+  assert.equal(remaining.counts.unpublished, 1);
+  assert.equal(remaining.counts.pending, 2);
   assert.equal(remaining.items[0].underlyingKind, 'removed');
   assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
   assert.deepEqual(remaining.items.map((item) => item.id), outcome.remaining);

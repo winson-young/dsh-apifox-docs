@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { registerHost } from '../../lib/index.js';
 import { resolveStoragePaths } from '../../lib/config.js';
 
-async function fixture(t, { multi = false } = {}) {
+async function fixture(t, { multi = false, inventoryReader = null } = {}) {
   const storageHome = await mkdtemp(join(tmpdir(), 'directory-context-'));
   const cwd = join(storageHome, 'workspace');
   const effects = [], events = new Map(), tools = new Map();
@@ -34,7 +34,7 @@ async function fixture(t, { multi = false } = {}) {
   await cp(new URL('../fixtures/webman-basic/', import.meta.url), join(cwd, 'api'), { recursive: true });
   if (multi) await cp(new URL('../fixtures/laravel-basic/', import.meta.url), join(cwd, 'admin'), { recursive: true });
   const load = () => registerHost(ctx, { accessToken: 'fixture-only', watch: false }, {
-    storageHome, inventoryReader: null, syncOptions: { fetchImpl },
+    storageHome, inventoryReader, syncOptions: { fetchImpl },
     listProjects: async () => ({ projects: [{ id: 7, name: '商城' }, { id: 8, name: '后台' }] }),
   });
   load();
@@ -84,7 +84,7 @@ test('单个 PHP 子目录绑定一次，新开三个会话都继承同一绑定
   assert.equal(saved.binding.source, 'directory');
   assert.ok(saved.binding.revision);
   const baseline = await ready('first', 7);
-  assert.equal(baseline.counts.unpublished, 3);
+  assert.equal(baseline.counts.unpublished, 4);
   const files = await bindingFiles();
   assert.equal(files.length, 1);
   await Promise.all(['a', 'b', 'c'].map(async (id) => {
@@ -137,6 +137,7 @@ test('另一会话清除目录后旧计划失效，重绑同一项目也不接�
   await ready('b', 7);
   const { plan } = await call('a', 'publishPlan', { projectId: 7 });
   assert.equal(plan.total, 3);
+  assert.equal(plan.partialExcluded, 1, '未核实远端时排除只能部分解析的路径');
   const cleared = await bind('b', other, null);
   assert.equal(cleared.bindingSaved, true);
   assert.equal(cleared.binding, null);
@@ -153,7 +154,7 @@ test('另一会话清除目录后旧计划失效，重绑同一项目也不接�
 });
 
 test('两个 PHP 子目录独立选根、计数和发布，工具显式 root 不改变当前目录', async (t) => {
-  const { call, bind, ready, tool } = await fixture(t, { multi: true });
+  const { call, bind, ready, tool } = await fixture(t, { multi: true, inventoryReader: async () => new Map() });
   const view = await call('a');
   assert.equal(view.candidateId, null);
   assert.equal(view.binding, null);
@@ -161,21 +162,22 @@ test('两个 PHP 子目录独立选根、计数和发布，工具显式 root 不
   const select = (id, root) => call(id, 'selectRoot', { candidateId: view.candidates.find((c) => c.root === root).id });
   const api = await bind('a', await select('a', 'api'), 7);
   assert.equal(api.binding.localRoot, 'api');
-  assert.equal((await ready('a', 7)).counts.unpublished, 3);
+  assert.equal((await ready('a', 7)).counts.unpublished, 4);
   assert.equal((await tool('a', 'status', { root: 'admin' })).projectId, null);
   const admin = await select('a', 'admin');
   assert.equal(admin.binding, null);
   const saved = await bind('a', admin, 8);
   assert.equal(saved.binding.localRoot, 'admin');
-  assert.equal((await ready('a', 8)).counts.unpublished, 4);
+  assert.equal((await ready('a', 8)).counts.unpublished, 5);
   const other = await call('b');
   assert.equal(other.candidateId, null);
   // 每次显式选根会改变会话版本，跨会话比较共享的目录版本。
   assert.deepEqual((await select('b', 'api')).directoryBinding, api.directoryBinding);
   await ready('b', 7);
-  for (const [id, projectId, root, total] of [['a', 8, 'admin', 4], ['b', 7, 'api', 3]]) {
+  for (const [id, projectId, root, total] of [['a', 8, 'admin', 5], ['b', 7, 'api', 4]]) {
     const { plan } = await call(id, 'publishPlan', { projectId });
     assert.deepEqual([plan.projectId, plan.root, plan.total], [projectId, root, total]);
+    assert.equal(plan.partialCount, 1);
   }
   const status = await tool('a', 'status', { root: 'api' });
   assert.equal(status.projectId, 7);
@@ -186,7 +188,7 @@ test('两个 PHP 子目录独立选根、计数和发布，工具显式 root 不
   assert.equal((await tool('a', 'scan')).framework, 'laravel');
   assert.deepEqual((await call('a')).binding, saved.binding);
   assert.deepEqual((await select('a', 'api')).directoryBinding, api.directoryBinding);
-  assert.equal((await ready('a', 7)).counts.unpublished, 3);
+  assert.equal((await ready('a', 7)).counts.unpublished, 4);
 });
 
 test('解除后推荐上次使用的项目，历史按当前会话与目录隔离，重开后可查', async (t) => {

@@ -411,6 +411,78 @@ test('本地详情按参数合并新增属性、保留单独变化，区分本�
   assert.match(render(fieldChanges({ params: [param('vin')] }, { params: [param('vin', true)] }, {})), /query\.vin\.required/);
 });
 
+function renderWorkspace({ view, model }, focusId, tab = 'overview') {
+  let slot = 0, contract = false;
+  const React = {
+    createElement(tag, props, ...children) {
+      if (typeof tag !== 'function') return tag === 'style' ? [] : children;
+      contract = tag.name === 'Contract';
+      return tag(props);
+    },
+    useEffect() {}, useRef: current => ({ current: current ?? model }),
+    useState(value) {
+      if (slot++ === 1) value = view;
+      else if (value === 'overview') value = tab;
+      else if (contract) value = ({ label }) => label;
+      return [value, () => {}];
+    },
+  };
+  const Panel = load().createPanel({}, React, {}, new Map());
+  return Panel({ ...target, status: target, initialKind: view.kind, focusId, t: key => key }).flat(Infinity).join(' ');
+}
+
+test('部分解析项默认不选，详情不展示推测响应，保留已识别请求和独立核实提醒', async () => {
+  const item = { ...row('image', 'modified'), partialSections: ['params', 'responses'], remoteUnverified: true,
+    currentContract: { params: [{ name: 'known' }], responses: [{ status: 'guessed', example: 'invented' }],
+      completeness: { params: 'partial', requestBody: 'complete', responses: 'unknown' } },
+    details: [{ area: 'response', operation: 'added', path: 'guessed' }] };
+  const app = setup([item]);
+  await app.model.list({ kind: 'sync' });
+  assert.equal(app.view.selection.size, 0);
+  assert.ok(renderWorkspace(app).includes('解析不完整 · parameter / response'));
+  await app.model.detail(app.view.items[0]);
+  const overview = renderWorkspace(app, item.id);
+  assert.match(overview, /远端文档待核实/);
+  assert.match(overview, /partialPolicy/);
+  assert.doesNotMatch(overview, /guessed|请核对请求和响应/);
+  assert.match(renderWorkspace(app, item.id, 'request'), /known/);
+  const response = renderWorkspace(app, item.id, 'response');
+  assert.match(response, /partialPolicy/);
+  assert.doesNotMatch(response, /guessed|invented/);
+  const job = { phase: 'failed', code: 'REMOTE_PRESERVE_FAILED', total: 1, succeeded: 0, failed: 0 };
+  const blocked = renderWorkspace({ ...app, view: { ...app.view, job } });
+  assert.match(blocked, /preserveFailed/);
+  assert.doesNotMatch(blocked, /uploadFailed/);
+});
+
+test('请求体不完整不隐藏完整响应，预览只为明确的部分解析项启用保留策略', async () => {
+  const item = { ...row('read'), partialSections: ['requestBody'], currentContract: {
+    completeness: { params: 'complete', requestBody: 'partial', responses: 'complete' },
+    responses: [{ status: '201', example: 'confirmed-local' }] } };
+  const app = setup([item]);
+  await app.model.list({ kind: 'sync' });
+  await app.model.detail(app.view.items[0]);
+  assert.match(renderWorkspace(app, item.id, 'response'), /201.*confirmed-local/);
+  const preview = items => renderWorkspace({ ...app, view: { ...app.view,
+    plan: { action: 'sync', items, targetEndpointFolderId: 4, expiresAt: Date.now() + 60000 } } });
+  assert.match(preview([item]), /partialPolicy.*解析不完整 · requestBody/);
+  assert.doesNotMatch(preview([item]), /只会上传已识别的内容/);
+  const legacy = row('legacy', 'uncertain');
+  assert.match(preview([legacy]), /只会上传已识别的内容/);
+  assert.doesNotMatch(preview([legacy]), /partialPolicy/);
+  assert.match(preview([item, legacy]), /partialPolicy.*只会上传已识别的内容/);
+});
+
+test('独立异常阻止同步时仍需复核，不把部分解析说明当作同步许可', async () => {
+  const item = { ...row('blocked', 'uncertain'), issue: 'parseUnknown', partialSections: ['responses'] };
+  const app = setup([item]);
+  await app.model.list({ kind: 'issues' });
+  await app.model.detail(app.view.items[0]);
+  const text = renderWorkspace(app, item.id);
+  assert.match(text, /checkUncertain/);
+  assert.doesNotMatch(text, /partialPolicy/);
+});
+
 test('待确认详情展开前后同一条诊断只显示一次，保留不同字段的提示', async () => {
   const message = '响应「响应体.data.url」类型未知';
   const other = '响应「响应体.data.size」类型未知';
@@ -418,21 +490,8 @@ test('待确认详情展开前后同一条诊断只显示一次，保留不同�
   const app = setup([item]);
   await app.model.list({ kind: 'uncertain' });
   await app.model.detail(app.view.items[0]);
-  function render(focusId) {
-    let slot = 0;
-    const React = {
-      createElement: (tag, props, ...children) => typeof tag === 'function' ? tag(props) : children,
-      useEffect() {}, useRef: (current) => ({ current }),
-      useState(value) {
-        if (slot++ === 1) value = app.view;
-        return [value, () => {}];
-      },
-    };
-    const Panel = load().createPanel({}, React, {}, new Map());
-    return Panel({ ...target, status: target, initialKind: 'issues', focusId, t: (key) => key }).flat(Infinity).join(' ');
-  }
-  assert.equal(render().split(message).length - 1, 1);
-  const opened = render(item.id);
+  assert.equal(renderWorkspace(app).split(message).length - 1, 1);
+  const opened = renderWorkspace(app, item.id);
   assert.equal(opened.split(message).length - 1, 1);
   assert.ok(opened.includes(other));
 });

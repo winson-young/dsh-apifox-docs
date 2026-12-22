@@ -24,19 +24,67 @@ async function fixture(t) {
   const { key } = await resolveBaselineIdentity(source, config);
   const directory = resolveStoragePaths(storageHome).baselinesDir;
   const exec = { agent: { session: { header: { cwd: workspace } } } };
-  return { workspace, root, config, directory, file: join(directory, key + '.json'), route: join(source, 'routes/api.php'),
+  return { storageHome, workspace, root, config, directory, file: join(directory, key + '.json'), route: join(source, 'routes/api.php'),
     init: (opts = {}) => initialize({ workspace, root, config, storageHome, ...opts }),
     diff: () => runDiff({ root }, config, exec, { storageHome }),
   };
 }
 
-test('仅有人工可确认接口时允许初始化，不纳入首次发布', async (t) => {
+test('旧项目只补入升级前已观察的部分解析路径，不吞掉待办新增或升级后的新增', async t => {
+  const { createLocalStore } = await import('../../lib/local-changes/store.js');
+  const { compareLocal } = await import('../../lib/local-changes/compare.js');
+  const { digest } = await import('../../lib/publish/plan.js');
+  const { rootKeyOf } = await import('../../lib/project-bindings.js');
+  const { project } = await import('../../lib/endpoint-state/projector.js');
+  const p = await fixture(t);
+  const scan = await scanProject({ workspace: p.workspace, root: p.root, withBaselineCoverage: true });
+  const old = scan.endpoints.find(e => e.reviewable);
+  const route = path => ({ ...old, id: 'GET ' + path, path });
+  const pending = route('/pending'), added = route('/added');
+  await p.init();
+  const baseline = JSON.parse(await readFile(p.file));
+  baseline.meta.hasPublished = true;
+  delete baseline.endpoints[old.id];
+  baseline.meta.initialIds = Object.keys(baseline.endpoints);
+  await writeFile(p.file, JSON.stringify(baseline));
+  const scopeKey = digest([rootKeyOf(scan.projectRoot), baseline.key, baseline.meta.scanScope]);
+  const store = createLocalStore(p);
+  const state = compareLocal(compareLocal(null, [old]), [old, pending], { epoch: 2 });
+  for (const row of Object.values(state.observations)) delete row.reviewable;
+  const record = { scopeKey, state, epoch: 2, legacy: {}, version: 1, parserVersion: 1, startedAt: baseline.createdAt };
+  await store.write(scopeKey, record);
+  await p.init();
+  const restored = JSON.parse(await readFile(p.file));
+  assert.deepEqual(restored.meta.initialIds, [...baseline.meta.initialIds, old.id]);
+  assert.deepEqual(restored.confirmations, {});
+  const byId = project({ baseline: restored, currentScan: [old, pending, added] }).byId;
+  assert.equal(byId.get(old.id).state, 'unpublished');
+  assert.equal(byId.get(pending.id).state, 'added');
+  assert.equal(byId.get(added.id).state, 'added');
+  await store.write(scopeKey, { ...record, epoch: 3, state: compareLocal(null, [old, pending, added]) });
+  await p.init();
+  assert.deepEqual(JSON.parse(await readFile(p.file)), restored);
+});
+
+test('仅有可靠路由的部分契约时允许初始化并纳入首次发布，扫描仍标记不确定', async (t) => {
   const p = await fixture(t);
   const scan = await scanProject({ workspace: p.workspace, root: p.root, withBaselineCoverage: true });
   scan.endpoints = scan.endpoints.filter((item) => item.reviewable);
-  assert.ok(scan.endpoints.length);
+  assert.deepEqual(scan.endpoints.map(item => item.id), ['GET /api/v1/reports/lookup']);
   const result = await p.init({ scanShared: async () => scan });
-  assert.ok(result.counts.uncertain > 0);
+  assert.equal(scan.endpoints[0].confidence, 'uncertain');
+  assert.equal(result.counts.uncertain, 0);
+  assert.equal(result.counts.unpublished, 1);
+  assert.deepEqual((await p.init()).counts, result.counts);
+});
+
+test('仅有可人工确认但缺少诊断码的旧扫描结果时允许初始化，不纳入首次发布', async (t) => {
+  const p = await fixture(t);
+  const scan = await scanProject({ workspace: p.workspace, root: p.root, withBaselineCoverage: true });
+  scan.endpoints = scan.endpoints.filter(item => item.reviewable);
+  delete scan.endpoints[0].diagnosticCodes;
+  const result = await p.init({ scanShared: async () => scan });
+  assert.equal(result.counts.uncertain, 1);
   assert.equal(result.counts.unpublished, 0);
 });
 
@@ -53,7 +101,7 @@ test('共享快照用于首次初始化，已建基准不再请求解析，错�
     assert.equal(config, p.config);
     return scan;
   });
-  assert.equal((await p.init({ scanShared })).counts.unpublished, 4);
+  assert.equal((await p.init({ scanShared })).counts.unpublished, 5);
   assert.equal((await p.init({ scanShared })).initialized, false);
   assert.equal(scanShared.mock.callCount(), 1);
 });
@@ -67,16 +115,16 @@ test('自动建库和手动差异并发时只提交一次，重开不刷新文�
   const bytes = await readFile(p.file);
   const mtime = (await stat(p.file)).mtimeMs;
   const entries = Object.values(JSON.parse(bytes).endpoints);
-  assert.equal(entries.length, 9);
+  assert.equal(entries.length, 10);
   assert.ok(entries.every((entry) => !('status' in entry) && !('syncedAt' in entry)));
   assert.deepEqual(JSON.parse(bytes).confirmations, {});
   assert.equal(JSON.parse(bytes).meta.initialized, true);
   await writeFile(p.route, '<?php function broken( {');
   const reused = await p.init();
   assert.equal(reused.initialized, false);
-  assert.equal(reused.counts.unpublished, 4);
+  assert.equal(reused.counts.unpublished, 5);
   assert.equal(reused.counts.synced, 0);
-  assert.equal(reused.counts.pending, 4);
+  assert.equal(reused.counts.pending, 5);
   assert.deepEqual(await readFile(p.file), bytes);
   assert.equal((await stat(p.file)).mtimeMs, mtime);
   assert.equal(fetch.mock.callCount(), 0);
@@ -111,6 +159,6 @@ test('提交前绑定已失效时移除暂存文件和锁，重试可重新建�
   assert.deepEqual(await readdir(p.directory), []);
   const initial = await p.init();
   assert.equal(initial.initialized, true);
-  assert.equal(initial.counts.unpublished, 4);
+  assert.equal(initial.counts.unpublished, 5);
   assert.equal(initial.counts.synced, 0);
 });

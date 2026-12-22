@@ -40,7 +40,7 @@ function checkQuery(endpoints, id, fields) {
 }
 
 // 修复前同目录重放 A → B：1 条待首次发布、4 条待确认，日常差异 0，通知签名为空。
-test('Webman 未发布钥匙列表从 3 项变到 9 项，仅在确认过旧版本后进入日常修改', async t => {
+test('Webman 钥匙列表从 3 项变到 9 项与新增导出先归首发，确认旧版本后分别计入修改与新增', async t => {
   const { scan } = await project(t);
   const a = await scan('A');
   assert.equal(a.size, 3);
@@ -59,15 +59,17 @@ test('Webman 未发布钥匙列表从 3 项变到 9 项，仅在确认过旧版�
   assert.equal(daily.projection.byId.get(key).state, 'unpublished');
   for (const { list, download } of groups) {
     assert.equal(daily.projection.byId.get(list).state, 'unpublished', list);
-    assert.equal(daily.projection.byId.get(download).state, 'uncertain', download);
+    assert.equal(daily.projection.byId.get(download).state, 'unpublished', download);
   }
   assert.deepEqual(daily.changes, []);
   assert.equal(noticeFacts(daily).signature, null);
 
   baseline.confirmations[key] = baseline.endpoints[key];
   const confirmed = diffEndpoints([...b.values()], baseline);
-  assert.deepEqual(confirmed.changes.map(({ id, kind }) => [id, kind]), [[key, 'modified']]);
-  assert.deepEqual(confirmed.changes[0].reasons.toSorted(), newFields.map(name => `请求参数变更：新增 query.${name}`).sort());
+  const expected = [[key, 'modified'], ...groups.map(({ download }) => [download, 'added'])];
+  assert.deepEqual(confirmed.changes.map(({ id, kind }) => [id, kind]).sort(), expected.sort());
+  const modified = confirmed.changes.find(({ id }) => id === key);
+  assert.deepEqual(modified.reasons.toSorted(), newFields.map(name => `请求参数变更：新增 query.${name}`).sort());
 });
 
 test('Webman 两组列表和导出共享完整筛选条件，导出不带分页且不臆测文件响应', async t => {

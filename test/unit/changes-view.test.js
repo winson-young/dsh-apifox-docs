@@ -26,6 +26,24 @@ function fixture(endpoints, old = []) {
   return { scan, config, baseline, identity: { key: 'scope', branch: 'main' } };
 }
 
+test('完整确认取代旧的部分观察，响应未解析时仍明确列出请求新增，风险路由不提供同步', () => {
+  const before = route('/export', { confidence: 'uncertain', reviewable: true, diagnosticCodes: ['response_schema_unknown'],
+    completeness: { params: 'complete', requestBody: 'complete', responses: 'partial' } });
+  const now = { ...before, params: [{ name: 'page', in: 'query', schema: { type: 'integer' } }] };
+  const state = fixture([now], [before]);
+  const { contract, fingerprint } = snapshot(route('/export'));
+  state.baseline.confirmations[now.id] = { contract, fingerprint };
+  const row = buildView(state).details.get(now.id);
+  assert.equal(row.kind, 'modified');
+  assert.ok(row.details.some(item => item.path === 'query.page'));
+  assert.deepEqual(row.partialSections, ['responses']);
+  now.diagnosticCodes.push('handler_unknown');
+  const blocked = buildView(state).byId.get(now.id);
+  assert.equal(blocked.kind, 'uncertain');
+  assert.equal(blocked.canSync, false);
+  assert.equal(blocked.partialSections, undefined);
+});
+
 test('旧观测路径换方法时显示当前源码和唯一的阻止原因，不允许直接重复上传', () => {
   const now = route('/download');
   const prior = { ...now, method: 'POST', id: 'POST /download' };
