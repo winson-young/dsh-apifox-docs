@@ -45,6 +45,61 @@ test('每项保留上传前选定的目录及来源，结算、重启和核实�
   }
 });
 
+test('上传目录证据只覆盖成功项，列表汇总和重启后的核实保留原始结果', async t => {
+  const { history, identity, query, storageHome } = await fixture(t);
+  const destinations = [{ source: 'manual', path: '订单' }, { source: 'root' }, { source: 'fixed', folderId: 42 },
+    { source: 'root' }, { source: 'root' }];
+  const items = destinations.map((destination, i) => ({ endpointId: `GET /orders/${i}`, destination }));
+  const op = await history.begin({ ...input, items });
+  const facts = [{ status: 'matched', path: '订单' }, { status: 'mismatch', path: '其他' }, { status: 'pending', path: '订单' }];
+  const summary = { matched: 1, mismatch: 1, pending: 1, checkedAt: new Date().toISOString() };
+  const results = ['success', 'success', 'success', 'failed', 'uncertain'];
+  await op.progress({ items: items.map(({ endpointId }, i) => ({ endpointId, result: results[i] })) });
+  assert.ok(await op.finish({ folderChecks: { summary,
+    items: facts.map((fact, i) => ({ ...fact, endpointId: items[i].endpointId })).reverse() } }));
+  assert.deepEqual((await query('historyList')).rows[0].folderCheck, summary);
+  const peer = createHistory({ storageHome });
+  for (const method of ['historyVerify', 'historyDetail']) {
+    const { operation } = await peer.query(method, { sessionId, operationId: op.operationId }, identity);
+    assert.deepEqual(operation.folderCheck, summary);
+    assert.deepEqual(operation.items.map(item => item.folderCheck), [...facts, undefined, undefined]);
+    assert.deepEqual(operation.items.map(item => item.result), results);
+    assert.deepEqual(operation.items.map(item => item.destination), destinations);
+    assert.equal(operation.verification.status, 'still-unknown');
+    assert.equal(operation.status, 'uncertain');
+  }
+});
+
+test('不可信目录证据不能进入记录或影响上传成功状态', async t => {
+  const { history, query } = await fixture(t);
+  const summary = { matched: 0, mismatch: 1, pending: 0, checkedAt: new Date().toISOString() };
+  const fact = { endpointId, status: 'mismatch', path: '订单' };
+  for (const patch of [{ items: [] }, { items: [fact, fact] }, { items: [null] }, { items: [{ ...fact, endpointId: 'GET /unrelated' }] },
+    { items: [{ ...fact, path: 'session-private-key' }] }, { items: [{ ...fact, path: 'token=private' }] },
+    { items: [{ ...fact, path: '' }] }, { summary: { ...summary, checkedAt: 'private' } }, { summary: { ...summary, matched: 1 } }]) {
+    const op = await history.begin({ ...input, token: 'session-private-key' });
+    assert.ok(await op.finish({ items: [{ endpointId, result: 'success' }], folderChecks: { summary, items: [fact], ...patch } }));
+    const { operation } = await query('historyDetail', { operationId: op.operationId });
+    assert.equal(operation.status, 'success');
+    assert.equal(operation.folderCheck, undefined);
+    assert.equal(operation.items[0].folderCheck, undefined);
+  }
+});
+
+test('复查保存失败仅返回本次视图，不回写或在后续查询重放', async t => {
+  const { history, identity, query, store } = await fixture(t);
+  const { operationId, finish } = await history.begin(input);
+  await finish({ items: [{ endpointId, result: 'success' }] });
+  const checks = { summary: { matched: 0, mismatch: 0, pending: 1, checkedAt: new Date().toISOString() },
+    items: [{ endpointId, status: 'pending' }] };
+  store.saveFolderChecks = async () => { throw new Error('private'); };
+  const response = await history.query('historyCheckFolders', { sessionId, operationId }, identity, undefined, () => ({ ok: true, checks }));
+  assert.equal(response.ok, true);
+  assert.equal(response.warning, 'HISTORY_WRITE_FAILED');
+  assert.deepEqual(response.operation.folderCheck, checks.summary);
+  assert.equal((await query('historyDetail', { operationId })).operation.folderCheck, undefined);
+});
+
 test('仅上传操作要求目录；拒绝伪造来源、冲突参数及无效目录', () => {
   const build = (kind, destination) => makeOperation({ ...input, kind, items: [{ endpointId, destination }] });
   for (const kind of ['first-publish', 'sync', 'retry']) {

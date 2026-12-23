@@ -53,6 +53,41 @@ test('terminal snapshots only accept verification and replays preserve the origi
   assert.deepEqual((await create().read('a')).operations, [{ ...initial, verification: confirmed }]);
 });
 
+test('复查在事务内合并并发核实，不覆盖新目录或复活已清除的记录', async t => {
+  const { store, create } = await setup(t);
+  const endpointId = 'GET /orders';
+  const initial = { ...operation('attempt'), status: 'uncertain', kind: 'sync', items: [
+    { endpointId, result: 'success', destination: { source: 'manual', path: '订单' } },
+    { endpointId: 'POST /orders', result: 'uncertain', destination: { source: 'root' } },
+  ] };
+  const checkedAt = new Date(epoch).toISOString();
+  const verification = { status: 'confirmed', checkedAt };
+  const checks = { summary: { matched: 1, mismatch: 0, pending: 0, checkedAt },
+    items: [{ endpointId, status: 'matched', path: '订单' }] };
+  await store.put(initial);
+  await create().put({ ...initial, verification });
+  const saved = await store.saveFolderChecks(initial, checks);
+  assert.deepEqual(saved.verification, verification);
+  assert.deepEqual(saved.folderCheck, checks.summary);
+  assert.equal(await create().saveFolderChecks(initial, checks), null);
+  await create().put(initial);
+  assert.deepEqual((await store.read('a')).operations, [saved]);
+  await create().clear('a', initial.sessionIdHash);
+  assert.equal(await store.saveFolderChecks(saved, checks), null);
+  assert.deepEqual((await store.read('a')).operations, []);
+});
+
+test('有效校验和不能让不一致的目录状态、路径或计数进入历史', async t => {
+  const { store, mutate } = await setup(t);
+  const summary = { matched: 1, mismatch: 0, pending: 0, checkedAt: new Date(epoch).toISOString() };
+  const item = { result: 'success', destination: { source: 'manual', path: '订单' }, folderCheck: { status: 'matched', path: '订单' } };
+  const invalid = [{ ...item, result: 'failed' }, { ...item, destination: { source: 'fixed', folderId: 1 } },
+    { ...item, folderCheck: { status: 'matched', path: '其他' } }, { ...item, folderCheck: { status: 'matched' } },
+    { ...item, folderCheck: { ...item.folderCheck, body: 'private' } }, { ...item, folderCheck: { status: 'pending' } }];
+  mutate(db => invalid.forEach((row, index) => insert(db, { ...operation(String(index)), kind: 'sync', items: [row], folderCheck: summary })));
+  assert.deepEqual(await store.read('a'), { operations: [], corrupt: true, truncatedRange: false });
+});
+
 test('clear is ordered with writes and isolated by scope and session, even for path-like keys', async t => {
   const { store, create, rows } = await setup(t);
   const key = '../其他/..';

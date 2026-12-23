@@ -35,6 +35,23 @@ test('发布 RPC 仅允许在预览阶段传递受限的方法选择', async () 
     ['one', 7, process.cwd(), planId, signal, true]]);
 });
 
+test('历史目录复查只接受主会话的当前绑定和操作编号，不允许注入临时目标', async t => {
+  const historyRequest = t.mock.fn(() => ({ ok: true }));
+  const dispatch = registerProjectRpc({
+    connection: { rpc: { handle: (_, handler) => handler } },
+    sessionQuery: { async observeSession(id) { return { header: { id, cwd: process.cwd() }, [Symbol.dispose]() {} }; } },
+  }, { historyRequest });
+  const signal = new AbortController().signal;
+  const args = { sessionId: 'owner', projectId: 7, revision: '00000000-0000-0000-0000-000000000000',
+    scopeKey: 'a'.repeat(24), operationId: '00000000-0000-0000-0000-000000000001' };
+  const rpc = async patch => (await dispatch('historyCheckFolders', { ...args, ...patch }, signal, { principal: { kind: 'owner' } })).value;
+  for (const invalid of [{ operationId: undefined }, { operationId: 'bad' }, { revision: 'old' }, { scopeKey: null },
+    { folderId: 22 }, { moduleId: 1 }, { target: {} }, { confirm: true }]) assert.equal((await rpc(invalid)).code, 'INVALID_TARGET');
+  assert.equal(historyRequest.mock.callCount(), 0);
+  assert.equal((await rpc({})).ok, true);
+  assert.deepEqual(historyRequest.mock.calls[0].arguments, ['historyCheckFolders', args, process.cwd(), signal]);
+});
+
 test('本地变化 RPC 校验绑定、分页和条目版本，仅转发主会话与真实目录', async () => {
   const requests = [];
   const dispatch = registerProjectRpc({

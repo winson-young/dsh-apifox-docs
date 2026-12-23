@@ -258,6 +258,69 @@ test('首发和单项预览均阻止冲突自动归类，保存映射或目录�
   assert.equal(requests(), 0);
 });
 
+test('分目录首发成功后记录匹配、不一致和待核对，重启与只读复查均不重发', async t => {
+  const rows = new Map([['GET /sample', '运营/经销商']]);
+  const sent = [];
+  const { call, status, requests, restart } = await fixture(t, (n, request) => {
+    const { paths } = JSON.parse(JSON.parse(request.body).input);
+    const [url, methods] = Object.entries(paths)[0];
+    const [verb, operation] = Object.entries(methods)[0];
+    const id = verb.toUpperCase() + ' ' + url;
+    const target = operation['x-apifox-folder'];
+    sent.push([id, target]);
+    rows.set(id, n === 1 ? target : n === 2 ? '意外/目录' : null);
+    return 1;
+  }, undefined, async () => new Map(rows));
+  const { plan } = await call('publishPlan');
+  assert.equal(plan.total, 4);
+  const folderChoices = plan.folderEditor.items.map(({ id }, i) => ({ id, path: i === 1 ? '运营' : '运营/经销商' }));
+  const prepared = await call('publishPlan', { folderChoices });
+  assert.ok((await call('publishConfirm', { planId: prepared.plan.planId })).ok);
+  const done = await until(status, state => state.job?.phase === 'completed');
+  assert.deepEqual(sent.map(([, path]) => path), ['运营/经销商', '运营/经销商', '运营/经销商', '运营']);
+  const original = await detail(call, done);
+  assert.equal(original.status, 'success');
+  assert.deepEqual(original.folderCheck, { matched: 1, mismatch: 1, pending: 2, checkedAt: done.job.folderCheck.checkedAt });
+  assert.deepEqual(done.job.folderCheck, original.folderCheck);
+  assert.deepEqual(original.items.find(item => item.endpointId === sent[1][0]).folderCheck, { status: 'mismatch', path: '意外/目录' });
+  await restart();
+  const reloaded = await until(status, state => state.job?.phase === 'completed');
+  assert.deepEqual(reloaded.job.folderCheck, done.job.folderCheck);
+  assert.deepEqual((await detail(call, reloaded)).folderCheck, original.folderCheck);
+  assert.equal((await call('publishPlan', { retry: true })).code, 'NO_ENDPOINTS');
+  for (const [id, path] of sent) rows.set(id, path);
+  const { revision, scopeKey } = reloaded;
+  const checked = await call('historyCheckFolders', { revision, scopeKey, operationId: original.operationId });
+  assert.ok(checked.ok, JSON.stringify(checked));
+  assert.equal(checked.operation.folderCheck.matched, plan.total);
+  assert.deepEqual(checked.operation.summary, original.summary);
+  assert.equal((await detail(call, reloaded)).folderCheck.matched, plan.total);
+  assert.equal(requests(), plan.total);
+});
+
+test('首批落地后下个目录失效：不降级、不误记为失败、只核对实际成功项', async t => {
+  const rows = new Map([['GET /old', '旧目录'], ['GET /other', '保留目录']]);
+  const { call, status, requests } = await fixture(t, (n, request) => {
+    const { paths } = JSON.parse(JSON.parse(request.body).input);
+    const [url, methods] = Object.entries(paths)[0];
+    rows.delete('GET /old');
+    rows.set(Object.keys(methods)[0].toUpperCase() + ' ' + url, '保留目录');
+    return 1;
+  }, undefined, async () => new Map(rows));
+  const { plan } = await call('publishPlan');
+  const folderChoices = plan.folderEditor.items.map(({ id }, i) => ({ id, path: i === 0 ? '保留目录' : '旧目录' }));
+  const prepared = await call('publishPlan', { folderChoices });
+  assert.ok((await call('publishConfirm', { planId: prepared.plan.planId })).ok);
+  const stopped = await until(status, state => state.job?.phase === 'partial');
+  assert.equal(stopped.job.code, 'PLAN_CHANGED');
+  assert.equal(stopped.job.failed, 0);
+  assert.equal(stopped.job.folderCheck.matched, 1);
+  const record = await detail(call, stopped);
+  assert.equal(record.summary.skipped, plan.total - 1);
+  assert.equal(record.items.filter(item => item.folderCheck).length, 1);
+  assert.equal(requests(), 1);
+});
+
 test('首发按新方法逐组调整，过期或目录消失不降级到根；部分成功不保存，重试重新选择并记住', async t => {
   const path = '运营/资产';
   const rows = new Map([['GET /other', path]]);
@@ -1029,6 +1092,8 @@ test('历史存储不可用时继续结算，恢复后补录原任务且不重�
   assert.equal(first.finishedAt, record.finishedAt);
   assert.equal(first.operationId, record.operationId);
   assert.deepEqual(first.items.map(item => item.destination), record.items.map(item => item.destination));
+  assert.equal(first.folderCheck.pending, 3);
+  assert.deepEqual(first.folderCheck, record.folderCheck);
   assert.equal(requests(), 3);
 });
 

@@ -36,8 +36,10 @@ async function fixture(t, { noGit = false } = {}) {
   const history = createHistory({ storageHome });
   const recover = t.mock.fn(async () => true);
   const snapshot = t.mock.fn();
+  const readFolders = t.mock.fn(async () => new Map([[endpointId, '管理/资产']]));
   const request = createHistoryRequest({ auto: () => ({ scopeFor: () => scope, autoStatus: () => params }),
-    projects: { getBinding: async () => binding }, localConfig: () => local, history, inventory: { snapshot },
+    projects: { getBinding: async () => binding }, localConfig: () => ({ ...local, accessToken: undefined }),
+    readConfig: () => local, history, inventory: { snapshot, readFolders },
     publisher: { recover, busy: () => false, forgetHistory() {} } });
   const panel = (method, args) => request(method, { ...params, sessionId, ...args }, workspace);
   const registered = new Map();
@@ -48,7 +50,7 @@ async function fixture(t, { noGit = false } = {}) {
   const fetchImpl = t.mock.fn(async () => { throw new Error('offline'); });
   const upload = args => runSync({ endpointIds: [endpointId], confirm: true, ...args }, config,
     { agent: { session: { header: { cwd: workspace } } } }, { history, storageHome, sessionId, fetchImpl });
-  return { storageHome, workspace, binding, git, upload, query, panel, recover, snapshot, fetchImpl };
+  return { storageHome, workspace, binding, git, upload, query, panel, recover, snapshot, fetchImpl, history, readFolders, local };
 }
 
 test('同步临时目标的历史按实际上传目标查询，默认目标、其他会话和相邻目标均隔离', async t => {
@@ -107,6 +109,67 @@ test('只覆盖指定字段；工具不接收绑定信息，面板不能指定�
   git('symbolic-ref', 'HEAD', 'refs/heads/other');
   assert.equal((await query(list)).code, 'PLAN_CHANGED');
   assert.equal(recover.mock.callCount(), before);
+});
+
+test('工具复查只读取对应会话的临时目标，固定目录 ID 不用路径猜测结果', async t => {
+  const { history, workspace, local, query, panel, readFolders } = await fixture(t, { noGit: true });
+  const remote = { ...local, targetEndpointFolderId: 20, targetSchemaFolderId: 21, branchId: 22, moduleId: 23 };
+  const identity = await resolveBaselineIdentity(workspace, remote);
+  const { operationId, finish } = await history.begin({ sessionId, scopeKey: identity.key, kind: 'sync', target: remote,
+    items: [{ endpointId, destination: { source: 'fixed', folderId: 20 } }] });
+  const args = { action: 'checkFolders', operationId, ...target };
+  assert.equal((await query({ action: 'checkFolders', ...target })).code, 'INVALID_TARGET');
+  for (const bad of [{ operationId: 'bad' }, { limit: 1 }, { confirm: true }]) {
+    assert.equal((await query({ ...args, ...bad })).code, 'INVALID_TARGET');
+  }
+  assert.equal((await query(args)).code, 'INVALID_TARGET');
+  await finish({ items: [{ endpointId, result: 'success' }] });
+  assert.equal((await query(args, 'another')).code, 'HISTORY_NOT_FOUND');
+  assert.equal((await query({ ...args, moduleId: 99 })).code, 'HISTORY_NOT_FOUND');
+  assert.equal((await panel('historyCheckFolders', { operationId })).code, 'HISTORY_NOT_FOUND');
+  assert.equal((await panel('historyCheckFolders', { ...target, operationId })).code, 'INVALID_TARGET');
+  assert.equal(readFolders.mock.callCount(), 0);
+  const response = await query(args);
+  assert.equal(response.ok, true);
+  assert.equal(response.warning, undefined);
+  assert.equal(readFolders.mock.callCount(), 1);
+  const [actual, signal] = readFolders.mock.calls[0].arguments;
+  assert.deepEqual(actual, remote);
+  assert.equal(signal.aborted, false);
+  assert.equal(response.operation.folderCheck.pending, 1);
+  assert.deepEqual(response.operation.items[0].folderCheck, { status: 'pending', path: '管理/资产' });
+  assert.deepEqual((await query({ ...args, action: 'detail' })).operation, response.operation);
+  assert.equal(readFolders.mock.callCount(), 1);
+});
+
+test('面板复查只查上传成功项，绑定漂移不保存，网络错误降级为待核对', async t => {
+  const { history, workspace, local, panel, binding, readFolders } = await fixture(t, { noGit: true });
+  const { key } = await resolveBaselineIdentity(workspace, local);
+  const record = async (kind, result) => {
+    const { operationId, finish } = await history.begin({ sessionId, scopeKey: key, kind, target: local,
+      items: [{ endpointId, destination: { source: 'manual', path: '管理/资产' } }] });
+    await finish({ items: [{ endpointId, result }] });
+    return { operationId };
+  };
+  for (const [kind, result] of [['delete', 'success'], ['sync', 'failed'], ['retry', 'uncertain']]) {
+    assert.equal((await panel('historyCheckFolders', await record(kind, result))).code, 'INVALID_TARGET');
+  }
+  assert.equal(readFolders.mock.callCount(), 0);
+  const args = await record('first-publish', 'success');
+  const check = () => panel('historyCheckFolders', args);
+  const { operation } = await check();
+  assert.equal(operation.folderCheck.matched, 1);
+  readFolders.mock.mockImplementationOnce(async () => { binding.paused = true; return new Map([[endpointId, '其他']]); });
+  assert.equal((await check()).code, 'PLAN_CHANGED');
+  binding.paused = false;
+  assert.deepEqual((await panel('historyDetail', args)).operation, operation);
+  readFolders.mock.mockImplementationOnce(async () => { throw new Error('private'); });
+  const response = await check();
+  assert.equal(response.operation.status, 'success');
+  assert.equal(response.operation.folderCheck.pending, 1);
+  assert.deepEqual(response.operation.items[0].folderCheck, { status: 'pending' });
+  assert.deepEqual((await panel('historyDetail', args)).operation, response.operation);
+  assert.doesNotMatch(JSON.stringify(response), /private|fixture-only/);
 });
 
 test('禁用 Git 时默认目标和临时目标均按路径隔离', async t => {

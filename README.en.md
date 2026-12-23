@@ -154,7 +154,8 @@ If a selected remote structure changes after preview, the plan expires. Rescan, 
 - **When is a rule saved?** Only after the entire upload succeeds. The new rule replaces the local rule for the same prefix in the same Apifox project, branch and module. If you see a warning that the rule was not saved, the upload succeeded. Do not upload again just to save the rule.
 - **How are folders suggested?** The longest saved prefix matching whole URL segments takes priority. Without a matching rule, suggestions use other methods on the same path, previously used folders still visible, the same controller, the longest consistent path prefix and folder names matching URL segments. The plugin does not pick a folder if the saved destination disappears or the evidence conflicts. If the export fails, check permissions and connectivity and preview again. Cached suggestions are not reused.
 - **Root requires separate approval.** Unmatched endpoints and endpoints explicitly assigned to root block the entire upload until approved. Review and approve them again after generating a new preview.
-- **Sync history** shows each requested folder and why it was chosen, including manual choices and remembered rules. It does not verify the final remote location.
+- **An upload receipt does not prove placement.** After uploading, the plugin reads a fresh export for successful items and compares exact methods and paths. Sync history separates the requested destination and its source from the last observed folder. If they differ, inspect or move the endpoint in Apifox, then click **Recheck folders** instead of uploading again.
+- **Pending** means the evidence is insufficient. A failed export, missing method or folder field, or a fixed ID with no path mapping does not prove root placement. Folder checks never move endpoints, rewrite upload results or trigger retries.
 
 ## Sync history
 
@@ -178,7 +179,7 @@ Try asking DSH to scan the current PHP project and save an OpenAPI preview of th
 | `apifox_docs_baseline` | Use `show`, `ignore` or `unignore`. `reset` resets sync baseline observations for the next complete scan, not the separate local change records. |
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
 | `apifox_docs_sync` | Pass one method ID per path. Use `dryRun: true` for offline validation or `previewFolders: true` for an online folder preview. Neither uploads. Do not combine them. |
-| `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. For `list`, use a zero-based `offset` with `limit` for direct access or `cursor` to continue, never both. `verify` checks local records only and never resends an upload. |
+| `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. For `list`, use a zero-based `offset` with `limit` for direct access or `cursor` to continue, never both. `verify` checks local records only. Use `checkFolders` with `operationId` to fetch current folders for successful items. Neither action resends an upload. |
 | `apifox_docs_report` | Read a local report in chunks by `key`. Pass `offset` to continue. |
 
 `apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. Filter `list` by search text (`query`), uppercase HTTP method (`method`), local status (`kind`) or parsing issue (`issue`).
@@ -225,7 +226,11 @@ Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` for
 
 Comparisons and exports skip the global `Authorization` header, regardless of case. Other headers and query parameters with the same name are unaffected. Source locations, confidence and diagnostics stay local. Exported and synced documents omit `x-dsh-*` extensions.
 
-All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Batches of 50 run in sequence. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically. For sync results over 4 KiB, see the [tool reference](#tool-reference) to read the full report.
+All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Uploads are grouped by full folder path and sent sequentially in batches of up to 50 per group. Root and existing endpoints without an exported folder are kept separate. A fixed `folderId` applies to the whole upload without adding folder paths.
+
+If a complete export was available before upload, each subsequent batch checks a fresh export. If the destination disappears, the remote method or contract changes, or the check fails, the plugin stops. Preview again before continuing. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically.
+
+`batches[].target` records the requested destination. `folderCheck` counts `matched`, `mismatch` and `pending` among successful uploads. Use `apifox_docs_history` with `detail` for individual observations or `{"action":"checkFolders","operationId":"<operation ID>"}` to update them. For results over 4 KiB, see the [tool reference](#tool-reference) to read the full report.
 
 </details>
 

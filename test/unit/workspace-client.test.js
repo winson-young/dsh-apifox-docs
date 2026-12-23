@@ -506,6 +506,15 @@ function renderWorkspace({ view, model }, focusId, tab = 'overview', controls, e
   return Panel({ ...target, status: target, initialKind: view.kind, focusId, t: key => key }).flat(Infinity).join(' ');
 }
 
+test('工作台部分失败记录同时显示上传与独立目录核对摘要', async () => {
+  const app = setup([row('read')]);
+  await app.model.list({ kind: 'sync' });
+  const job = { phase: 'partial', total: 2, succeeded: 1, failed: 1, folderCheck: { matched: 0, mismatch: 0, pending: 1 } };
+  const text = renderWorkspace({ ...app, view: { ...app.view, job } });
+  assert.match(text, /succeeded 1.*uploadFailures 1.*folderCheckSummary/);
+  assert.doesNotMatch(text, /pendingCheck/);
+});
+
 test('从本地定位单个方法只提供单项预览，不显示批量勾选或全部首发提示', async () => {
   const item = { ...row('GET /keys', 'unpublished'), path: '/keys', remoteMissing: true, details: [] };
   const app = setup([item]);

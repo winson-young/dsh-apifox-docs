@@ -1092,6 +1092,25 @@ test('成功上传只保留一行结果，不重复展示明细或取消入口',
   assert.ok(button(view, '待同步 3'));
 });
 
+test('上传结束后仍显示目录核对阶段，核对汇总独立于上传与未确认结果', async t => {
+  const job = { ...running, succeeded: 2, activity: { stage: 'checkingFolders' } };
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, job: structuredClone(job) }) }, 'zh');
+  assert.equal(field(panel.view(), 'progress').props['aria-label'], '正在核对 Apifox 目录');
+  assert.ok(hasText(panel.view(), '100%'));
+  assert.equal(button(panel.view(), '取消上传'), undefined);
+  assert.equal(hasText(panel.view(), '批次 undefined / undefined'), false);
+  const folderCheck = { matched: 0, mismatch: 1, pending: 1, checkedAt: '2026-03-03T00:01:00.000Z' };
+  Object.assign(job, { phase: 'completed', folderCheck });
+  await panel.tick();
+  assert.ok(hasText(panel.view(), '上传完成'));
+  assert.ok(hasText(panel.view(), '上传后目录核对 · 一致 0 · 不一致 1 · 待核对 1'));
+  assert.ok(hasText(panel.view(), '已成功的接口无需重传。可到「同步历史」查看详情或重新核对目录。'));
+  assert.equal(hasText(panel.view(), '上传结果待核实'), false);
+  const partial = await localPanel(t, { autoStatus: () => ({ ...ready, job: { ...job, phase: 'partial', total: 3, failed: 1, unconfirmed: 1 } }) }, 'en');
+  assert.ok(hasText(partial.view(), 'Post-upload folder check · Matched 0 · Mismatched 1 · Pending 1'));
+  assert.ok(hasText(partial.view(), 'Upload unconfirmed'));
+});
+
 test('首次上传按方法数汇总目录，远端核对不可用时保留本地预览', async (t) => {
   let remoteCheck = 'unavailable';
   const panel = await localPanel(t, {

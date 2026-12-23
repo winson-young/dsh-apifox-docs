@@ -113,6 +113,91 @@ test('核对历史按阶段更新，保留同批次原因，导出失败不沿�
   assert.equal(app.view.checkIssues, null);
 });
 
+const finished = { ...op, kind: 'sync', startedAt: '2026-03-03T00:00:00Z',
+  summary: { selected: 3, succeeded: 2, failed: 0, uncertain: 1, skipped: 0 },
+  items: [{ endpointId, result: 'success', destination: { source: 'manual', path: 'planned' } },
+    { endpointId: 'POST /fixed', result: 'success', destination: { source: 'fixed', folderId: 82 } },
+    { endpointId: 'POST /unknown', result: 'uncertain', destination: { source: 'existing' } }] };
+const folderCheck = { matched: 0, mismatch: 1, pending: 1, checkedAt: '2026-03-03T00:01:00.000Z' };
+
+test('目录复查只读取目标记录，保留独立核实结果，阻止双击并刷新列表摘要', async () => {
+  const response = Promise.withResolvers();
+  const verify = { ...finished, verification: { checkedAt: folderCheck.checkedAt, status: 'still-unknown' } };
+  const app = setup({ historyList: () => ({ ok: true, total: 1, rows: [finished] }),
+    historyDetail: () => ({ ok: true, operation: finished }),
+    changeList: () => ({ ok: true, scopeKey: target.scopeKey, remoteCheck: 'checked' }),
+    historyVerify: () => ({ ok: true, operation: verify, checkIssues: [['POST /unknown', 'checkRequired']] }),
+    historyCheckFolders: () => response.promise });
+  await app.model.list();
+  await app.model.detail(op.operationId);
+  await app.model.detail(op.operationId, true);
+  await app.model.checkFolders('other');
+  const loading = app.model.checkFolders(op.operationId);
+  assert.ok(app.view.busy && app.view.checkingFolders && !app.view.verifying);
+  await app.model.checkFolders(op.operationId);
+  await app.model.detail(op.operationId, true);
+  response.resolve({ ok: true, operation: { ...verify, folderCheck } });
+  await loading;
+  assert.equal(app.view.checkingFolders, false);
+  assert.equal(app.view.busy, false);
+  assert.equal(app.view.checkIssues.get('POST /unknown'), 'checkRequired');
+  assert.equal(app.view.operation.verification, verify.verification);
+  assert.equal(app.view.operation.status, 'uncertain');
+  assert.equal(app.view.operation.folderCheck, folderCheck);
+  app.model.back();
+  assert.equal(app.view.rows[0].folderCheck, folderCheck);
+  assert.deepEqual(app.calls.slice(4), [{ method: 'historyCheckFolders', ...target, operationId: op.operationId }]);
+});
+
+test('运行中、没有成功项或非上传操作不能核对目录；错误和过期结果不替换当前详情', async () => {
+  for (const operation of [{ ...finished, status: 'running' }, { ...finished, kind: 'delete' }, { ...finished, summary: { succeeded: 0 } }]) {
+    const app = setup({ historyDetail: () => ({ ok: true, operation }), historyCheckFolders() {} });
+    await app.model.detail(op.operationId);
+    await app.model.checkFolders(op.operationId);
+    assert.equal(app.calls.length, 1);
+  }
+  const replies = [{ ok: false, code: 'HISTORY_NOT_FOUND' }, { ok: true, operation: { ...finished, scopeKey: 'other' } },
+    { ok: true, operation: { ...finished, folderCheck }, warning: 'HISTORY_WRITE_FAILED' }];
+  const app = setup({ historyDetail: () => ({ ok: true, operation: finished }), historyCheckFolders: () => replies.shift() });
+  await app.model.list();
+  await app.model.detail(op.operationId);
+  for (const code of ['HISTORY_NOT_FOUND', 'PLAN_CHANGED']) {
+    await app.model.checkFolders(op.operationId);
+    assert.equal(app.view.code, code);
+    assert.equal(app.view.busy, false);
+    assert.equal(app.view.checkingFolders, false);
+    assert.equal(app.view.operation, finished);
+  }
+  await app.model.checkFolders(op.operationId);
+  assert.equal(app.view.operation.folderCheck, folderCheck);
+  assert.equal(app.view.folderUnsaved, true);
+  assert.equal(app.view.rows[0].folderCheck, undefined);
+});
+
+test('历史详情分开呈现预期目录和实际路径，待核对不当作根目录，重查与核实操作可并存', () => {
+  const operation = { ...finished, folderCheck, items: [
+    { ...finished.items[0], folderCheck: { status: 'mismatch', path: 'observed' } },
+    { ...finished.items[1], folderCheck: { status: 'pending' } }, finished.items[2]] };
+  const React = {
+    createElement: (tag, _, ...children) => tag === 'style' ? [] : children,
+    useRef: current => ({ current: current ?? {} }), useEffect() {}, useLayoutEffect() {},
+    useState: initial => [initial?.busy ? { operation, busy: false } : initial, () => {}],
+  };
+  const Panel = entry.factory().createHistoryPanel(React, {}, new Map());
+  const render = language => Panel({ language, t: (key, params) => key === 'latestFolderCheck' ? `counts=${params.mismatch}/${params.pending}` : key }).flat(Infinity).join(' ');
+  const zh = render(0);
+  assert.match(zh, /核对 Apifox.*counts=1[/]1.*重新核对目录/);
+  assert.match(zh, /预期目录.*planned.*实际目录.*observed.*目录不一致/);
+  assert.match(zh, /指定目录 ID 82.*实际目录.*未能确认.*目录待核对.*导出未提供目录 ID/);
+  const { filterItems } = entry.factory();
+  assert.deepEqual([...filterItems(operation.items, '', 'folderMismatch')], [operation.items[0]]);
+  assert.deepEqual([...filterItems(operation.items, '', 'folderPending')], [operation.items[1]]);
+  assert.equal(filterItems(operation.items, '', 'folderMatched').length, 0);
+  assert.doesNotMatch(zh, /根目录|目录仅表示/);
+  assert.equal(zh.match(/实际目录/g).length, 2);
+  assert.match(render(1), /Recheck folders.*Expected folder.*Actual folder.*Folder mismatch.*Folder check pending/);
+});
+
 test('verify preserves the original result, refreshes the matching row and cannot replay', async () => {
   const verification = { status: 'confirmed', checkedAt: new Date().toISOString() };
   const app = setup({ historyVerify: () => ({ ok: true, operation: { ...op, verification }, verification }) });

@@ -166,7 +166,8 @@ dsh plugin --profile web add dsh-apifox-docs
 - **何时保存？** 只有本次全部上传成功后，才会在本机保存规则，替换同一 Apifox 项目、分支和模块下相同前缀的旧规则。若提示规则保存失败，接口已上传，请勿为保存规则重复上传。
 - **目录是怎么推荐的？** 优先使用按 URL 完整分段匹配的最长已保存前缀。没有匹配的规则时，再参考同路径的其他方法、仍存在的历史目录、同控制器、最长一致路径前缀和与 URL 分段相符的目录。规则指向的目录不再可见或依据冲突时，不自动选目录。导出失败时不会沿用缓存，请检查权限和网络后重新预览。
 - **根目录须另行授权。** 未匹配项和手选根目录的接口都需要确认，否则整批不会发送。重新生成预览后，需重新核对并授权。
-- **同步历史** 展示各接口提交的目录及依据，包括手动选择和已记住的规则。这些是请求参数，不是上传后的远端位置证明。
+- **上传成功不等于目录正确。** 插件会为成功项再读一次远端导出，按请求方法和完整路径比对。同步历史分别显示提交目录、依据和最近观测到的目录。显示“不一致”时，先到 Apifox 检查或调整位置，再点 **重新核对目录**，不要重复上传。
+- **待核对** 表示证据不足。导出失败、未找到相同方法、缺少目录字段或只有固定 ID 无法对应路径时，插件不会猜测是否在根目录。核对不会移动接口、改变原上传结果或触发重试。
 
 <a name="sync-history"></a>
 
@@ -194,7 +195,7 @@ dsh plugin --profile web add dsh-apifox-docs
 | `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 重置同步基线的观测（不清除独立的本地变化记录），下次完整扫描时重建。 |
 | `apifox_docs_watch` | `status` 查看进度，`check` 请求检查，`stop` 暂停当前会话。 |
 | `apifox_docs_sync` | 每条路径传一个方法的 ID。`dryRun: true` 离线校验；`previewFolders: true` 联网预览目录。两者都不上传，不能同时使用。 |
-| `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`list` 可传 `offset`（从 0 开始）与 `limit` 直达指定页，或用 `cursor` 继续翻页，两种方式不可混用。`verify` 只核对本地记录，不会重发。 |
+| `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`list` 可传 `offset`（从 0 开始）与 `limit` 直达指定页，或用 `cursor` 继续翻页，两种方式不可混用。`verify` 只核对本地记录，`checkFolders` 带 `operationId` 联网复查成功项的目录。两者均不重发。 |
 | `apifox_docs_report` | 传 `key` 分段读取本地报告，后续用 `offset` 续读。 |
 
 `apifox_docs_local_changes` 的 `list` 和 `detail` 只读，不推进观测。`list` 可按关键词 `query`、大写请求方法 `method`、本地状态 `kind` 和解析问题 `issue` 筛选。
@@ -241,7 +242,11 @@ PHP 扫描推断出的请求体统一使用 `multipart/form-data`，文件字段
 
 `Authorization` 请求头由全局鉴权管理，插件不区分大小写，比较和导出时都会跳过它。其他请求头和同名查询参数正常处理。源码位置、解析置信度和诊断信息只在本地查看，导出和同步的文档不写入 `x-dsh-*` 扩展。
 
-上传前会重新扫描。所选 ID 未全部命中时，整次上传停止。每批 50 个接口依次上传，部分失败时 `ok` 为 `false`，详情见 `errors`。已完成的批次不会回滚。
+上传前会重新扫描。所选 ID 未全部命中时，整次上传停止。按完整目录路径分组，每组每批最多 50 个接口，依次上传。根目录和保留原目录但路径未知的接口分开处理；指定 `folderId` 时整次使用该 ID，不叠加目录路径。
+
+若上传前已读到完整清单，从第二批起会重新导出，核对即将发送的接口及其目标目录。目录不再可见、远端方法或内容变化、无法继续核实时，停止后续批次并要求重新预览。已完成的批次不会回滚。部分失败时 `ok` 为 `false`，详见 `errors`。
+
+结果中 `batches[].target` 表示提交目标，`folderCheck` 中 `matched`、`mismatch`、`pending` 分别统计成功项中的目录一致、不一致和待核对数量。用 `apifox_docs_history` 的 `detail` 查看逐项记录，或用 `{"action":"checkFolders","operationId":"<操作编号>"}` 更新目录核对结果。
 
 默认使用 `AUTO_MERGE` 合并策略，不删除 Apifox 中的其他接口，也不改动已有目录归属。`overwriteBehavior` 还可选 `OVERWRITE_EXISTING`、`KEEP_EXISTING` 或 `CREATE_NEW`。`folderId`、`schemaFolderId`、`branchId`、`moduleId` 可用于为本次同步指定项目内目标。
 

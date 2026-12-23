@@ -100,7 +100,7 @@ test('工具预览和上传共用手动选择；手选根仍需确认，历史�
   const options = { storageHome, scan, sessionId, history, inventoryReader: async () => new Map(rows),
     fetchImpl: async (_, init) => {
       sent.push(JSON.parse(JSON.parse(init.body).input).paths);
-      return respond(200, success(3));
+      return respond(200, success());
     } };
   const args = { root, confirm: true, endpointIds: [a.id, b.id, existing.id] };
   const run = extra => runSync({ ...args, ...extra }, config, execution, options);
@@ -128,8 +128,13 @@ test('工具预览和上传共用手动选择；手选根仍需确认，历史�
   assert.deepEqual(readMappings(storageHome, config).mappings, []);
   const result = await run({ folderChoices, confirmRoot: true });
   assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(result.batches.map(batch => batch.target), [
+    { kind: 'path', path: '库存' }, { kind: 'root' }, { kind: 'path', path: '库存/清单' },
+  ]);
+  assert.deepEqual(sent.map(paths => Object.keys(paths)), [[a.path], [b.path], [existing.path]]);
   assert.equal(sent[0][a.path].get['x-apifox-folder'], '库存');
-  assert.equal(sent[0][b.path].get['x-apifox-folder'], undefined);
+  assert.equal(sent[1][b.path].get['x-apifox-folder'], undefined);
+  assert.equal(sent[2][existing.path].get['x-apifox-folder'], '库存/清单');
   const { baseline, identity } = await baselineOf(storageHome);
   assert.equal(baseline.confirmations[a.id].folderPath, '库存');
   assert.equal(baseline.confirmations[b.id].folderPath, undefined);
@@ -296,14 +301,15 @@ test('直接工具按完整扫描推荐、恢复上次目录，已有接口缺�
   const options = { scan, storageHome, sessionId, history, inventoryReader: async () => inventory,
     fetchImpl: async (_, init) => {
       sent.push(JSON.parse(JSON.parse(init.body).input).paths);
-      return respond(200, success(2));
+      return respond(200, success());
     } };
   const args = { root, endpointIds: [added.id, existing.id], confirm: true };
   for (const from of ['controller', 'previous']) {
     const result = await runSync(args, config, execution, options);
     assert.ok(result.ok, JSON.stringify(result));
     assert.equal(result.remoteCheck, 'checked');
-    assert.equal(sent.at(-1)[added.path].get['x-apifox-folder'], '资产/档案');
+    assert.deepEqual(result.batches.map(b => b.target), [{ kind: 'path', path: '资产/档案' }, { kind: 'existing' }]);
+    assert.equal(sent.at(-2)[added.path].get['x-apifox-folder'], '资产/档案');
     assert.equal(sent.at(-1)[existing.path].get['x-apifox-folder'], undefined);
     const { identity, baseline } = await baselineOf(storageHome);
     assert.equal(baseline.confirmations[added.id].folderPath, '资产/档案');
@@ -333,7 +339,9 @@ test('指定目录 ID 时不带路径或标签，即使传入工作台推荐也�
   assert.equal(blocked.code, 'ROOT_CONFIRM_REQUIRED');
   for (const folderId of [undefined, 34]) {
     const fixed = { ...config, targetEndpointFolderId: 12 };
-    assert.ok((await runSync({ ...args, folderId }, fixed, execution, options)).ok);
+    const result = await runSync({ ...args, folderId }, fixed, execution, options);
+    assert.ok(result.ok);
+    assert.deepEqual(result.batches.map(b => b.target), [{ kind: 'fixed', folderId: folderId ?? 12 }]);
     const payload = sent.at(-1);
     assert.equal(payload.options.targetEndpointFolderId, folderId ?? 12);
     const operation = JSON.parse(payload.input).paths[item.path].get;
