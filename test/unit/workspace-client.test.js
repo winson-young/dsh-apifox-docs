@@ -316,7 +316,8 @@ function renderLocal(view, props = {}, language = 'zh') {
     },
   };
   const ctx = { locale: { getSnapshot: () => ({ active: language }) } };
-  const Panel = load().createPanel(ctx, React, {}, new Map(), null, (stage, mode) => `${stage}:${mode}`);
+  const Panel = load().createPanel(ctx, React, {}, new Map(), null, (stage, mode) => `${stage}:${mode}`,
+    ({ total }) => `pager:${total}`);
   const text = Panel({ ...target, initialKind: 'local', status: target, t: key => key, ...props }).flat(Infinity).join(' ');
   return { text, buttons };
 }
@@ -444,6 +445,22 @@ test('扫描降级时保留上次记录，未知诊断不暴露内部码，不�
   assert.equal(panel.buttons.get('标记为本地已处理').disabled, true);
 });
 
+test('多方法本地变化只显示一条路径，可在详情切换，提示处理范围且分页不按方法累加', () => {
+  const item = { id: 'POST /keys', path: '/keys', method: 'POST', kind: 'localModified', reasons: [], details: [],
+    syncState: 'unpublished', variants: [{ method: 'GET', kind: 'localAdded', syncState: 'unpublished' }] };
+  const view = { items: [item], page: 1, size: 20, total: 1, operations: 70, row: item, detail: item };
+  const { text } = renderLocal(view);
+  assert.match(text, /1 条路径/);
+  assert.match(text, /2 种方法/);
+  assert.match(text, /请求方法 .*POST · 本地修改 .*GET · 本地新增/);
+  assert.match(text, /标记此路径全部方法为已处理 .*所有方法的当前变化/);
+  assert.match(text, /pager:1\b/);
+  const fixed = { ...item, variants: undefined, syncState: 'modified' };
+  const panel = renderLocal({ ...view, items: [fixed], row: fixed, detail: fixed });
+  assert.doesNotMatch(panel.text, /请求方法|所有方法的当前变化|GET/);
+  assert.match(panel.text, /查看待同步详情/);
+});
+
 test('本地详情按参数合并新增属性、保留单独变化，区分本地与远端来源且无直接上传或删除', () => {
   const param = (name, required = false) => ({ name, in: 'query', required, schema: { type: 'string' } });
   const params = ['vin', 'maker', 'model', 'status', 'year', 'color'].map(name => param(name));
@@ -483,6 +500,17 @@ function renderWorkspace({ view, model }, focusId, tab = 'overview') {
   const Panel = load().createPanel({}, React, {}, new Map());
   return Panel({ ...target, status: target, initialKind: view.kind, focusId, t: key => key }).flat(Infinity).join(' ');
 }
+
+test('从本地定位单个方法只提供单项预览，不显示批量勾选或全部首发提示', async () => {
+  const item = { ...row('GET /keys', 'unpublished'), path: '/keys', remoteMissing: true, details: [] };
+  const app = setup([item]);
+  await app.model.list({ kind: 'unpublished', exactId: item.id });
+  await app.model.detail(app.view.items[0]);
+  const text = renderWorkspace(app, item.id);
+  assert.match(text, /Apifox 中未找到此接口/);
+  assert.match(text, /GET .*[/]keys .*预览此方法/);
+  assert.doesNotMatch(text, /勾选|预览同步|预览全部首次上传|已选 0/);
+});
 
 test('部分解析项默认不选，详情不展示推测响应，保留已识别请求和独立核实提醒', async () => {
   const item = { ...row('image', 'modified'), partialSections: ['params', 'responses'], remoteUnverified: true,

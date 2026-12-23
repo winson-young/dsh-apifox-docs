@@ -65,7 +65,7 @@ test('列表按 UTF-8 字节分页，无丢失、重复或版本截断；完整�
 
 test('单条数据超限时保留完整操作目标，否则明确省略，并能继续翻页', async () => {
   const items = [{ ...row, reasons: ['超'.repeat(1500)] }, { ...row, id: 'GET /' + '长'.repeat(1500) }, row];
-  const local = tool((_, { offset = 0 }) => ({ ok: true, operations: 3, version, items: items.slice(offset) }));
+  const local = tool((_, { offset = 0 }) => ({ ok: true, total: 3, operations: 7, version, items: items.slice(offset) }));
   const first = await local.execute({});
   assert.equal(first.items[0].id, row.id);
   assert.equal(first.items[0].version, row.version);
@@ -75,4 +75,7 @@ test('单条数据超限时保留完整操作目标，否则明确省略，并�
   assert.equal(second.omitted, 1);
   assert.equal(second.nextOffset, 2);
   assert.ok(Buffer.byteLength(JSON.stringify(second)) <= 4096);
+  items[2] = items[0];
+  const last = await local.execute({ offset: second.nextOffset, expectedVersion: version });
+  assert.equal(last.nextOffset, undefined);
 });

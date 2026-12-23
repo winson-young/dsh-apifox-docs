@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createLocalChanges } from '../../lib/local-changes/service.js';
 import { createLocalStore } from '../../lib/local-changes/store.js';
+import { noticeFacts } from '../../lib/notifications/coordinator.js';
 import { fingerprintEndpoint } from '../../lib/fingerprint.js';
 
 function endpoint(name, method = 'GET', path = '/files') {
@@ -30,7 +31,8 @@ async function setup(t) {
     const controller = new AbortController();
     const scope = { key: identity.key, root: '.', projectId: 7 };
     const member = { id, config, scope, workspace: storageHome, revision: id, signal: controller.signal,
-      stable: () => !member.busy, current: () => !controller.signal.aborted, publish(status) { member.status = status; } };
+      stable: () => !member.busy, current: () => !controller.signal.aborted,
+      publish(status, facts) { member.status = status; member.facts = facts; } };
     const target = { sessionId: id, revision: id, projectId: scope.projectId, scopeKey: scope.key };
     const request = (method, args) => service.request(method, { ...target, ...args }, storageHome);
     return { member, close: () => controller.abort(), request,
@@ -117,10 +119,11 @@ test('复用同一扫描时，同路径其他方法被忽略会更新本地详�
   assert.equal(writes.length, 2);
 });
 
-test('同范围会话共享列表，按路径计数、按操作翻页；已读和旧版本操作不推进观测', async t => {
+test('同范围会话共享路径和通知；其他方法更新使整组旧版本失效，处理后整组消失', async t => {
   const { open, session, writes } = await setup(t);
   const service = open();
   const a = session(service), b = session(service, 'two');
+  a.member.daily = b.member.daily = noticeFacts({ changes: [], counts: { pending: 0 } });
   await a.accept([endpoint('a')], 1);
   const edits = [endpoint('b'), endpoint('b', 'POST')];
   await Promise.all([a.accept(edits, 2), b.accept(edits, 2)]);
@@ -131,19 +134,29 @@ test('同范围会话共享列表，按路径计数、按操作翻页；已读�
   const first = await b.list({ limit: 1 });
   assert.equal(first.total, 1);
   assert.equal(first.operations, 2);
-  assert.equal(first.nextOffset, 1);
-  assert.equal((await a.list({ offset: 1, expectedVersion: first.version })).items[0].method, 'POST');
+  assert.equal(first.nextOffset, undefined);
+  assert.equal(a.member.facts.localPending, 1);
+  assert.equal(b.member.facts.badgeCount, 1);
+  const signature = b.member.facts.signature;
   const { id, version } = first.items[0];
+  assert.equal(id, 'POST /files');
   assert.equal((await a.request('localDetail', { id, version })).ok, true);
   assert.equal(writes.length, 2);
   await a.accept([endpoint('c'), edits[1]], 4);
+  assert.notEqual(b.member.facts.signature, signature);
+  assert.equal((await b.request('localDetail', { id, version })).code, 'PLAN_CHANGED');
   assert.equal((await b.dismiss({ id, version })).code, 'PLAN_CHANGED');
   assert.equal((await b.list({ expectedVersion: first.version })).code, 'PLAN_CHANGED');
   const next = (await b.list()).items[0];
+  assert.equal(next.id, id);
+  assert.notEqual(next.version, version);
   b.member.busy = true;
   assert.equal((await b.dismiss(next)).code, 'PLAN_CHANGED');
   assert.ok((await a.dismiss(next)).ok);
-  assert.equal(b.member.status.operations, 1);
+  assert.equal(b.member.status.operations, 0);
+  assert.equal(b.member.status.total, 0);
+  assert.equal(b.member.facts.signature, b.member.daily.signature);
+  assert.deepEqual((await b.list()).items, []);
   b.close();
   assert.equal((await b.list()).code, 'NOT_READY');
 });
@@ -154,6 +167,7 @@ test('本地筛选先匹配再分页，按路径去重，全量方法、列表�
   await a.accept([endpoint('a'), endpoint('a', 'DELETE', '/old')], 1);
   await a.accept([endpoint('b'), endpoint('b', 'POST'), endpoint('b', 'PUT', '/files/new'), endpoint('b', 'POST', '/other')], 2);
   const all = await a.list();
+  assert.deepEqual(all.items.map(row => row.id), ['POST /files', 'PUT /files/new', 'DELETE /old', 'POST /other']);
   assert.deepEqual(await a.list({ query: '', method: '', kind: '', issue: '' }), all);
   const filter = { query: ' /FILES ', limit: 1, expectedVersion: all.version };
   const first = await a.list(filter);
@@ -161,15 +175,20 @@ test('本地筛选先匹配再分页，按路径去重，全量方法、列表�
   assert.equal(first.operations, 3);
   assert.equal(first.version, all.version);
   assert.deepEqual(first.methods, ['DELETE', 'GET', 'POST', 'PUT']);
-  assert.deepEqual(first.items, all.items.filter(row => row.kind === 'localModified'));
+  assert.deepEqual(first.items, [all.items[0]]);
   assert.equal(first.nextOffset, 1);
   const next = await a.list({ ...filter, offset: first.nextOffset, limit: 2 });
-  assert.deepEqual(next.items.map(row => row.id), ['POST /files', 'PUT /files/new']);
+  assert.deepEqual(next.items, [all.items[1]]);
   assert.equal(next.nextOffset, undefined);
   const added = await a.list({ ...filter, method: 'POST', kind: 'localAdded' });
   assert.equal(added.operations, 1);
-  assert.deepEqual(added.items, [next.items[0]]);
+  assert.equal(added.items[0].id, 'POST /files');
+  assert.equal(added.items[0].version, first.items[0].version);
   assert.deepEqual((await a.list({ query: 'post /FILES' })).items, added.items);
+  const modified = await a.list({ ...filter, kind: 'localModified' });
+  assert.equal(modified.operations, 1);
+  assert.equal(modified.items[0].id, 'GET /files');
+  assert.equal(modified.items[0].version, first.items[0].version);
   assert.equal((await a.list({ kind: 'localRemoved' })).items[0].id, 'DELETE /old');
   const empty = await a.list({ ...filter, kind: 'localRemoved' });
   assert.equal(empty.total, 0);
@@ -177,6 +196,148 @@ test('本地筛选先匹配再分页，按路径去重，全量方法、列表�
   assert.deepEqual(empty.methods, all.methods);
   assert.equal(a.member.status.operations, 5);
   assert.equal(writes.length, 2);
+  assert.equal((await a.dismiss({ id: next.items[0].id, version: modified.items[0].version })).code, 'PLAN_CHANGED');
+  assert.ok((await a.dismiss(modified.items[0])).ok);
+  const remaining = await a.list();
+  assert.equal(remaining.operations, 3);
+  assert.deepEqual(remaining.items.map(row => row.id), all.items.slice(1).map(row => row.id));
+});
+
+test('同一路径七种方法不拆页，声明顺序不影响主项，共用版本可切换真实详情并整组处理', async t => {
+  const { open, session, baseline } = await setup(t);
+  const a = session(open());
+  baseline.meta.hasPublished = true;
+  const methods = ['DELETE', 'GET', 'HEAD', 'PUT', 'POST', 'OPTIONS', 'PATCH'];
+  const before = methods.map(method => endpoint('old', method));
+  const edits = methods.map((method, i) => ({ ...endpoint(method.toLowerCase(), method),
+    source: { file: 'app/Files.php', line: 10 + i } }));
+  await a.accept(before, 1);
+  await a.accept(edits, 2);
+  const page = await a.list({ limit: 1 });
+  assert.equal(page.total, 1);
+  assert.equal(page.operations, 7);
+  assert.equal(page.nextOffset, undefined);
+  const [row] = page.items;
+  assert.equal(row.id, 'POST /files');
+  assert.deepEqual(row.variants.map(v => v.method).sort(), methods.filter(method => method !== row.method).sort());
+  for (const { method, kind, syncState } of [row, ...row.variants]) {
+    assert.equal(kind, 'localModified');
+    assert.equal(syncState, 'added');
+    const edit = edits.find(entry => entry.method === method);
+    const detail = await a.request('localDetail', { id: `${method} ${row.path}`, version: row.version });
+    assert.equal(detail.id, edit.id);
+    assert.equal(detail.version, row.version);
+    assert.deepEqual(detail.source, edit.source);
+    assert.deepEqual(detail.currentContract.params, edit.params);
+    assert.ok(detail.details.some(change => change.operation === 'added' && change.path === `query.${edit.params[0].name}`));
+  }
+  await a.accept(edits.toReversed(), 3);
+  const reversed = await a.list();
+  assert.equal(reversed.items[0].id, row.id);
+  assert.equal(reversed.items[0].version, row.version);
+  const filtered = await a.list({ method: 'PATCH' });
+  assert.equal(filtered.operations, 1);
+  assert.equal(filtered.items[0].id, 'PATCH /files');
+  assert.equal(filtered.items[0].version, row.version);
+  assert.ok((await a.dismiss(filtered.items[0])).ok);
+  await a.accept(edits, 4);
+  assert.equal((await a.list()).operations, 0);
+});
+
+test('完整 GET 优先于部分解析的 POST，按问题筛选时可查看 POST', async t => {
+  const { open, session } = await setup(t);
+  const a = session(open());
+  const post = { ...endpoint('body', 'POST'), confidence: 'uncertain', reviewable: true,
+    completeness: { params: 'complete', requestBody: 'complete', responses: 'unknown' },
+    diagnosticCodes: ['response_schema_unknown'] };
+  await a.accept([], 1);
+  await a.accept([post, endpoint('put', 'PUT'), endpoint('get')], 2);
+  const [row] = (await a.list()).items;
+  assert.equal(row.id, 'GET /files');
+  const review = await a.list({ issue: 'responseUnknown' });
+  assert.equal(review.operations, 1);
+  assert.equal(review.items[0].id, post.id);
+  assert.equal(review.items[0].version, row.version);
+  assert.equal(review.items[0].kind, 'reviewRequired');
+});
+
+test('已移除 POST 不遮住同路径可用的 PUT，仍可筛选并查看移除项', async t => {
+  const { open, session } = await setup(t);
+  const a = session(open());
+  await a.accept([endpoint('body', 'POST')], 1);
+  await a.accept([endpoint('body', 'PUT')], 2);
+  const [row] = (await a.list()).items;
+  assert.equal(row.id, 'PUT /files');
+  const [removed] = (await a.list({ kind: 'localRemoved' })).items;
+  assert.equal(removed.id, 'POST /files');
+  assert.equal(removed.version, row.version);
+  const detail = await a.request('localDetail', { id: removed.id, version: row.version });
+  assert.equal(detail.currentContract, null);
+});
+
+test('同一扫描和日常通知摘要不变时，首发回执仍更新绑定并清除本地整组', async t => {
+  const { open, session, baseline, identity } = await setup(t);
+  const service = open();
+  const a = session(service);
+  const get = endpoint('query'), post = endpoint('body', 'POST');
+  const scan = { endpoints: [get, post], complete: true, sourceComplete: true, adapter: 'php',
+    framework: 'webman', branch: identity.branch, projectRoot: identity.projectRoot };
+  a.member.daily = noticeFacts({ changes: [], counts: { pending: 0 } });
+  await a.accept([], 1);
+  const accept = () => service.accept(a.member, scan, () => true, 2);
+  await accept();
+  assert.equal(a.member.status.total, 1);
+  baseline.confirmations[get.id] = { ...fingerprintEndpoint(get), confirmedAt: '2026-01-01T00:00:00.000Z' };
+  await accept();
+  assert.equal(a.member.status.total, 0);
+  assert.equal((await a.list()).total, 0);
+});
+
+test('上传备选方法清空整组，确认后只提醒该方法的新变更，远端缺失后重新开放其他方法', async t => {
+  const { open, session, baseline } = await setup(t);
+  const a = session(open());
+  baseline.meta.hasPublished = true;
+  a.member.daily = noticeFacts({ changes: [], counts: { pending: 0 } });
+  const get = endpoint('query'), post = endpoint('body', 'POST');
+  await a.accept([], 1);
+  await a.accept([get, post], 2);
+  const [group] = (await a.list()).items;
+  assert.equal(group.id, post.id);
+  const confirmed = { ...fingerprintEndpoint(get), confirmedAt: '2026-01-01T00:00:00.000Z' };
+  baseline.confirmations[get.id] = confirmed;
+  await a.accept([get, post], 3);
+  assert.equal(a.member.status.operations, 0);
+  assert.equal(a.member.facts.signature, a.member.daily.signature);
+  assert.equal((await a.dismiss(group)).code, 'PLAN_CHANGED');
+  const editedPost = endpoint('body2', 'POST');
+  await a.accept([get, editedPost], 4);
+  assert.equal((await a.list()).total, 0);
+  assert.equal(a.member.facts.signature, a.member.daily.signature);
+  const editedGet = endpoint('query2');
+  await a.accept([editedGet, editedPost], 5);
+  const fixed = await a.list();
+  assert.equal(fixed.operations, 1);
+  assert.deepEqual(fixed.methods, [get.method]);
+  assert.equal(fixed.items[0].id, get.id);
+  assert.equal(fixed.items[0].syncState, 'modified');
+  assert.equal((await a.list({ method: post.method })).total, 0);
+  const hidden = { id: post.id, version: fixed.items[0].version };
+  assert.equal((await a.request('localDetail', hidden)).code, 'PLAN_CHANGED');
+  assert.equal((await a.dismiss(hidden)).code, 'PLAN_CHANGED');
+  await a.accept([editedGet, endpoint('body-new', 'POST')], 6);
+  assert.deepEqual(await a.list({ expectedVersion: fixed.version }), fixed);
+  const signature = a.member.facts.signature;
+  await a.accept([], 6, { complete: false });
+  assert.equal(a.member.status.operations, 1);
+  assert.equal(a.member.facts.signature, signature);
+  assert.deepEqual((await a.list()).items, fixed.items);
+  baseline.confirmations[get.id] = { ...confirmed, remoteMissing: true };
+  await a.accept([editedGet, endpoint('body3', 'POST')], 7);
+  const reopened = await a.list();
+  assert.equal(reopened.total, 1);
+  assert.equal(reopened.operations, 2);
+  assert.equal(reopened.items[0].id, post.id);
+  assert.equal((await a.dismiss(fixed.items[0])).code, 'PLAN_CHANGED');
 });
 
 test('本地待核对按静态诊断和完整度归因，保留原诊断，详情与筛选一致', async t => {

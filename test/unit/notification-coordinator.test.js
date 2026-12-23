@@ -228,6 +228,20 @@ test('默认关闭、未授权、过期扫描与存储故障均不触发弹窗',
   assert.equal(result.pending, 5);
 });
 
+test('同一路径的多种本地变化只计一次，优先提示核对且不丢失其他方法的后续更新', () => {
+  const rows = [
+    { id: 'GET /files', kind: 'localModified', signature: 'a' },
+    { id: 'POST /files', kind: 'reviewRequired', signature: 'b' },
+    { id: 'PUT /files', kind: 'localAdded', signature: 'c' },
+  ];
+  const merged = mergeNoticeFacts(facts(), rows);
+  assert.deepEqual(merged.summary, { ...facts().summary, reviewRequired: 1 });
+  assert.deepEqual(mergeNoticeFacts(facts(), rows.toReversed()).summary, merged.summary);
+  assert.equal(merged.localPending, 1);
+  rows[0].signature = 'd';
+  assert.notEqual(mergeNoticeFacts(facts(), rows).signature, merged.signature);
+});
+
 test('待发布、本地和日常按路径取并集，方法独立，摘要只包含分类数量', async t => {
   const api = fixture(t);
   api.state.counts.pending = 2;

@@ -79,6 +79,43 @@ test('本地列表校验分页版本，旧详情不能覆盖新选择，查看�
   assert.deepEqual(requests, [first, { ...first, offset: 20, expectedVersion: 'v1' }, first]);
 });
 
+test('本地路径切换请求方法时丢弃迟到详情，状态刷新保留方法，单项预览不夹带其他方法', async () => {
+  const path = '/keys';
+  const post = { id: 'POST /keys', path, method: 'POST', version: 'group', syncState: 'unpublished',
+    variants: [{ method: 'GET', kind: 'localModified', syncState: 'unpublished' }] };
+  const wait = Promise.withResolvers();
+  const calls = [];
+  let view;
+  const local = entry.factory().localController({
+    localList: () => ({ ok: true, version: 'page', items: [{ ...post }], total: 1, operations: 2 }),
+    localDetail(args) {
+      calls.push({ ...args });
+      return args.id === post.id ? wait.promise : { ok: true, ...args, path, method: 'GET', syncState: 'unpublished' };
+    },
+  }, target, next => { view = next; });
+  await local.list();
+  const pending = local.detail(view.items[0]);
+  await local.detail(view.row, 'GET');
+  await local.detail(view.row, 'PATCH');
+  wait.resolve({ ok: true, ...post });
+  await pending;
+  assert.equal(view.detail.id, 'GET /keys');
+  await local.onStatus({ version: 'page', syncVersion: 'status' });
+  assert.equal(view.activeMethod, 'GET');
+  assert.equal(view.detail.id, 'GET /keys');
+  assert.deepEqual(calls, [post.id, 'GET /keys', 'GET /keys'].map(id => ({ ...target, id, version: 'group' })));
+  const rows = ['GET', 'POST'].map(method => ({ ...row(`${method} ${path}`, 'unpublished'), path, method, canSync: true }));
+  const app = setup(rows, { changeDetail: () => ({ ok: true, ...rows[0] }),
+    changePrepare: ({ selected }) => ({ ok: true, plan: { planId: 'one', action: 'sync', projectId: 2,
+      total: selected.length, ids: selected.map(({ id }) => id) } }) }, undefined, view.detail);
+  await app.model.onStatus(view.detail.syncState);
+  await app.model.detail(app.view.items[0]);
+  assert.equal(app.view.selection.size, 0);
+  await app.model.submit('sync', undefined, { item: app.view.detail });
+  assert.deepEqual(Array.from(app.view.plan.ids), ['GET /keys']);
+  assert.deepEqual(app.calls.map(([name]) => name), ['changeList', 'changeDetail', 'changePrepare']);
+});
+
 test('忽略状态变化保留本地分页和筛选，刷新打开的详情但不推进处理', async () => {
   const calls = [];
   let view, syncState = 'modified';
@@ -528,12 +565,12 @@ test('按任务筛选：需处理按具体原因查询，已忽略仍能从全�
   assert.deepEqual(app.view.items, [rows[0]]);
 });
 
-test('本地列表按方法数直达任意页，切换条数和筛选回首页，清空时保留条数', async () => {
+test('本地列表按路径直达任意页，切换条数和筛选回首页，清空时保留条数', async () => {
   const calls = [];
   let view;
   const model = entry.factory().localController({ localList(args) {
     calls.push({ ...args });
-    return { ok: true, items: [row('GET /keys')], version: 'v', total: 60, operations: 120 };
+    return { ok: true, items: [row('GET /keys')], version: 'v', total: 110, operations: 120 };
   } }, target, (state) => { view = state; });
   const filters = { query: 'keys', method: 'GET', kind: 'reviewRequired', issue: 'paramsUnknown' };
   await model.filter(filters);
@@ -552,7 +589,7 @@ test('本地列表按方法数直达任意页，切换条数和筛选回首页�
     { ...target, ...filters, method: 'POST', offset: 0, limit: 50 }, { ...target, offset: 0, limit: 50 }]);
 });
 
-test('本地列表末页处理最后一个方法后按当前条数退一页，不沿用处理前版本', async () => {
+test('本地列表末页处理最后一条路径后按当前条数退一页，不沿用处理前版本', async () => {
   let view;
   const calls = [];
   const item = row('GET /last');

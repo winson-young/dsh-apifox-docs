@@ -84,10 +84,12 @@ dsh plugin --profile web add dsh-apifox-docs
 
 ![本地变化详情：开始跟踪时间、上次可信版本、远端最近确认版本和订单数量类型差异](docs/images/local-zh.png)
 
-在 **本地变化** 搜索方法或路径，点击列表项查看字段差异。连续编辑会从未处理的起点累计，完整还原后净变化消失。即使接口尚未发布，参数从 3 个变为 9 个也能看到新增的 6 个，不会因此变成日常待同步项。
+**本地变化按路径分页，每条路径只显示一次。** 可搜索方法或路径，点击查看字段差异。已同步的路径只跟踪已确认的方法。未同步的路径有多个方法时，在详情的 **请求方法** 下拉框中切换，即可查看对应差异。
 
-- **准备发布**：图中订单接口的同步状态是「修改」，点 **查看待同步详情** 继续。其他状态可能显示 **核对问题** 或 **查看接口详情**。
-- **只想关闭本地提醒**：点 **标记为本地已处理**。只关闭当前版本，不会上传、忽略接口或清空「待同步」。再改会重新出现。
+连续编辑会从未处理的起点累计，完整还原后净变化消失。例如，未发布接口的参数从 3 个变为 9 个，会显示新增的 6 个，但不会因此进入日常待同步列表。
+
+- **只发布所选方法**：点 **查看接口详情** 或 **查看待同步详情**，再点 **预览此方法**。确认后才上传这一个方法。若显示 **核对问题**，请先查看原因。
+- **只想关闭本地提醒**：单方法点 **标记为本地已处理**；多方法点 **标记此路径全部方法为已处理**。只关闭该路径当前版本的提醒，不会上传、忽略接口或清空「待同步」。版本变化后需重新查看。
 - **还没决定**：直接关闭即可。查看和预览不会清除记录。成功同步对应版本可清除该条本地变化，旧版本的上传不会清掉新改动。
 
 <a name="daily-changes"></a>
@@ -182,14 +184,17 @@ dsh plugin --profile web add dsh-apifox-docs
 | `apifox_docs_scan` | 查找接口 ID。`full: true` 将完整扫描报告保存到 SQLite。 |
 | `apifox_docs_preview` | 传 `endpointIds` 预览 OpenAPI 3.0.3。默认返回摘要，`output: "sqlite"` 保存完整的 OpenAPI JSON。 |
 | `apifox_docs_diff` | 查看日常变更。`includeUncertain: true` 包含待确认项。 |
-| `apifox_docs_local_changes` | 查看当前绑定项目的本地变化。`action` 默认 `list`；查看详情用 `detail`，明确要标记为本地已处理时才用 `dismiss`。后两者都需条目的 `id` 和 `version`。 |
+| `apifox_docs_local_changes` | 查看当前绑定项目的本地变化。`action` 默认 `list`。`detail` 查看指定方法，`dismiss` 将该路径当前版本的所有方法标记为本地已处理，仅在明确要求时使用。两者都需条目的 `id` 和 `version`。 |
 | `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 重置同步基线的观测（不清除独立的本地变化记录），下次完整扫描时重建。 |
 | `apifox_docs_watch` | `status` 查看进度，`check` 请求检查，`stop` 暂停当前会话。 |
 | `apifox_docs_sync` | 每条路径传一个方法的 ID。先用 `dryRun: true` 离线校验。 |
 | `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`list` 可传 `offset`（从 0 开始）与 `limit` 直达指定页，或用 `cursor` 继续翻页，两种方式不可混用。`verify` 只核对本地记录，不会重发。 |
 | `apifox_docs_report` | 传 `key` 分段读取本地报告，后续用 `offset` 续读。 |
 
-`apifox_docs_local_changes` 的 `list` 和 `detail` 只读，不推进观测。`list` 可按关键词 `query`、大写请求方法 `method`、本地状态 `kind` 和解析问题 `issue` 筛选，例如 `{"method":"POST","issue":"responseUnknown"}`。翻页保留相同筛选，将 `nextOffset` 传给 `offset`，列表顶层 `version` 传给 `expectedVersion`。版本过期时重新列出并核对条目；详情截断时在面板查看。
+`apifox_docs_local_changes` 的 `list` 和 `detail` 只读，不推进观测。`list` 可按关键词 `query`、大写请求方法 `method`、本地状态 `kind` 和解析问题 `issue` 筛选。
+
+- `items` 每条路径返回一个主项，`variants` 列出同路径下其他有变化的方法的 `method`、`kind` 和 `syncState`。要查看指定方法，先按 `method` 筛选（如 `{"method":"POST"}`），再用返回主项的 `id` 和 `version` 调用 `detail`。详情截断时在面板查看。
+- `total` 是匹配路径数，`operations` 是匹配方法数。按路径翻页时保持筛选不变，将 `nextOffset` 传给 `offset`，列表顶层 `version` 传给 `expectedVersion`。版本过期时重新列出并核对。
 
 **读取完整报告。** 完整扫描、`output: "sqlite"` 的预览，以及超出返回上限的扫描、差异和同步结果会提供 `report: { key, database, bytes }`，不再生成独立文件。`database` 是本地数据库路径，`key`（例如 `scan:<uuid>`）对应 `reports` 表中一条记录，其 `value` 是完整 JSON。
 

@@ -80,10 +80,12 @@ Linking starts a scan. In this example, **All endpoints 4**, **First publish 4**
 
 ![Local changes shows when tracking began, the last trusted local and confirmed remote versions, and the order quantity type change](docs/images/local-en.png)
 
-Search by method or path and open an entry to see field changes. Edits accumulate until handled. Reverting to the original definition clears the net change. If an unpublished endpoint goes from 3 parameters to 9, you see 6 additions without the endpoint becoming a daily sync task.
+**Local changes shows one row per path and paginates by path.** Search by method or path and open a row to see field changes. For synced paths, only confirmed methods are tracked. If an unsynced path has multiple methods, use the **Request method** dropdown in the details to see the changes for each method.
 
-- **Ready to publish?** The order endpoint is marked **Modified**. Click **Review sync changes**. Other states may offer **Review issue** or **View endpoint**.
-- **Just clearing a local reminder?** Choose **Mark handled locally**. This closes only that version. It does not upload, ignore the endpoint or remove it from **To sync**. Further edits can appear again.
+Edits accumulate until handled. Reverting to the original definition clears the net change. If an unpublished endpoint goes from 3 parameters to 9, you see 6 additions without the endpoint becoming a daily sync task.
+
+- **Publish just the selected method?** Click **View endpoint** or **Review sync changes**, then **Preview this method**. Only that method is uploaded, and only after you confirm. If you see **Review issue**, check the cause first.
+- **Just clearing a local reminder?** **Mark handled locally** or **Mark all methods on this path handled** closes reminders for all methods on that path for the current version. It does not upload, ignore the endpoint or remove it from **To sync**. Review the path again if its version changes.
 - **Undecided?** Close the view. Reading and previewing leave the entry open. A successful sync can clear the matching version but not newer edits.
 
 ## Daily changes
@@ -166,14 +168,17 @@ Try asking DSH to scan the current PHP project and save an OpenAPI preview of th
 | `apifox_docs_scan` | Find endpoint IDs. Set `full: true` to save the complete scan report in SQLite. |
 | `apifox_docs_preview` | Pass `endpointIds` to preview OpenAPI 3.0.3. The default is a summary. Use `output: "sqlite"` to save the full OpenAPI JSON. |
 | `apifox_docs_diff` | List daily changes. Set `includeUncertain: true` to include uncertain paths. |
-| `apifox_docs_local_changes` | Inspect local changes for the linked session. `action` defaults to `list`. Use `detail` to inspect an item and `dismiss` only to mark it handled locally. Both require the item’s `id` and `version`. |
+| `apifox_docs_local_changes` | Inspect local changes for the linked session. `action` defaults to `list`. Use `detail` for one method. Use `dismiss` only on explicit request: it marks all methods on that path handled locally for the current version. Both require the entry’s `id` and `version`. |
 | `apifox_docs_baseline` | Use `show`, `ignore` or `unignore`. `reset` resets sync baseline observations for the next complete scan, not the separate local change records. |
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
 | `apifox_docs_sync` | Pass one method ID per path. Validate offline with `dryRun: true`. |
 | `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. For `list`, use a zero-based `offset` with `limit` for direct access or `cursor` to continue, never both. `verify` checks local records only and never resends an upload. |
 | `apifox_docs_report` | Read a local report in chunks by `key`. Pass `offset` to continue. |
 
-`apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. To filter `list`, use `query`, `method`, `kind` and `issue` for search text, uppercase HTTP method, local status and parsing issue, e.g. `{"method":"POST","issue":"responseUnknown"}`. Keep the same filters on the next page, passing `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload and check the item again. Open the panel for truncated details.
+`apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. Filter `list` by search text (`query`), uppercase HTTP method (`method`), local status (`kind`) or parsing issue (`issue`).
+
+- `items` contains one primary entry per path. Its `variants` list gives the `method`, `kind` and `syncState` of other changed methods on that path. To inspect a specific method, filter by `method` (e.g. `{"method":"POST"}`), then pass the returned primary entry’s `id` and `version` to `detail`. Open the panel for truncated details.
+- `total` counts matching paths; `operations` counts matching methods. Pages are based on paths. Keep the same filters and pass `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload the list and review the entry again.
 
 **Read a full report.** Full scans, previews with `output: "sqlite"` and oversized scan, diff and sync results return `report: { key, database, bytes }` instead of a separate file. `database` is the local database path. The `key` (e.g. `scan:<uuid>`) identifies a row in the `reports` table whose `value` contains the full JSON.
 
