@@ -487,6 +487,7 @@ test('同步预览区分方法目录依据、保留原目录和未匹配项，�
   assert.equal(syncPreview({ items, rootIds: ['DELETE /orders/DELETE'] }, label).at(-1).label, 'added · unmatchedFolders');
   const rootIds = ['DELETE /orders/DELETE'];
   assert.equal(syncPreview({ items, rootIds, conflictIds: rootIds }, label).at(-1).label, 'added · folderConflict');
+  assert.equal(syncPreview({ items: [op('GET', 'manual', '手选')] }, label)[0].label, 'added · folderManual · 手选');
   const forced = syncPreview({ items, targetEndpointFolderId: 21 }, label);
   assert.ok(forced.every(({ label }) => label === 'added'));
 });

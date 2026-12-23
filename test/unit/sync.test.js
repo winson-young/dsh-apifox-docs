@@ -9,6 +9,8 @@ import { runDiff } from '../../lib/baseline-tools.js';
 import { resolvePreviewConfig, resolveSyncConfig } from '../../lib/config.js';
 import { resolveBaselineIdentity } from '../../lib/project-identity.js';
 import { fingerprintEndpoint } from '../../lib/fingerprint.js';
+import { readMappings, saveMappings } from '../../lib/folder-index/mappings.js';
+import { readReport } from '../../lib/reports.js';
 import { runScan } from '../../lib/scan.js';
 import { runSync } from '../../lib/sync.js';
 
@@ -51,6 +53,10 @@ test('直接同步按实际目标检查其他方法，预演不读远端', async
   }, fetchImpl: async () => { uploads++; return respond(200, success()); } };
   const args = { root, endpointIds: [readId], branchId: 17, moduleId: 18, confirm: true };
   assert.equal((await runSync({ ...args, dryRun: true }, config, execution, options)).ok, true);
+  for (const extra of [{ previewFolders: true }, { folderChoices: [{ id: readId, path: '' }] }]) {
+    const result = await runSync({ ...args, dryRun: true, ...extra }, config, execution, options);
+    assert.equal(result.code, 'INVALID_SYNC_OPTIONS');
+  }
   assert.equal(reads, 0);
   assert.equal((await runSync(args, config, execution, options)).code, 'PLAN_CHANGED');
   assert.deepEqual(destinations, [[17, 18]]);
@@ -68,10 +74,141 @@ test('工具遇到目录确认提示时不通知，用户另行确认后才发�
     { refreshAfterChange }, assert.fail, afterTool, { storageHome, inventoryReader: async () => new Map() });
   const tool = registered.get('apifox_docs_sync');
   const args = { root, endpointIds: [listId], confirm: true };
+  assert.equal(tool.parameters.properties.previewFolders.type, 'boolean');
+  assert.equal(tool.parameters.properties.folderChoices.items.additionalProperties, false);
+  assert.deepEqual(tool.parameters.properties.folderChoices.items.required, ['id', 'path']);
+  const preview = await tool.execute({ ...args, previewFolders: true }, execution);
+  assert.equal(preview.previewFolders, true);
+  assert.deepEqual(preview.rootIds, [listId]);
+  assert.deepEqual(preview.conflictIds, []);
+  assert.equal(preview.folderEditor, undefined);
   assert.equal((await tool.execute(args, execution)).code, 'ROOT_CONFIRM_REQUIRED');
   for (const call of [upload, afterTool, refreshAfterChange]) assert.equal(call.mock.callCount(), 0);
   assert.ok((await tool.execute({ ...args, confirmRoot: true }, execution)).ok);
   for (const call of [upload, afterTool, refreshAfterChange]) assert.equal(call.mock.callCount(), 1);
+});
+
+test('工具预览和上传共用手动选择；手选根仍需确认，历史保留来源，成功后才记住', async t => {
+  const { createHistory } = await import('../../lib/history/service.js');
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const a = route('/sales/orders/new'), b = route('/sales/orders/more'), existing = route('/stock/list');
+  scan.endpoints = [a, b, existing];
+  const sessionId = 'tool', history = createHistory({ storageHome });
+  const sent = [];
+  const rows = [[existing.id, '库存/清单'], ['GET /sales/orders/list', '旧目录'], ['GET /other', 'sales/orders']];
+  const options = { storageHome, scan, sessionId, history, inventoryReader: async () => new Map(rows),
+    fetchImpl: async (_, init) => {
+      sent.push(JSON.parse(JSON.parse(init.body).input).paths);
+      return respond(200, success(3));
+    } };
+  const args = { root, confirm: true, endpointIds: [a.id, b.id, existing.id] };
+  const run = extra => runSync({ ...args, ...extra }, config, execution, options);
+  const first = await run({ previewFolders: true });
+  assert.deepEqual(first.rootIds, [a.id, b.id]);
+  assert.deepEqual(first.conflictIds, first.rootIds);
+  assert.deepEqual(first.folderEditor.items.map(item => item.id), [a.id, b.id]);
+  assert.ok(first.folderEditor.paths.includes('库存'));
+  const folderChoices = [{ id: a.id, path: '库存', remember: true }, { id: b.id, path: '' }];
+  const preview = await run({ previewFolders: true, folderChoices });
+  assert.deepEqual(preview.folderEditor.items, [{ id: a.id, source: 'manual', path: '库存', prefix: '/sales/orders', remember: true },
+    { id: b.id, source: 'manual', prefix: '/sales/orders' }]);
+  assert.deepEqual(preview.rootIds, [b.id]);
+  assert.deepEqual(preview.conflictIds, []);
+  assert.equal(preview.mappingUpdate, undefined);
+  assert.equal((await run({ folderChoices })).code, 'ROOT_CONFIRM_REQUIRED');
+  const invalid = [folderChoices[0], { id: b.id, path: '旧目录', remember: true }];
+  assert.equal((await run({ folderChoices: invalid, confirmRoot: true })).code, 'INVALID_TARGET');
+  for (const id of [existing.id, a.id]) {
+    const choice = { id, path: id === a.id ? '已消失' : '库存' };
+    assert.equal((await run({ folderChoices: [choice], confirmRoot: true })).code, 'PLAN_CHANGED');
+  }
+  assert.equal(sent.length, 0);
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+  assert.deepEqual(readMappings(storageHome, config).mappings, []);
+  const result = await run({ folderChoices, confirmRoot: true });
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(sent[0][a.path].get['x-apifox-folder'], '库存');
+  assert.equal(sent[0][b.path].get['x-apifox-folder'], undefined);
+  const { baseline, identity } = await baselineOf(storageHome);
+  assert.equal(baseline.confirmations[a.id].folderPath, '库存');
+  assert.equal(baseline.confirmations[b.id].folderPath, undefined);
+  const detail = await history.query('historyDetail', { sessionId, operationId: result.operationId }, identity);
+  assert.deepEqual(detail.operation.items.map(item => item.destination), [
+    { source: 'manual', path: '库存' }, { source: 'manual' }, { source: 'existing', path: '库存/清单' },
+  ]);
+  assert.deepEqual(readMappings(storageHome, config).mappings, [{ prefix: '/sales/orders', path: '库存' }]);
+  const next = await run({ previewFolders: true });
+  assert.equal(next.folderEditor.items[1].source, 'mapping');
+  assert.equal(next.folderEditor.items[1].previousPath, '库存');
+});
+
+test('分批部分成功不记住；并发规则变更只告警且不会覆盖或触发重试', async t => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const a = route('/api/orders/a'), b = route('/api/orders/b');
+  scan.endpoints = [a, b];
+  const target = { ...config, branchId: 25, moduleId: 30 };
+  const args = { root, confirm: true, branchId: 25, moduleId: 30, endpointIds: [a.id, b.id],
+    folderChoices: [{ id: a.id, path: '订单', remember: true }] };
+  let calls = 0;
+  const options = { scan, storageHome, batchSize: 1, inventoryReader: async () => new Map([['GET /api/orders/c', '订单']]),
+    fetchImpl: async () => ++calls === 2 ? respond(403, {}) : respond(200, success()) };
+  const partial = await runSync(args, config, execution, options);
+  assert.equal(partial.succeededCount, 1);
+  assert.equal(partial.failedCount, 1);
+  assert.deepEqual(readMappings(storageHome, target).mappings, []);
+  const other = [{ prefix: '/api/orders', path: '其他' }];
+  const result = await runSync(args, config, execution, { ...options, onBatch: () => {
+    if (calls === 3) saveMappings(storageHome, target, other);
+  } });
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(calls, 4);
+  assert.equal(result.mappingWarning, true);
+  assert.deepEqual(readMappings(storageHome, target).mappings, other);
+  assert.deepEqual(readMappings(storageHome, config).mappings, []);
+});
+
+test('映射超限会在发送前停止，不改写原规则或上传记录', async t => {
+  const storageHome = await tempHome(t);
+  const mappings = Array.from({ length: 1000 }, (_, i) => ({ prefix: `/saved/${i}`, path: '其他' }));
+  saveMappings(storageHome, config, mappings);
+  const scan = await multiMethodScan();
+  const added = route('/sales/orders/add');
+  scan.endpoints = [added];
+  const args = { root, confirm: true, endpointIds: [added.id], folderChoices: [{ id: added.id, path: '订单', remember: true }] };
+  const result = await runSync(args, config, execution, { storageHome, scan,
+    inventoryReader: async () => new Map([['GET /other', '订单']]), fetchImpl: assert.fail });
+  assert.equal(result.code, 'STORAGE_ERROR');
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+  assert.deepEqual(readMappings(storageHome, config).mappings, mappings);
+});
+
+test('超长目录预览只返回摘要，完整报告的接口和目录均已脱敏', async t => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const added = route('/private/sync-token/new');
+  scan.endpoints = [added];
+  const rows = Array.from({ length: 500 }, (_, i) => ['GET /unrelated/' + i, '目录/' + i]);
+  rows.push(['GET /secret', 'sync-token']);
+  const args = { root, endpointIds: [added.id], confirm: true, previewFolders: true };
+  const result = await runSync(args, config, execution, { storageHome, scan,
+    inventoryReader: async () => new Map(rows), fetchImpl: assert.fail });
+  assert.equal(result.truncated, true);
+  assert.equal(result.editableCount, 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 4096);
+  let text = '', offset = 0;
+  do {
+    const page = readReport({ key: result.report.key, offset }, storageHome);
+    assert.ok(page.ok);
+    text += page.text;
+    offset = page.nextOffset;
+  } while (offset !== undefined);
+  assert.doesNotMatch(text, /sync-token/);
+  const { rootIds, folderEditor } = JSON.parse(text);
+  assert.equal(folderEditor.paths.length, 501);
+  assert.deepEqual(rootIds, [folderEditor.items[0].id]);
+  assert.equal(folderEditor.items[0].prefix, undefined);
 });
 
 test('目录未匹配或远端不可用时整次拦截，显式确认才允许新接口放入根目录', async t => {

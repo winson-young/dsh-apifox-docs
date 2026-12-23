@@ -70,7 +70,7 @@ Linking starts a scan. In this example, **All endpoints 4**, **First publish 4**
 
 1. Verify the project, local folder, Git branch and write mode. Expand **Branch, module and folder IDs** to check the Apifox destination. Automatic merge preserves existing folders.
 2. Choose one method per path. The plugin prefers fully parsed methods, then POST, GET and other methods alphabetically. If you change a method, click **Refresh preview** and review the folders again.
-3. Review unmatched endpoints. To avoid the root folder, return to the workbench to select other endpoints, or specify `folderId` in the sync tool. If the export failed, check permissions and connectivity and preview again. Root approval covers every unmatched endpoint in this preview, not just the filtered results.
+3. Click **Choose folder** for a new endpoint and search by full folder path. **Change entire group** includes hidden items and other pages. Click **Apply and refresh preview** to review changes without uploading. Use **Show root items only** to review root destinations before approving them separately. Filters do not limit approval.
 4. Click **Confirm upload** within five minutes. Preview again if the plan expires or the target or content changes. Remaining initial paths stay on the first-publish list. After the first successful upload, newly discovered eligible paths appear in **To sync**.
 
 **Publishing just one endpoint?** Find it in **All endpoints**. If eligible, click **Add to selection** in its details and verify that the preview contains only that endpoint before confirming.
@@ -94,7 +94,7 @@ Edits accumulate until handled. Reverting to the original definition clears the 
 1. Open **To sync** and check **Overview and changes**. Clicking a path opens its details without selecting it. **Nothing is selected by default.** Use **More filters** to narrow the list by method or other criteria.
 2. Select endpoints individually or click **Select safe on page**. Choose one method per path. Use **Selected method** to switch when several are available.
 3. Check **Selected across pages** and click **Preview sync**. Below, only the order endpoint will go to project `#12790` in its original `Store/Orders` folder.
-4. Verify the destination, branch, folder and count. Click **Back to selection** to make changes, or **Confirm sync** before the deadline. Check individual results in [Sync history](#sync-history).
+4. Verify the destination, branch, folders and count. You can change folders for new endpoints in the preview. To change the endpoint list, click **Back to selection**. Click **Confirm sync** before the deadline and check individual results in [Sync history](#sync-history).
 
 ![Preview sync (1) shows POST /api/v2/orders/create and its original folder, with Back to selection and Confirm sync actions](docs/images/confirm-en.png)
 
@@ -149,10 +149,12 @@ If a selected remote structure changes after preview, the plan expires. Rescan, 
 
 - A path counts as published if any method exists remotely. A GET definition cannot supply the previous fields of a POST.
 - If the last remote method disappears, the local path returns as added or uncertain. Select it manually.
-- **Where do new endpoints go?** An explicit folder ID takes priority. Otherwise, the plugin checks other methods on the same path, previously used folders still visible in the export, the same controller, the longest consistent path prefix and exact URL segments matching an existing folder hierarchy. For example, if `/marketing/dealer/list` and its peers are in `marketing/dealer`, the plugin suggests that folder for `/marketing/dealer/export`. Empty folders cannot be inferred. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
-- **Conflicting folder matches** are flagged in the preview instead of picking a destination. For example, the controller may point to “Marketing” while the path prefix points to “Archive”. Missing folder information alone is shown as “No matching folder”. Preview again if the suggestion changes.
-- **Unmatched folders** block the whole upload, including single endpoints, first publishes and retries. If the export fails, the plugin does not reuse cached suggestions. A fixed ID suppresses folder paths. Automatic merge does not move existing endpoints.
-- **Sync history** shows each requested folder and why it was chosen (path, fixed ID, keep existing or explicitly approved root). This is not verification of the final remote location.
+- **Which folders can I choose?** First publish, single and batch syncs, and retries offer folder choices only for eligible new endpoints. Pick from folders visible in the current Apifox export, including parents. Empty folders cannot be inferred. A fixed `folderId` in the sync tool disables per-endpoint choices and omits folder paths from the request. Automatic merge does not move existing endpoints. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
+- **Just this time or for future uploads?** Manual choices apply only to this upload by default. If the preview shows a URL prefix, you can remember a folder for it. For example, mapping `/marketing/dealer` to `Marketing/Dealers` makes that folder the preferred suggestion for a new `/marketing/dealer/export` endpoint. You can remember only one folder per prefix, never the root.
+- **When is a rule saved?** Only after the entire upload succeeds. The new rule replaces the local rule for the same prefix in the same Apifox project, branch and module. If you see a warning that the rule was not saved, the upload succeeded. Do not upload again just to save the rule.
+- **How are folders suggested?** The longest saved prefix matching whole URL segments takes priority. Without a matching rule, suggestions use other methods on the same path, previously used folders still visible, the same controller, the longest consistent path prefix and folder names matching URL segments. The plugin does not pick a folder if the saved destination disappears or the evidence conflicts. If the export fails, check permissions and connectivity and preview again. Cached suggestions are not reused.
+- **Root requires separate approval.** Unmatched endpoints and endpoints explicitly assigned to root block the entire upload until approved. Review and approve them again after generating a new preview.
+- **Sync history** shows each requested folder and why it was chosen, including manual choices and remembered rules. It does not verify the final remote location.
 
 ## Sync history
 
@@ -175,7 +177,7 @@ Try asking DSH to scan the current PHP project and save an OpenAPI preview of th
 | `apifox_docs_local_changes` | Inspect local changes for the linked session. `action` defaults to `list`. Use `detail` for one method. Use `dismiss` only on explicit request: it marks all methods on that path handled locally for the current version. Both require the entry’s `id` and `version`. |
 | `apifox_docs_baseline` | Use `show`, `ignore` or `unignore`. `reset` resets sync baseline observations for the next complete scan, not the separate local change records. |
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
-| `apifox_docs_sync` | Pass one method ID per path. Validate offline with `dryRun: true`. |
+| `apifox_docs_sync` | Pass one method ID per path. Use `dryRun: true` for offline validation or `previewFolders: true` for an online folder preview. Neither uploads. Do not combine them. |
 | `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. For `list`, use a zero-based `offset` with `limit` for direct access or `cursor` to continue, never both. `verify` checks local records only and never resends an upload. |
 | `apifox_docs_report` | Read a local report in chunks by `key`. Pass `offset` to continue. |
 
@@ -196,7 +198,19 @@ Reports stay on this machine. The database retains up to 100 reports totaling at
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}
 ```
 
-**Removing `dryRun` requests an actual upload.** `confirm: true` does not authorize the root folder. On `ROOT_CONFIRM_REQUIRED`, review the unmatched endpoints and specify `folderId` or fix the export before retrying. Only pass `confirmRoot: true` with explicit approval for all unmatched endpoints in this request. The `root` argument names a local folder, not an Apifox folder. Use the same `root` for scan, preview and sync. An explicit `root` uses that folder’s binding and leaves the session selection intact.
+**Preview folders online without uploading.** Replace `dryRun: true` with `previewFolders: true`. Keep the required `confirm: true`. Offline validation accepts neither `previewFolders: true` nor `folderChoices`.
+
+1. Omit `folderChoices` on the first preview. Check `folderEditor.items` for eligible new endpoints and `folderEditor.paths` for available folders. Review root destinations in `rootIds` and conflicts in `conflictIds`. If `truncated: true`, use `apifox_docs_report` to read the full report first. If the full result has no `folderEditor`, omit manual choices.
+2. To preview again, include all manual choices in `folderChoices` and omit unchanged rows. Use an exact listed folder `path` or `""` to explicitly select root. In the preview, `source: "manual"` marks a manual choice. A missing `path` means root for manual choices and no match otherwise.
+3. Use `remember: true` only for a non-root folder on a row with a `prefix`. To save a rule, include that row even if you accept the suggestion. `previousPath` is the folder in the existing rule for that prefix.
+
+```json
+{"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"previewFolders":true,"folderChoices":[{"id":"POST /api/v2/orders/create","path":"Store/Orders","remember":true}]}
+```
+
+**To upload, keep the reviewed `folderChoices` and omit both `dryRun` and `previewFolders`.** `confirm: true` does not authorize root. On `ROOT_CONFIRM_REQUIRED`, review the list, pick folders or fix the export and preview again. Only pass `confirmRoot: true` with explicit approval for every endpoint going to root in this request. `mappingWarning: true` means the upload succeeded but the rule was not saved.
+
+The `root` argument names a local folder, not an Apifox folder. Use the same `root` for scan, preview and sync. An explicit `root` uses that folder’s binding and leaves the session selection intact.
 
 **Find uploads to a temporary destination.** If you set `folderId`, `schemaFolderId`, `branchId` or `moduleId` for an upload, use the original session, folder, project and Git branch. Pass the same IDs to `apifox_docs_history`, e.g. `{"action":"list","folderId":20,"branchId":22}`. Repeat them for each page, detail, summary or verification request. Omitted fields use the current binding. The panel only shows and clears history for the bound destination.
 

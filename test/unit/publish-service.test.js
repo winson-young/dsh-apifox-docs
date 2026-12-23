@@ -10,6 +10,7 @@ import { createJournal } from '../../lib/publish/journal.js';
 import { createPublisher } from '../../lib/publish/service.js';
 import { createHistory } from '../../lib/history/service.js';
 import { databasePath } from '../../lib/sqlite.js';
+import { readMappings, saveMappings } from '../../lib/folder-index/mappings.js';
 
 
 
@@ -234,7 +235,6 @@ test('手动重扫按路径恢复远端缺失的接口，保留同步历史和�
 });
 
 test('首发和单项预览均阻止冲突自动归类，保存映射或目录变化后旧授权作废', async t => {
-  const { saveMappings } = await import('../../lib/folder-index/mappings.js');
   const rows = new Map([['GET /v2/assets/one', '甲'], ['GET /v2/assets/two', '乙']]);
   const { home, call, status, requests } = await fixture(t, () => 1, undefined, async () => new Map(rows));
   const { revision, scopeKey } = await status();
@@ -256,6 +256,104 @@ test('首发和单项预览均阻止冲突自动归类，保存映射或目录�
   rows.delete('GET /v2/assets/two');
   assert.equal((await call('publishConfirm', { planId: fixed.plan.planId, confirmRoot: true })).code, 'PLAN_CHANGED');
   assert.equal(requests(), 0);
+});
+
+test('首发按新方法逐组调整，过期或目录消失不降级到根；部分成功不保存，重试重新选择并记住', async t => {
+  const path = '运营/资产';
+  const rows = new Map([['GET /other', path]]);
+  const sent = new Map();
+  const { home, call, requests, status } = await fixture(t, (n, request) => {
+    const { paths } = JSON.parse(JSON.parse(request.body).input);
+    const [url, methods] = Object.entries(paths)[0];
+    const [method, op] = Object.entries(methods)[0];
+    const id = method.toUpperCase() + ' ' + url;
+    sent.set(id, op['x-apifox-folder']);
+    if (n === 1) return Response.json({ data: { counters: { endpointFailed: 1 }, errors: [] } });
+    rows.set(id, op['x-apifox-folder']);
+    return 1;
+  }, undefined, async () => new Map(rows));
+  const { plan } = await call('publishPlan');
+  assert.deepEqual(plan.folderEditor.paths, ['运营', path]);
+  assert.equal(plan.folderEditor.items.length, plan.total);
+  const folderChoices = plan.folderEditor.items.map(({ id, prefix }) => ({ id, path: prefix === '/v2/fleet' ? '运营' : path, remember: true }));
+  const prepare = () => call('publishPlan', { folderChoices });
+  const confirm = planId => call('publishConfirm', { planId });
+  const stale = await prepare();
+  assert.equal((await confirm(plan.planId)).code, 'PLAN_CHANGED');
+  rows.set('GET /other', '旧目录');
+  assert.equal((await confirm(stale.plan.planId)).code, 'PLAN_CHANGED');
+  assert.equal(requests(), 0);
+  rows.set('GET /other', path);
+  const fresh = await prepare();
+  assert.equal(fresh.plan.rootIds, undefined);
+  assert.equal(fresh.plan.folders.length, 2);
+  assert.deepEqual(readMappings(home, { projectId: 7 }).mappings, []);
+  assert.ok((await confirm(fresh.plan.planId)).ok);
+  const partial = await until(status, s => s.job?.phase === 'partial');
+  assert.deepEqual(readMappings(home, { projectId: 7 }).mappings, []);
+  for (const row of folderChoices) assert.equal(sent.get(row.id), row.path);
+  const id = partial.job.failures[0].id;
+  const retry = await call('publishPlan', { retry: true, folderChoices: [{ id, path, remember: true }] });
+  assert.equal(retry.plan.total, 1);
+  assert.ok((await confirm(retry.plan.planId)).ok);
+  const done = await until(status, s => s.job?.phase === 'completed');
+  const record = await detail(call, done);
+  assert.deepEqual(record.items[0].destination, { source: 'manual', path });
+  assert.deepEqual(readMappings(home, { projectId: 7 }).mappings, [{ prefix: retry.plan.folderEditor.items[0].prefix, path }]);
+});
+
+test('工作台单项改选根仍需授权，规则在确认前变化则阻止覆盖；确认后仅按新计划发送', async t => {
+  const path = '业务/资产';
+  const rows = new Map([['GET /v2/assets/sample', path]]);
+  const sent = [];
+  const { home, status, call } = await fixture(t, (_, request) => {
+    const { paths } = JSON.parse(JSON.parse(request.body).input);
+    sent.push(Object.values(paths['/v2/assets'])[0]['x-apifox-folder']);
+    return 1;
+  }, undefined, async () => new Map(rows));
+  const { revision, scopeKey } = await status();
+  const list = await call('changeList', { revision, scopeKey, kind: 'unpublished', refresh: true });
+  const { id, version } = list.items.find(row => row.path === '/v2/assets');
+  const address = { revision, scopeKey, expectedVersion: list.version };
+  const preview = choice => call('changePrepare', { ...address, selected: [{ id, version }], action: 'sync', folderChoices: [{ id, ...choice }] });
+  const confirm = planId => call('changeCommit', { ...address, planId });
+  const root = await preview({ path: '' });
+  assert.deepEqual(root.plan.rootIds, [id]);
+  assert.equal(root.plan.folderEditor.items[0].source, 'manual');
+  assert.equal((await confirm(root.plan.planId)).code, 'ROOT_CONFIRM_REQUIRED');
+  const choose = () => preview({ path: '业务', remember: true });
+  const stale = await choose();
+  assert.ok(saveMappings(home, { projectId: 7 }, [{ prefix: '/v2', path }]));
+  assert.equal((await confirm(stale.plan.planId)).code, 'PLAN_CHANGED');
+  assert.deepEqual(sent, []);
+  const { plan } = await choose();
+  assert.equal(plan.folderEditor.items[0].previousPath, path);
+  assert.deepEqual(plan.items[0].folder, { source: 'manual', path: '业务' });
+  assert.ok((await confirm(plan.planId)).ok);
+  await until(status, s => s.job?.phase === 'completed');
+  assert.deepEqual(sent, ['业务']);
+  assert.deepEqual(readMappings(home, { projectId: 7 }).mappings, [{ prefix: '/v2', path: '业务' }]);
+  assert.deepEqual(readMappings(home, { projectId: 7, branchId: 8 }).mappings, []);
+});
+
+test('上传途中规则被其他宿主修改：成功回执保留，保存警告重启可见，不二次上传', async t => {
+  const path = '测试/目录';
+  const other = [{ prefix: '/other', path }];
+  const { home, call, status, requests, restart } = await fixture(t, n => {
+    if (n === 1) saveMappings(home, { projectId: 7 }, other);
+    return 1;
+  }, undefined, async () => new Map([['GET /old', path]]));
+  const preview = await call('publishPlan');
+  const folderChoices = preview.plan.folderEditor.items.map(({ id }) => ({ id, path, remember: true }));
+  const { plan } = await call('publishPlan', { folderChoices });
+  assert.ok((await call('publishConfirm', { planId: plan.planId })).ok);
+  const done = await until(status, s => s.job?.phase === 'completed');
+  assert.equal(done.job.mappingWarning, true);
+  await restart();
+  const reloaded = await until(status, s => s.job?.phase === 'completed');
+  assert.equal(reloaded.job.mappingWarning, true);
+  assert.deepEqual(readMappings(home, { projectId: 7 }).mappings, other);
+  assert.equal(requests(), plan.total);
 });
 
 test('远端核对失败时首发逐项预览根目录，未明确授权不启动、无上传', async t => {

@@ -13,6 +13,10 @@ function load(overrides = {}) {
   return module;
 }
 const { controller, validPlan, showValue, pageItems } = load();
+let validEditor;
+runInNewContext(readFileSync(new URL('../../lib/client.session-picker.js', import.meta.url), 'utf8'), {
+  window: { __ModuleLoader__: { load: entry => { validEditor = entry.factory().validEditor; } } },
+});
 const target = { sessionId: 'session', projectId: 3, revision: 'binding', scopeKey: 'scope' };
 const row = (id, kind = 'added') => ({ id, method: 'GET', path: `/${id}`, version: `v${id}`, kind, underlyingKind: kind,
   canSync: ['added', 'modified', 'unpublished', 'failed'].includes(kind), canIgnore: ['added', 'modified', 'removed'].includes(kind),
@@ -38,7 +42,7 @@ function setup(rows, overrides = {}, workspaceState) {
   };
   const model = controller(Object.fromEntries(Object.entries(api).map(([method, fn]) => [method, (args) => {
     calls.push({ method, ...args }); return fn(args);
-  }])), target, (view) => { state = view; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]), workspaceState);
+  }])), target, (view) => { state = view; }, () => {}, new Map([['PLAN_CHANGED', 'planChanged']]), workspaceState, undefined, false, validEditor);
   return { model, data, calls, get view() { return state; } };
 }
 
@@ -481,7 +485,7 @@ test('本地详情按参数合并新增属性、保留单独变化，区分本�
   assert.match(render(fieldChanges({ params: [param('vin')] }, { params: [param('vin', true)] }, {})), /query\.vin\.required/);
 });
 
-function renderWorkspace({ view, model }, focusId, tab = 'overview', controls) {
+function renderWorkspace({ view, model }, focusId, tab = 'overview', controls, editor) {
   let slot = 0, contract = false;
   const React = {
     createElement(tag, props, ...children) {
@@ -498,7 +502,7 @@ function renderWorkspace({ view, model }, focusId, tab = 'overview', controls) {
       return [value, () => {}];
     },
   };
-  const Panel = load().createPanel({}, React, {}, new Map());
+  const Panel = load().createPanel({}, React, {}, new Map(), null, null, null, editor);
   return Panel({ ...target, status: target, initialKind: view.kind, focusId, t: key => key }).flat(Infinity).join(' ');
 }
 
@@ -641,6 +645,81 @@ test('background refresh preserves an off-page detail as a read-only snapshot', 
   await app.model.detail(app.view.items[0]);
   assert.equal(app.view.pinned, null);
   assert.equal(app.view.detail.id, 'ahead');
+});
+
+test('单项核实重试只重新预览原选择，目录草稿不准直传，新计划仍需单独确认根目录', async () => {
+  const retry = { ...row('GET /retry', 'failed'), uncertainResult: true, canRetryVerified: true, canSync: false };
+  const items = [row('GET /other'), retry];
+  let attempt = 0;
+  const app = setup(items, {
+    changePrepare: ({ selected, action, verifiedRemote, folderChoices }) => {
+      if (++attempt === 2) return { ok: false, code: 'NETWORK' };
+      const ids = selected.map(item => item.id);
+      return { ok: true, plan: { action, verifiedRemote, planId: 'plan' + attempt, total: ids.length, ids,
+        projectId: target.projectId, scopeKey: target.scopeKey, version: 'first', expiresAt: Date.now() + 60000,
+        rootConfirmed: true, rootIds: ids, items: [retry], folderEditor: { paths: ['Retry'],
+          items: [{ id: retry.id, source: folderChoices ? 'manual' : 'root' }] } } };
+    },
+    changeCommit: () => ({ ok: true }),
+  });
+  await app.model.list();
+  app.model.choose([items[0]], true);
+  await app.model.detail(retry);
+  await app.model.submit('sync', undefined, { item: app.view.detail, verifiedRemote: true });
+  const original = app.calls.at(-1);
+  assert.equal(original.folderChoices, undefined);
+  app.model.confirmRoot(app.view.plan, true);
+  const choices = [{ id: retry.id, path: '' }];
+  let edit;
+  const editor = { render(plan, state, setState, apply, disabled, labels) {
+    assert.equal(plan, app.view.plan);
+    assert.ok(labels.has(retry.id));
+    assert.ok(!disabled);
+    edit = apply;
+    return 'folderSelector';
+  } };
+  const preview = controls => renderWorkspace(app, undefined, 'overview', controls, editor);
+  assert.match(preview(), /folderSelector/);
+  edit({ choices });
+  app.model.confirmRoot(app.view.plan, true);
+  assert.equal(app.view.plan.rootConfirmed, false);
+  await app.model.submit('sync', 'plan1');
+  assert.equal(app.calls.at(-1), original);
+  const controls = [];
+  assert.match(preview(controls), /applyFolders/);
+  await controls.at(-1).onClick();
+  assert.match(preview(), /folderInterrupted/);
+  const retryControls = [];
+  preview(retryControls);
+  await retryControls.at(-1).onClick();
+  assert.deepEqual(app.calls.at(-1), { ...original, folderChoices: choices });
+  assert.equal(app.view.plan.planId, 'plan3');
+  assert.equal(app.view.plan.rootConfirmed, false);
+  await app.model.submit('sync', 'plan3');
+  assert.equal(app.calls.at(-1).method, 'changePrepare');
+  app.model.confirmRoot(app.view.plan, true);
+  await app.model.submit('sync', 'plan3');
+  const commit = app.calls.find(call => call.method === 'changeCommit');
+  assert.equal(commit.confirmRoot, true);
+  assert.equal(commit.folderChoices, undefined);
+  assert.equal(commit.planId, 'plan3');
+});
+
+test('工作台拒绝未回显手选目录的预览，不能用默认值代替', async () => {
+  const item = row('GET /sales');
+  const app = setup([item], {
+    changePrepare: () => ({ ok: true, plan: { action: 'sync', planId: 'plan', total: 1, ids: [item.id], items: [item],
+      projectId: target.projectId, scopeKey: target.scopeKey, version: 'first', expiresAt: Date.now() + 60000,
+      folderEditor: { paths: ['A', 'B'], items: [{ id: item.id, source: 'controller', path: 'A' }] } } }),
+  });
+  await app.model.list();
+  app.model.choose([item], true);
+  await app.model.submit('sync');
+  app.model.chooseFolder(app.view.plan, { choices: [{ id: item.id, path: 'B' }] });
+  await app.model.submit('sync', 'plan', { repreview: app.view.plan });
+  assert.equal(app.view.plan, null);
+  assert.equal(app.view.notice, 'planChanged');
+  assert.equal(app.calls.some(call => call.method === 'changeCommit'), false);
 });
 
 test('工作台勾选仅对当前计划有效，单项重试也不可跳过根目录确认', async () => {

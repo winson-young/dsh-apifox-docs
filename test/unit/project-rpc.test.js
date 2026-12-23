@@ -13,17 +13,26 @@ test('发布 RPC 仅允许在预览阶段传递受限的方法选择', async () 
   const rpc = async (method, args) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args },
     signal, { principal: { kind: 'owner' } })).value;
   const choices = ['GET /assets', 'PUT /users'];
-  assert.ok((await rpc('publishPlan', { retry: true, choices })).ok);
+  const folderChoices = [{ id: choices[0], path: '管理/资产', remember: true }];
+  assert.ok((await rpc('publishPlan', { retry: true, choices, folderChoices })).ok);
   for (const invalid of [null, 'GET /assets', [''], [7], ['x'.repeat(4097)], Array(5001).fill('GET /assets')]) {
     assert.equal((await rpc('publishPlan', { choices: invalid })).code, 'INVALID_TARGET');
   }
   const planId = '00000000-0000-0000-0000-000000000000';
   assert.equal((await rpc('publishConfirm', { planId, choices })).code, 'INVALID_TARGET');
+  for (const [method, action] of [['publishConfirm'], ['changeCommit'], ['changePrepare', 'ignore']]) {
+    assert.equal((await rpc(method, { action, planId, revision: planId, folderChoices })).code, 'INVALID_TARGET');
+  }
+  for (const invalid of [null, 1, [null], [...folderChoices, ...folderChoices], [{ id: choices[0], path: 'A//B' }],
+    [{ id: choices[0], path: '', remember: true }], [{ ...folderChoices[0], prefix: '/other' }], [{ ...folderChoices[0], remember: 1 }]]) {
+    assert.equal((await rpc('publishPlan', { folderChoices: invalid })).code, 'INVALID_TARGET');
+  }
   assert.equal((await rpc('publishPlan', { confirmRoot: true })).code, 'INVALID_TARGET');
   assert.equal((await rpc('publishConfirm', { planId, confirmRoot: 'true' })).code, 'INVALID_TARGET');
   assert.equal((await rpc('changeCommit', { planId, revision: planId, confirmRoot: 1 })).code, 'INVALID_TARGET');
   assert.ok((await rpc('publishConfirm', { planId, confirmRoot: true })).ok);
-  assert.deepEqual(requests, [['one', 7, process.cwd(), true, signal, choices], ['one', 7, process.cwd(), planId, signal, true]]);
+  assert.deepEqual(requests, [['one', 7, process.cwd(), true, signal, choices, folderChoices],
+    ['one', 7, process.cwd(), planId, signal, true]]);
 });
 
 test('本地变化 RPC 校验绑定、分页和条目版本，仅转发主会话与真实目录', async () => {

@@ -72,7 +72,7 @@ dsh plugin --profile web add dsh-apifox-docs
 
 1. 核对目标项目、本地目录、Git 分支与写入方式。展开 **分支、模块与目录 ID** 检查 Apifox 目标。默认自动合并，保留已有接口的目录。
 2. 同一路径只上传一个方法。有多个候选时，优先选解析完整的，再按 POST、GET、其他方法字母顺序选择。改选后点 **重新预览**，复核目录。
-3. 如有未匹配的接口，先核对清单。不想放入根目录时，可返回工作台另选接口，或通过同步工具的 `folderId` 指定目录。若核对失败，先检查导出权限和网络，再重新预览。勾选根目录授权会覆盖本次全部未匹配项，不限于筛选结果。
+3. 为新接口点 **选择目录**，按完整路径搜索；**更改整组** 会影响该组所有页，包括筛选隐藏项。修改后点 **应用并重新预览**，不会立即上传。若有根目录项，点 **只看根目录项** 逐一核对，再单独授权。筛选不会缩小授权范围。
 4. 确认范围无误后点 **确认上传**。计划有效期为 5 分钟，过期或目标、内容变化后要重新预览。未发布的初始路径仍留在首发清单。首次成功上传后，新发现的可发布路径进入「待同步」。
 
 **只想首发一条？** 打开 **全部接口**，找到目标路径，在支持同步的接口详情中点 **加入同步选择**。确认预览中只有这一项再上传。
@@ -100,7 +100,7 @@ dsh plugin --profile web add dsh-apifox-docs
 1. 打开 **待同步**，在 **概览与变化** 核对字段。点击路径只查看详情，**默认不勾选**。用 **更多筛选** 可按请求方法等条件缩小范围。
 2. 勾选要发布的接口，或点 **勾选本页安全项**。每条路径只选一个方法，必要时在 **勾选方法** 中改选。
 3. 核对底部的 **跨页已选**，点 **预览同步**。下图只包含创建订单这一项，目标是 `#12790` 的原目录 `商城/订单`。
-4. 核对项目、分支、目录和接口数量。需要调整就点 **返回修改**；无误后在有效期内点 **确认同步**。完成后可在[同步历史](#sync-history)查看逐项结果。
+4. 核对项目、分支、目录和接口数量。新接口可在预览中改选目录；要调整接口清单，点 **返回修改**。无误后在有效期内点 **确认同步**。完成后可在[同步历史](#sync-history)查看逐项结果。
 
 ![预览同步 (1)：修改 POST /api/v2/orders/create，保留原目录，可返回修改或确认同步](docs/images/confirm-zh.png)
 
@@ -161,10 +161,12 @@ dsh plugin --profile web add dsh-apifox-docs
 
 - **路径相同、方法不同** 时，已有任一方法就算该路径已发布，不再要求补发其他方法。插件不会把 GET 的字段当成 POST 的旧值。
 - **远端最后一个方法被删除** 时，本地仍存在的路径会回到「新增」或「待确认」，需要手动勾选。
-- **新接口放在哪？** 指定目标目录 ID 时以它为准；否则先看当前远端清单中同路径的其他方法和仍存在的历史目录，再参考同控制器、最长一致路径前缀，以及与 URL 完整分段相符的已有目录。例如，`/marketing/dealer/list` 等接口都在 `marketing/dealer` 时，新接口 `/marketing/dealer/export` 也会推荐到这里。空目录无法从导出推断。[Apifox 多级目录说明](https://docs.apifox.com/x-apifox-folder)
-- **目录依据冲突** 表示不能安全选定目录。例如同一控制器指向「营销」，同一路径前缀却指向「归档」。预览会标出冲突项，不会自动选一个。只有缺少目录信息时显示“未匹配到目录”。推荐结果改变后须重新预览。
-- **未匹配目录** 时，首发、单项、批量和重试都会暂停，整批不会发送。远端核对失败时，插件不沿用旧推荐。指定目录 ID 时不再发送目录路径；默认合并不会移动远端已有接口。
-- **同步历史** 展示各接口的提交目录及依据（路径、指定 ID、保留原目录或明确选择根目录）。这些是请求参数，不是上传后的远端位置证明。
+- **哪些目录可选？** 首发、单项、批量和重试预览中，只能为可调整的新接口选择本次 Apifox 导出可见的目录（含父级）。空目录无法从导出推断。要指定固定目录，可用同步工具的 `folderId`，此时不再逐项选目录或发送目录路径。默认合并不会移动已有接口。[Apifox 多级目录说明](https://docs.apifox.com/x-apifox-folder)
+- **只改这一次，还是以后也用？** 手选默认只对本次生效。若预览显示 URL 前缀，可选择记住它对应的目录。例如，为 `/marketing/dealer` 记住 `营销/经销商` 后，今后新增的 `/marketing/dealer/export` 会优先推荐这里。同一前缀只能记住一个目录，不能记住根目录。
+- **何时保存？** 只有本次全部上传成功后，才会在本机保存规则，替换同一 Apifox 项目、分支和模块下相同前缀的旧规则。若提示规则保存失败，接口已上传，请勿为保存规则重复上传。
+- **目录是怎么推荐的？** 优先使用按 URL 完整分段匹配的最长已保存前缀。没有匹配的规则时，再参考同路径的其他方法、仍存在的历史目录、同控制器、最长一致路径前缀和与 URL 分段相符的目录。规则指向的目录不再可见或依据冲突时，不自动选目录。导出失败时不会沿用缓存，请检查权限和网络后重新预览。
+- **根目录须另行授权。** 未匹配项和手选根目录的接口都需要确认，否则整批不会发送。重新生成预览后，需重新核对并授权。
+- **同步历史** 展示各接口提交的目录及依据，包括手动选择和已记住的规则。这些是请求参数，不是上传后的远端位置证明。
 
 <a name="sync-history"></a>
 
@@ -191,7 +193,7 @@ dsh plugin --profile web add dsh-apifox-docs
 | `apifox_docs_local_changes` | 查看当前绑定项目的本地变化。`action` 默认 `list`。`detail` 查看指定方法，`dismiss` 将该路径当前版本的所有方法标记为本地已处理，仅在明确要求时使用。两者都需条目的 `id` 和 `version`。 |
 | `apifox_docs_baseline` | `show` 查看统计，`ignore` 或 `unignore` 管理忽略项，`reset` 重置同步基线的观测（不清除独立的本地变化记录），下次完整扫描时重建。 |
 | `apifox_docs_watch` | `status` 查看进度，`check` 请求检查，`stop` 暂停当前会话。 |
-| `apifox_docs_sync` | 每条路径传一个方法的 ID。先用 `dryRun: true` 离线校验。 |
+| `apifox_docs_sync` | 每条路径传一个方法的 ID。`dryRun: true` 离线校验；`previewFolders: true` 联网预览目录。两者都不上传，不能同时使用。 |
 | `apifox_docs_history` | 用 `list`、`detail`、`summarize` 查看当前会话与项目的同步历史。`list` 可传 `offset`（从 0 开始）与 `limit` 直达指定页，或用 `cursor` 继续翻页，两种方式不可混用。`verify` 只核对本地记录，不会重发。 |
 | `apifox_docs_report` | 传 `key` 分段读取本地报告，后续用 `offset` 续读。 |
 
@@ -212,7 +214,19 @@ dsh plugin --profile web add dsh-apifox-docs
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}
 ```
 
-**去掉 `dryRun` 会请求实际上传。** `confirm: true` 只确认上传，不授权写入根目录。收到 `ROOT_CONFIRM_REQUIRED` 时，先核对未匹配项，指定 `folderId` 或修复核对问题后重试。只有用户明确同意本次所有未匹配项使用根目录时，才加 `confirmRoot: true`。`root` 是本地项目路径，不是 Apifox 目录。扫描、预览和同步请使用相同的 `root`；显式指定时沿用该目录的绑定，不改变会话选择。
+**联网预览目录，不上传。** 将 `dryRun: true` 换成 `previewFolders: true`，仍需 `confirm: true`。离线校验不能传 `previewFolders: true` 或 `folderChoices`。
+
+1. 首次预览不传 `folderChoices`。查看 `folderEditor.items` 中可调整的新接口、`folderEditor.paths` 中的可选目录，以及 `rootIds` 和 `conflictIds` 列出的根目录项与冲突项。若 `truncated: true`，先用 `apifox_docs_report` 读取完整报告。完整结果没有 `folderEditor` 时不传手选项。
+2. 再次预览时，用 `folderChoices` 传入所有手选项，未改的行省略。`path` 填可选目录的完整路径，或用空字符串 `""` 明确选择根目录。预览结果中 `source: "manual"` 表示已手选；没有 `path` 时，手选代表根目录，否则表示未匹配。
+3. 仅当该行有 `prefix` 时，才可对非根目录加 `remember: true`。即使与推荐相同，要记住也要传这一行。`previousPath` 是同前缀的旧规则所指向的目录。
+
+```json
+{"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"previewFolders":true,"folderChoices":[{"id":"POST /api/v2/orders/create","path":"商城/订单","remember":true}]}
+```
+
+**实际上传时保留已核对的 `folderChoices`，不传 `dryRun` 和 `previewFolders`。** `confirm: true` 不授权写入根目录。收到 `ROOT_CONFIRM_REQUIRED` 时，先核对清单，改选目录或修复导出问题后再预览。只有用户明确同意本次全部根目录项时，才加 `confirmRoot: true`。`mappingWarning: true` 表示已上传，但未保存规则。
+
+`root` 是本地项目路径，不是 Apifox 目录。扫描、预览和同步请使用相同的 `root`；显式指定时沿用该目录的绑定，不改变会话选择。
 
 **查询临时目标的同步历史。** 若上传时指定了 `folderId`、`schemaFolderId`、`branchId` 或 `moduleId`，请在原会话选中当时的目录、项目和 Git 分支，调用 `apifox_docs_history` 时传入相同的目标参数，例如 `{"action":"list","folderId":20,"branchId":22}`。翻页、查看详情、汇总和核实时都要带上这些参数；省略的字段沿用当前绑定。面板的历史查看和清除只针对当前绑定目标。
 

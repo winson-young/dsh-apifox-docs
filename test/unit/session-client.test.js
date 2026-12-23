@@ -896,15 +896,17 @@ test('重新扫描只展示当前阶段，远端核对优先于旧的排队原�
 });
 
 test('变更工作台接收与会话共用的核对卡片，读屏能区分操作和阶段', async t => {
-  let checkProgress;
+  let checkProgress, editor;
   const panel = await localPanel(t, { autoStatus: () => ready }, 'zh', async () => ({
-    createPanel(...args) { checkProgress = args[5]; },
+    createPanel(...args) { checkProgress = args[5]; editor = args[7]; },
   }));
   const component = find(panel.view(), node => node.type?.name === 'ChangeSection');
   const section = panel.mount(component.props.key, component);
   t.after(section.dispose);
   section.render();
   await setImmediate();
+  assert.equal(typeof editor.render, 'function');
+  assert.equal(typeof editor.valid, 'function');
   const card = checkProgress('comparing', 'verify');
   assert.ok(hasText(card, '核对 Apifox'));
   assert.ok(hasText(card, '正在比对接口定义'));
@@ -1134,6 +1136,193 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   confirm().onClick();
   await setImmediate();
   assert.deepEqual(panel.calls.at(-1), ['publishConfirm', { ...target, planId: 'plan1', confirmRoot: true }]);
+});
+
+test('首发从冲突中选择目录，记住推荐值、校验前缀、再选根后只确认新计划', async t => {
+  const pair = ['GET /shop/a', 'POST /shop/b'];
+  const paths = ['商店', '商店/订单', '用户/订单'];
+  let sequence = 0;
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ folderChoices = [] }) => {
+      const items = pair.map((id, i) => {
+        const choice = folderChoices.find(item => item.id === id);
+        const destination = choice ? { source: 'manual', path: choice.path || undefined, remember: choice.remember }
+          : i ? { source: 'mapping', path: '商店/订单' } : { source: 'root' };
+        return { id, ...destination, prefix: '/shop', previousPath: '商店/订单' };
+      });
+      return { ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, planId: 'p' + ++sequence,
+        choices: [{ path: '/shop/a', options: [pair[0], 'POST /shop/a'], selected: pair[0] }],
+        rootIds: items.filter(item => !item.path).map(item => item.id), rootConfirmed: true,
+        conflictIds: items.filter(item => item.source === 'root').map(item => item.id), folderEditor: { items, paths } } };
+    },
+    publishConfirm: () => ({ ok: true, job: { ...running, phase: 'completed', succeeded: 2, mappingWarning: true } }),
+  }, 'zh');
+  const click = label => button(panel.view(), label).props.onClick();
+  const root = () => field(find(panel.view(), node => node.type === 'footer'), 'input');
+  function remember(id, checked) {
+    const entry = find(panel.view(), node => node.type === 'div' && node.props?.key === id);
+    field(entry, 'input').props.onChange({ target: { checked } });
+  }
+  click('查看并发布');
+  await setImmediate();
+  assert.ok(hasText(panel.view(), '目录依据冲突'));
+  root().props.onChange({ target: { checked: true } });
+  const oldConfirm = button(panel.view(), '确认上传').props.onClick;
+  click('选择目录 · ' + pair[0]);
+  click('用户/订单');
+  remember(pair[0], true);
+  assert.ok(hasText(panel.view(), '将替换原规则：商店/订单'));
+  remember(pair[1], true);
+  assert.ok(hasText(panel.view(), '同一前缀不能记住两个目录：/shop。请统一目录或取消一项记忆。'));
+  assert.ok(button(panel.view(), '应用并重新预览').props.disabled);
+  click('应用并重新预览');
+  oldConfirm();
+  assert.equal(sequence, 1);
+  assert.equal(root(), undefined);
+  assert.equal(button(panel.view(), '确认上传'), undefined);
+  panel.expirePreview();
+  assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
+  assert.ok(button(panel.view(), '应用并重新预览').props.disabled);
+  assert.ok(button(panel.view(), '撤销目录修改'));
+  remember(pair[0], false);
+  click('应用并重新预览');
+  await setImmediate();
+  assert.deepEqual(structuredClone(panel.calls.at(-1)), ['publishPlan', { ...target, retry: false, choices: [pair[0]],
+    folderChoices: [{ id: pair[0], path: '用户/订单' }, { id: pair[1], path: '商店/订单', remember: true }] }]);
+  assert.ok(hasText(panel.view(), '手动选择'));
+  click('选择目录 · ' + pair[0]);
+  click('Apifox 根目录');
+  click('应用并重新预览');
+  await setImmediate();
+  assert.deepEqual(structuredClone(panel.calls.at(-1)[1].folderChoices), [
+    { id: pair[0], path: '' }, { id: pair[1], path: '商店/订单', remember: true },
+  ]);
+  assert.equal(root().props.checked, false);
+  assert.ok(button(panel.view(), '确认上传').props.disabled);
+  root().props.onChange({ target: { checked: true } });
+  click('确认上传');
+  await setImmediate();
+  assert.deepEqual(panel.calls.find(([name]) => name === 'publishConfirm'), ['publishConfirm', { ...target, planId: 'p3', confirmRoot: true }]);
+  assert.ok(hasText(panel.view(), '已上传，但未保存目录规则。下次同步请重新选择，无需重传。'));
+});
+
+test('重试改方法后保留其他目录草稿，规则预览出错可就地纠正且不能确认旧计划', async t => {
+  const options = ['GET /a', 'POST /a'];
+  const id = 'GET /shop/order';
+  const errors = ['INVALID_TARGET', 'STORAGE_ERROR'];
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ choices, folderChoices }) => {
+      if (choices && errors.length) return { ok: false, code: errors.shift() };
+      const selected = choices?.[0] ?? options[0];
+      const items = [{ id: selected, source: 'root' }, { id, source: 'prefix', path: 'A', prefix: '/shop' }];
+      if (folderChoices) Object.assign(items[1], folderChoices[0], { source: 'manual' });
+      return { ok: true, plan: { ...initialPlan, retry: true, targetEndpointFolderId: undefined, planId: choices ? 'new' : 'old',
+        rootIds: [selected], choices: [{ path: '/a', options, selected }], folderEditor: { paths: ['A', 'B', 'C'], items } } };
+    },
+  }, 'zh');
+  const click = label => button(panel.view(), label).props.onClick();
+  const root = () => field(find(panel.view(), node => node.type === 'footer'), 'input');
+  click('预览上传重试');
+  await setImmediate();
+  root().props.onChange({ target: { checked: true } });
+  const stale = button(panel.view(), '确认上传').props.onClick;
+  click('选择目录 · ' + options[0]);
+  click('A');
+  click('选择目录 · ' + id);
+  click('B');
+  field(panel.view(), 'select').props.onChange({ target: { value: options[1] } });
+  for (const path of ['B', 'C']) {
+    assert.equal(button(panel.view(), '选择目录 · ' + options[0]), undefined);
+    click('应用并重新预览');
+    await setImmediate();
+    assert.deepEqual(structuredClone(panel.calls.at(-1)[1]), { ...target, retry: true, choices: [options[1]], folderChoices: [{ id, path }] });
+    assert.equal(button(panel.view(), '确认上传'), undefined);
+    stale();
+    assert.equal(panel.calls.at(-1)[0], 'publishPlan');
+    click('选择目录 · ' + id);
+    click(path === 'B' ? 'C' : 'B');
+  }
+  click('应用并重新预览');
+  await setImmediate();
+  assert.equal(root().props.checked, false);
+  assert.ok(button(panel.view(), '确认上传').props.disabled);
+  assert.ok(button(panel.view(), '选择目录 · ' + options[1]));
+});
+
+test('retry folder search uses complete paths and group edits include hidden pages but not existing methods', async t => {
+  const ids = Array.from({ length: 33 }, (_, index) => 'GET /group/' + index);
+  const paths = [...Array.from({ length: 900 }, (_, i) => 'Group' + i), 'Shop/Orders', 'User/Orders'];
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ folderChoices }) => folderChoices ? { ok: false, code: 'NETWORK' } : { ok: true,
+      plan: { ...initialPlan, targetEndpointFolderId: undefined, retry: true, total: ids.length + 1, rootIds: ids,
+        folders: [{ path: 'User/Orders', methods: [{ id: 'PATCH /existing', source: 'existing' }] }],
+        folderEditor: { items: ids.map(id => ({ id, source: 'root' })), paths } } },
+  });
+  const click = label => button(panel.view(), label).props.onClick();
+  const search = (name, value) => find(panel.view(), node => node.props?.['aria-label'] === name).props.onChange({ target: { value } });
+  click('Preview failed uploads');
+  await setImmediate();
+  assert.equal(button(panel.view(), 'Choose folder · PATCH /existing'), undefined);
+  assert.equal(hasText(panel.view(), ids.at(-1)), false);
+  search('Search methods, endpoints or current folders', '/group/32');
+  click('Change entire group (all 33)');
+  assert.ok(hasText(panel.view(), 'Group changes include other pages and hidden results.'));
+  assert.equal(button(panel.view(), 'Shop/Orders'), undefined);
+  search('Search full folder paths', 'shop/orders');
+  assert.equal(button(panel.view(), 'User/Orders'), undefined);
+  click('Shop/Orders');
+  assert.equal(find(panel.view(), node => node.props?.type === 'checkbox'), undefined);
+  click('Apply and refresh preview');
+  await setImmediate();
+  assert.ok(hasText(panel.view(), 'Preview failed. Your folder edits are kept. Please try again.'));
+  assert.equal(panel.calls.at(-1)[1].retry, true);
+  assert.deepEqual(structuredClone(panel.calls.at(-1)[1].folderChoices), ids.map(id => ({ id, path: 'Shop/Orders' })));
+  click('Discard folder edits');
+  assert.ok(button(panel.view(), 'Confirm upload').props.disabled);
+});
+
+test('目录筛选可单独核对全部根项；跨页同目录保留记忆，换目录提示并按草稿搜索', async t => {
+  const ids = Array.from({ length: 33 }, (_, i) => 'GET /group/' + i);
+  const rootIds = ['GET /none', 'GET /conflict'];
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, total: 35,
+      rootIds, conflictIds: [rootIds[1]], folderEditor: { paths: ['原部门', '业务/订单'], items: [
+        ...rootIds.map(id => ({ id, source: 'root' })),
+        ...ids.map(id => ({ id, path: '原部门', source: 'controller', prefix: '/group' })),
+      ] } } }),
+  }, 'zh');
+  const click = label => button(panel.view(), label).props.onClick();
+  const search = value => find(panel.view(), node => node.props?.['aria-label'] === '搜索方法、接口路径或当前目录')
+    .props.onChange({ target: { value } });
+  const first = () => field(find(panel.view(), node => node.type === 'div' && node.props.key === ids[0]), 'input');
+  click('查看并发布');
+  await setImmediate();
+  search('/group/32');
+  assert.ok(hasText(panel.view(), '当前页显示根目录项 0 / 2，勾选将授权全部 2 项（含其他页和隐藏项）。'));
+  click('只看根目录项（2）');
+  assert.ok(rootIds.every(id => hasText(panel.view(), id)));
+  assert.equal(hasText(panel.view(), ids[0]), false);
+  click('查看全部新接口');
+  first().props.onChange({ target: { checked: true } });
+  search('/group/32');
+  click('更改整组（全部 33 项）');
+  click('原部门');
+  search('/group/0');
+  assert.equal(first().props.checked, true);
+  search('/group/32');
+  click('更改整组（全部 33 项）');
+  click('业务/订单');
+  assert.ok(hasText(panel.view(), '目标目录已变化，已取消 1 项记忆，请重新核对前缀：'));
+  assert.ok(hasText(panel.view(), '/group'));
+  search('业务/订单');
+  assert.equal(first().props.checked, false);
+  assert.ok(hasText(panel.view(), '原分组：原部门'));
+  search('原部门');
+  assert.ok(hasText(panel.view(), ids[0]));
 });
 
 test('首次预览按来源显示目录，冲突项必须明确授权根目录', async t => {

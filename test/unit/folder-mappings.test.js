@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { readMappings, saveMappings } from '../../lib/folder-index/mappings.js';
 import { readIndexedInventory } from '../../lib/folder-index/index.js';
-import { recommendForUpload } from '../../lib/folder-policy.js';
+import { recommendForUpload, resolveDestinations } from '../../lib/folder-policy.js';
+import { persistMappingUpdate } from '../../lib/folder-index/choices.js';
 import { withStore } from '../../lib/sqlite.js';
 
 const target = { projectId: 12, branchId: 3, moduleId: 5, accessToken: 'private-value' };
@@ -56,4 +57,22 @@ test('规则在重新导出后仍优先，已存在的方法保持目录；失�
   assert.deepEqual(readMappings(home, target).mappings, rules);
   withStore(home, true, store => store.put('folder_mappings', store.list('folder_mappings')[0].key, '{'));
   assert.ok((await match()).conflicts.has(id));
+});
+
+test('整组选择只记一次相同前缀，拒绝冲突记忆；旧计划不能跨目标或覆盖新规则', async t => {
+  const home = await temp(t);
+  const ids = ['GET /sales/orders/new', 'POST /sales/orders/add'];
+  const read = () => new Map([['GET /other', '业务/归档']]);
+  saveMappings(home, target, rules);
+  const snapshot = await readIndexedInventory(read, target, home);
+  const choose = paths => resolveDestinations(ids, { ...snapshot, config: target,
+    folderChoices: paths.map((path, i) => ({ id: ids[i], path, remember: true })) });
+  assert.throws(() => choose(['业务', '业务/归档']), { code: 'INVALID_TARGET' });
+  const { mappingUpdate, folderEditor } = choose(['业务', '业务']);
+  assert.ok(folderEditor.items.every(row => row.remember && row.previousPath === '业务/归档'));
+  assert.deepEqual(readMappings(home, target).mappings, rules);
+  assert.equal(persistMappingUpdate(home, { ...target, branchId: 9 }, mappingUpdate), false);
+  assert.equal(persistMappingUpdate(home, target, mappingUpdate), true);
+  assert.deepEqual(readMappings(home, target).mappings, [{ prefix: '/sales/orders', path: '业务' }]);
+  assert.equal(persistMappingUpdate(home, target, mappingUpdate), false);
 });

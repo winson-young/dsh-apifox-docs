@@ -130,6 +130,9 @@ test('unsupported or incomplete rows are isolated even with a valid checksum', a
     { ...operation('missing-destination'), kind: 'sync', items: [{}] },
     { ...operation('conflict'), kind: 'retry', items: [{ destination: { source: 'root', path: 'other' } }] },
     { ...operation('unsafe'), kind: 'sync', items: [{ destination: { source: 'previous', path: 'token=private' } }] },
+    { ...operation('manual-secret'), kind: 'sync', items: [{ destination: { source: 'manual', path: 'token=private' } }] },
+    { ...operation('manual-empty'), kind: 'sync', items: [{ destination: { source: 'manual', path: '' } }] },
+    { ...operation('manual-id'), kind: 'sync', items: [{ destination: { source: 'manual', folderId: 42 } }] },
     { ...operation('extra'), kind: 'first-publish', items: [{ destination: { source: 'fixed', folderId: 42, secret: 'private' } }] }];
   for (const row of rows) await assert.rejects(store.put(row));
   mutate(db => { for (const row of rows) insert(db, row); });

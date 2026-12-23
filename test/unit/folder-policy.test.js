@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createFolderIndex } from '../../lib/folder-index/index.js';
 import { describeDestinations, recommendForUpload, resolveDestinations } from '../../lib/folder-policy.js';
 
 const endpoint = (path, controller) => ({ id: 'GET ' + path, path, controller });
@@ -44,5 +45,40 @@ test('恢复目录保留斜线转义，空层级、控制字符和敏感目录�
   assert.deepEqual(recommend(path).get(added.id), { path, source: 'previous' });
   for (const bad of ['/', ' / ', '业务//子目录', '业务/  ', '业务/\n', '业务/testSensitive', '业务/token=abc']) {
     assert.equal(recommend(bad).size, 0);
+  }
+});
+
+test('目录编辑仅对远端尚无的新方法开放：可选父目录，不能伪造目标、已有方法或固定目录', () => {
+  const inventory = new Map([[existing[0].id, dir]]);
+  const index = createFolderIndex(inventory);
+  const ids = [existing[0].id, added.id];
+  const select = (folderChoices, extra) => resolveDestinations(ids, { inventory, index, config: { projectId: 7 }, folderChoices, ...extra });
+  const choice = { id: added.id, path: 'marketing' };
+  const { folderEditor, folders } = select([choice]);
+  assert.deepEqual(folderEditor.paths, ['marketing', dir]);
+  assert.deepEqual(folderEditor.items, [{ ...choice, source: 'manual', prefix: '/marketing/dealer' }]);
+  assert.deepEqual(folders.get(added.id), { path: 'marketing', source: 'manual' });
+  for (const bad of [{ ...choice, id: existing[0].id }, { ...choice, id: 'GET /not-selected' }, { ...choice, path: 'fake' }]) {
+    assert.throws(() => select([bad]), { code: 'PLAN_CHANGED' });
+  }
+  assert.throws(() => select([choice], { inventory: undefined }), { code: 'PLAN_CHANGED' });
+  assert.throws(() => select([choice], { targetEndpointFolderId: 9 }), { code: 'PLAN_CHANGED' });
+  assert.equal(select([], { targetEndpointFolderId: 9 }).folderEditor, undefined);
+});
+
+test('明确手选根目录撤掉推荐，但不等于根授权；动态父级及单段路径不能扩大记忆范围', () => {
+  const inventory = new Map([['GET /old', dir]]);
+  const ids = [added.id, 'POST /dealer/{id}/new', 'GET /list'];
+  const options = { inventory, index: createFolderIndex(inventory), config: { projectId: 7 },
+    folders: new Map([[added.id, { source: 'controller', path: dir }]]), conflicts: new Set([added.id]) };
+  const result = resolveDestinations(ids, { ...options, folderChoices: [{ id: added.id, path: '' }] });
+  assert.deepEqual(result.rootIds, ids);
+  assert.deepEqual(result.conflictIds, []);
+  assert.deepEqual(result.destinations.get(added.id), { source: 'manual' });
+  assert.equal(result.folders.size, 0);
+  assert.ok(options.folders.has(added.id));
+  for (const { id, prefix } of result.folderEditor.items.slice(1)) {
+    assert.equal(prefix, undefined);
+    assert.throws(() => resolveDestinations(ids, { ...options, folderChoices: [{ id, path: dir, remember: true }] }), { code: 'INVALID_TARGET' });
   }
 });
