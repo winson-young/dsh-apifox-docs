@@ -55,6 +55,8 @@ test('跨页默认选择仅新增与修改，排除八类状态，显式取消�
   assert.equal(list.items.length, 1);
   const { plan } = await prepare();
   assert.deepEqual(plan.items, [{ id: 'GET /added', kind: 'added' }, { id: 'GET /modified', kind: 'modified' }]);
+  assert.equal(plan.remoteCheck, 'unavailable');
+  assert.deepEqual(plan.rootIds, plan.ids);
   assert.deepEqual(plan.summary, { added: 1, modified: 1, unpublished: 0, failed: 0, removed: 0 });
   assert.deepEqual(plan.excluded, { added: 0, modified: 0, removed: 1, unpublished: 1, synced: 1, failed: 1, ignored: 1, uncertain: 1 });
   assert.equal(plan.expiresAt, 300100);
@@ -100,7 +102,8 @@ test('未选项变化使新预览过期，已有确认仅检查原版本和选�
   endpoints.push(route('/other'));
   assert.equal((await prepare()).code, 'PLAN_CHANGED');
   assert.equal((await commit(plan, { expectedVersion: 'other' })).code, 'PLAN_CHANGED');
-  assert.ok((await commit(plan)).ok);
+  assert.ok((await commit(plan, { confirmRoot: true })).ok);
+  assert.equal(launch.mock.calls[0].arguments[2].confirmRoot, true);
   assert.deepEqual(launch.mock.calls[0].arguments[2].endpointIds, ['GET /added', 'GET /modified']);
 });
 
@@ -108,7 +111,7 @@ test('其他会话无法消费计划，同一计划并发确认只启动一次',
   const { prepare, commit, launch } = await fixture(t);
   const { plan } = await prepare();
   assert.equal((await commit(plan, { sessionId: 'b' })).code, 'PLAN_CHANGED');
-  const replies = await Promise.all([commit(plan), commit(plan)]);
+  const replies = await Promise.all([commit(plan, { confirmRoot: true }), commit(plan, { confirmRoot: true })]);
   assert.equal(replies.filter((reply) => reply.ok).length, 1);
   assert.equal(launch.mock.callCount(), 1);
   assert.deepEqual(launch.mock.calls[0].arguments[2].endpointIds, plan.ids);

@@ -57,11 +57,138 @@ test('直接同步按实际目标检查其他方法，预演不读远端', async
   assert.equal(uploads, 0);
 });
 
+test('工具遇到目录确认提示时不通知，用户另行确认后才发送和刷新', async t => {
+  const { registerTools } = await import('../../lib/tools.js');
+  const storageHome = await tempHome(t);
+  const registered = new Map();
+  const afterTool = t.mock.fn();
+  const refreshAfterChange = t.mock.fn();
+  const upload = t.mock.method(globalThis, 'fetch', async () => respond(200, success()));
+  registerTools({ tools: { register: tool => registered.set(tool.name, tool) } }, null, null, null, () => config,
+    { refreshAfterChange }, assert.fail, afterTool, { storageHome, inventoryReader: async () => new Map() });
+  const tool = registered.get('apifox_docs_sync');
+  const args = { root, endpointIds: [listId], confirm: true };
+  assert.equal((await tool.execute(args, execution)).code, 'ROOT_CONFIRM_REQUIRED');
+  for (const call of [upload, afterTool, refreshAfterChange]) assert.equal(call.mock.callCount(), 0);
+  assert.ok((await tool.execute({ ...args, confirmRoot: true }, execution)).ok);
+  for (const call of [upload, afterTool, refreshAfterChange]) assert.equal(call.mock.callCount(), 1);
+});
+
+test('目录未匹配或远端不可用时整次拦截，显式确认才允许新接口放入根目录', async t => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const endpoint = scan.endpoints.find(item => item.id === readId);
+  endpoint.tags = ['不应建目录'];
+  const args = { root, endpointIds: [listId, readId], confirm: true };
+  const inventory = new Map([[listId, null]]);
+  const begin = t.mock.fn(assert.fail);
+  const sent = [];
+  const options = { scan, storageHome, batchSize: 1, fetchImpl: async (_, init) => {
+    sent.push(JSON.parse(JSON.parse(init.body).input));
+    return respond(200, success());
+  } };
+  const check = (overrides, extra) => runSync({ ...args, ...overrides }, config, execution, {
+    ...options, ...extra, sessionId: 'tool', history: { begin },
+  });
+  for (const confirmRoot of [undefined, false, 1, 'true']) {
+    const result = await check({ confirmRoot }, { inventory });
+    assert.equal(result.code, 'ROOT_CONFIRM_REQUIRED');
+    assert.equal(result.remoteCheck, 'checked');
+    assert.equal(result.rootCount, 1);
+    assert.deepEqual(result.rootIds, [readId]);
+    assert.match(result.message, /folderId.*confirmRoot/);
+  }
+  const copied = new Map([[readId, { source: 'prefix', path: '不可复用' }]]);
+  for (const extra of [{}, { folders: copied }, { inventory: {}, folders: copied },
+    { inventoryReader: async () => { throw Error(config.accessToken); } }]) {
+    const result = await check({}, extra);
+    assert.equal(result.code, 'ROOT_CONFIRM_REQUIRED');
+    assert.equal(result.remoteCheck, 'unavailable');
+    assert.deepEqual(result.rootIds, args.endpointIds);
+    assert.doesNotMatch(JSON.stringify(result), /sync-token/);
+  }
+  const create = await check({ overwriteBehavior: 'CREATE_NEW' }, { inventory });
+  assert.deepEqual(create.rootIds, args.endpointIds);
+  assert.equal(begin.mock.callCount(), 0);
+  assert.deepEqual(sent, []);
+  assert.equal((await baselineOf(storageHome)).baseline, null);
+  const approved = await runSync({ ...args, confirmRoot: true }, config, execution, options);
+  assert.ok(approved.ok);
+  assert.equal(approved.remoteCheck, 'unavailable');
+  const operation = sent[1].paths[endpoint.path].get;
+  assert.equal(operation['x-apifox-folder'], undefined);
+  assert.equal(operation.tags, undefined);
+  assert.deepEqual(endpoint.tags, ['不应建目录']);
+});
+
+test('直接工具按完整扫描推荐、恢复上次目录，已有接口缺目录仍保留原位', async t => {
+  const { createHistory } = await import('../../lib/history/service.js');
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const source = { ...route('/archive/reference'), controller: 'Assets' };
+  const added = { ...route('/new'), controller: 'Assets' };
+  const existing = route('/existing');
+  scan.endpoints = [source, added, existing];
+  const sessionId = 'tool';
+  const history = createHistory({ storageHome });
+  const inventory = new Map([[source.id, '资产/档案'], [existing.id, null]]);
+  const sent = [];
+  const options = { scan, storageHome, sessionId, history, inventoryReader: async () => inventory,
+    fetchImpl: async (_, init) => {
+      sent.push(JSON.parse(JSON.parse(init.body).input).paths);
+      return respond(200, success(2));
+    } };
+  const args = { root, endpointIds: [added.id, existing.id], confirm: true };
+  for (const from of ['controller', 'previous']) {
+    const result = await runSync(args, config, execution, options);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.equal(result.remoteCheck, 'checked');
+    assert.equal(sent.at(-1)[added.path].get['x-apifox-folder'], '资产/档案');
+    assert.equal(sent.at(-1)[existing.path].get['x-apifox-folder'], undefined);
+    const { identity, baseline } = await baselineOf(storageHome);
+    assert.equal(baseline.confirmations[added.id].folderPath, '资产/档案');
+    const detail = await history.query('historyDetail', { sessionId, operationId: result.operationId }, identity);
+    assert.deepEqual(detail.operation.items.map(item => item.destination), [
+      { source: from, path: '资产/档案' }, { source: 'existing' },
+    ]);
+    inventory.delete(source.id);
+  }
+});
+
+test('指定目录 ID 时不带路径或标签，即使传入工作台推荐也不污染基线', async t => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const item = scan.endpoints.find(endpoint => endpoint.id === readId);
+  item.tags = ['标签'];
+  const folders = new Map([[readId, { source: 'prefix', path: '推荐/目录' }]]);
+  const inventory = new Map([[listId, '推荐/目录']]);
+  const args = { root, endpointIds: [readId], confirm: true };
+  const sent = [];
+  const options = { storageHome, scan, inventory, folders, fetchImpl: async (_, init) => {
+    sent.push(JSON.parse(init.body));
+    return respond(200, success());
+  } };
+  const blocked = await runSync(args, config, execution, { ...options, folders: new Map() });
+  assert.equal(blocked.code, 'ROOT_CONFIRM_REQUIRED');
+  for (const folderId of [undefined, 34]) {
+    const fixed = { ...config, targetEndpointFolderId: 12 };
+    assert.ok((await runSync({ ...args, folderId }, fixed, execution, options)).ok);
+    const payload = sent.at(-1);
+    assert.equal(payload.options.targetEndpointFolderId, folderId ?? 12);
+    const operation = JSON.parse(payload.input).paths[item.path].get;
+    assert.equal(operation['x-apifox-folder'], undefined);
+    assert.equal(operation.tags, undefined);
+    const identity = await resolveBaselineIdentity(scan.projectRoot, { ...fixed, targetEndpointFolderId: folderId ?? 12 });
+    const { baseline } = await readBaseline(identity, { storageHome });
+    assert.equal(baseline.confirmations[readId].folderPath, undefined);
+  }
+});
+
 test('部分响应首发只留描述，更新完整沿用同方法远端响应，确认仅保存本地覆盖证据', async t => {
   const { readInventory } = await import('../../lib/changes/inventory.js');
   const storageHome = await tempHome(t);
   const path = '/v2/fleet/metadata';
-  const args = { root, endpointIds: ['POST ' + path], confirm: true };
+  const args = { root, endpointIds: ['POST ' + path], confirm: true, confirmRoot: true };
   const doc = { openapi: '3.0.3', info: { title: 'test', version: '1' }, paths: {} };
   const sent = [];
   const read = t.mock.method(globalThis, 'fetch', async () => Response.json(doc));
@@ -75,9 +202,10 @@ test('部分响应首发只留描述，更新完整沿用同方法远端响应�
   assert.ok((await runSync(args, config, execution, options)).ok);
   assert.deepEqual(sent[0].responses, { default: { description: '默认响应' } });
   const responses = { 200: { description: 'remote-only', content: { 'application/json': { schema: { type: 'string' }, example: 'private-remote-value' } } }, 404: { description: 'not found' } };
-  doc.paths[path] = { post: { responses } };
-  const result = await runSync({ ...args, overwriteBehavior: 'OVERWRITE_EXISTING' }, config, execution, options);
+  doc.paths[path] = { post: { responses, 'x-apifox-folder': '车队' } };
+  const result = await runSync({ ...args, confirmRoot: false, overwriteBehavior: 'OVERWRITE_EXISTING' }, config, execution, options);
   assert.equal(result.ok, true);
+  assert.equal(sent[1]['x-apifox-folder'], '车队');
   assert.deepEqual(sent[1].responses, responses);
   const { baseline } = await baselineOf(storageHome);
   assert.notEqual(baseline.confirmations[args.endpointIds[0]].completeness.responses, 'complete');
@@ -152,7 +280,7 @@ test('成功上传后把所选接口标记为已同步', async (t) => {
   assert.ok(initial.baseline.counts.unpublished > 2);
   const calls = [];
   const result = await runSync(
-    { root, endpointIds: [readId, listId], confirm: true },
+    { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true },
     config, execution,
     {
       storageHome: home,
@@ -195,7 +323,7 @@ test('首次只上传部分接口，首发前新建的未选项仍待首次发�
   const scan = await runScan({ root }, config, execution, { withBaselineCoverage: true });
   const before = route('/before');
   scan.endpoints.push(before);
-  const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
+  const result = await runSync({ root, endpointIds: [readId], confirm: true, confirmRoot: true }, config, execution, {
     storageHome, scan, fetchImpl: async () => respond(200, success()),
   });
   assert.equal(result.counts.synced, 1);
@@ -236,7 +364,7 @@ test('51 个接口的等价路径模板无论同批或跨批，都在读写远�
     sent.push(count);
     return respond(200, success(count));
   };
-  const sync = (endpoints, dryRun) => runSync({ root, endpointIds: endpoints.map(e => e.id), confirm: true, dryRun },
+  const sync = (endpoints, dryRun) => runSync({ root, endpointIds: endpoints.map(e => e.id), confirm: true, confirmRoot: true, dryRun },
     config, execution, { storageHome, scan, inventoryReader, fetchImpl });
   for (const endpoints of [[first, conflict, ...others], [first, ...others, conflict]]) {
     const dry = await sync(endpoints, true);
@@ -274,7 +402,7 @@ test('直接同步拒绝另一方法，保留已确认方法的契约更新', as
   const storageHome = await tempHome(t);
   const scan = await multiMethodScan();
   const fetchImpl = t.mock.fn(async () => respond(200, success()));
-  const send = (endpointIds) => runSync({ root, endpointIds, confirm: true }, config, execution, {
+  const send = (endpointIds) => runSync({ root, endpointIds, confirm: true, confirmRoot: true }, config, execution, {
     storageHome, scan, fetchImpl, batchSize: 1,
   });
   assert.ok((await send([listId])).ok);
@@ -302,7 +430,7 @@ test('远端观察到其他方法时拦截直接上传，远端已确认缺失�
     return save(baseline);
   });
   const fetchImpl = t.mock.fn(async () => respond(200, success()));
-  const send = () => runSync({ root, endpointIds: [listId], confirm: true }, config, execution, { storageHome, scan, fetchImpl });
+  const send = () => runSync({ root, endpointIds: [listId], confirm: true, confirmRoot: true }, config, execution, { storageHome, scan, fetchImpl });
   await observe(false);
   assert.equal((await send()).code, 'PLAN_CHANGED');
   assert.equal(fetchImpl.mock.callCount(), 0);
@@ -316,7 +444,7 @@ test('同路径另一方法的未知结果不能通过单项核实绕过', async
   const storageHome = await tempHome(t);
   const scan = await multiMethodScan();
   const fetchImpl = t.mock.fn(async () => { throw new Error('timeout'); });
-  await runSync({ root, endpointIds: [listId], confirm: true }, config, execution, { storageHome, fetchImpl });
+  await runSync({ root, endpointIds: [listId], confirm: true, confirmRoot: true }, config, execution, { storageHome, fetchImpl });
   const { baseline: expectedBaseline } = await baselineOf(storageHome);
   const args = { root, endpointIds: ['POST /v2/assets'], confirm: true };
   for (const options of [{}, { expectedBaseline, verifiedRemote: true }]) {
@@ -333,7 +461,7 @@ test('发送前重查兄弟方法的确认，首批之后也不能创建第二�
   await runDiff({ root }, baselineConfig, execution, { storageHome });
   const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
   const fetchImpl = t.mock.fn(async () => respond(200, success()));
-  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true, confirmRoot: true }, config, execution, {
     storageHome, identity, expectedBaseline, fetchImpl, batchSize: 1,
     beforeBatch: ({ index }) => index === 2 && withBaseline(identity, { storageHome }, ({ baseline, save }) => {
       const id = 'POST /v2/assets';
@@ -365,7 +493,7 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   let call = 0;
   const result = await runSync(
-    { root, endpointIds: [readId, listId], confirm: true },
+    { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true },
     config, execution,
     {
       storageHome: home,
@@ -396,7 +524,7 @@ test('部分失败记录尝试且不谎报成功', async (t) => {
 test('未收到完整成功计数的响应不会误确认已同步', async (t) => {
   const home = await tempHome(t);
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
-  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true, confirmRoot: true }, config, execution, {
     storageHome: home, fetchImpl: async () => respond(200, success(1)),
   });
   assert.equal(result.ok, false);
@@ -413,7 +541,7 @@ test('认证失败立即停止后续批次', async (t) => {
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   let calls = 0;
   const result = await runSync(
-    { root, endpointIds: [readId, listId], confirm: true },
+    { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true },
     config, execution,
     {
       storageHome: home,
@@ -433,7 +561,7 @@ test('5xx 不重发且停止发送下一批', async (t) => {
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   let calls = 0;
   const result = await runSync(
-    { root, endpointIds: [readId, listId], confirm: true },
+    { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true },
     config, execution,
     {
       storageHome: home,
@@ -456,7 +584,7 @@ test('5xx 不重发且停止发送下一批', async (t) => {
 test('尚未初始化时单独保存确认账本', async (t) => {
   const home = await tempHome(t);
   const result = await runSync(
-    { root, endpointIds: [readId], confirm: true },
+    { root, endpointIds: [readId], confirm: true, confirmRoot: true },
     config, execution,
     { storageHome: home, fetchImpl: async () => respond(200, success(1)) },
   );
@@ -471,7 +599,7 @@ test('错误过多时导出完整报告并裁剪输出', async (t) => {
   await runDiff({ root }, baselineConfig, execution, { storageHome: home });
   const errors = Array.from({ length: 50 }, (_, index) => ({ code: 'FIELD_ERROR', message: '第 ' + index + ' 个字段：' + '长'.repeat(200) }));
   const result = await runSync(
-    { root, endpointIds: [readId], confirm: true },
+    { root, endpointIds: [readId], confirm: true, confirmRoot: true },
     config, execution,
     {
       storageHome: home,
@@ -493,6 +621,7 @@ test('指定目标上传只记录到实际分支、模块与目录', async (t) =
   const result = await runSync({ root, endpointIds: [readId], confirm: true, branchId: 23, moduleId: 9,
     folderId: 12, schemaFolderId: 14 }, config, execution, { storageHome, fetchImpl: async () => respond(200, success()) });
   assert.equal(result.ok, true);
+  assert.equal(result.remoteCheck, 'unavailable');
   assert.equal((await baselineOf(storageHome)).baseline, null);
   const identity = await resolveBaselineIdentity(join(workspace, root), { projectId: config.projectId, ...target });
   assert.ok((await readBaseline(identity, { storageHome })).baseline.confirmations[readId]);
@@ -509,7 +638,7 @@ test('同一计划分批发送时冻结版本，保留旧观测基准，阻止�
   const documents = [];
   const opts = { storageHome, identity, scan, expectedBaseline, batchSize: 1 };
   const batches = [];
-  const args = { root, endpointIds: [readId, listId], confirm: true };
+  const args = { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true };
   const result = await runSync(args, config, execution, { ...opts,
     beforeBatch: async ({ index }) => {
       if (index === 1) {
@@ -541,7 +670,7 @@ test('发送前锁内校验能识别刚刚忽略的接口', async (t) => {
   await runDiff({ root }, baselineConfig, execution, { storageHome });
   const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
   let calls = 0;
-  const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
+  const result = await runSync({ root, endpointIds: [readId], confirm: true, confirmRoot: true }, config, execution, {
     storageHome, identity, expectedBaseline,
     beforeBatch: () => withBaseline(identity, { storageHome }, ({ baseline, save }) => {
       baseline.ignores[readId] = { fingerprint: baseline.endpoints[readId].fingerprint, ignoredAt: baseline.createdAt };
@@ -558,7 +687,7 @@ test('后一批记录变化导致整组选项在第一次发送前失效', async
   await runDiff({ root }, baselineConfig, execution, { storageHome });
   const { identity, baseline: expectedBaseline } = await baselineOf(storageHome);
   const fetchImpl = t.mock.fn();
-  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true, confirmRoot: true }, config, execution, {
     storageHome, identity, expectedBaseline, batchSize: 1, fetchImpl,
     beforeBatch: () => withBaseline(identity, { storageHome }, ({ baseline, save }) => {
       baseline.ignores[listId] = { fingerprint: baseline.endpoints[listId].fingerprint, ignoredAt: baseline.createdAt };
@@ -573,7 +702,7 @@ test('后一批记录变化导致整组选项在第一次发送前失效', async
 
 test('超时后直接工具和混合选择都无法重发，单项核实也要匹配服务端账本', async (t) => {
   const storageHome = await tempHome(t);
-  const args = { root, endpointIds: [listId], confirm: true };
+  const args = { root, endpointIds: [listId], confirm: true, confirmRoot: true };
   const timeout = t.mock.fn(async () => { throw new Error('timeout'); });
   const result = await runSync(args, config, execution, { storageHome, fetchImpl: timeout });
   assert.equal(result.code, 'UNCONFIRMED_BATCH');
@@ -582,6 +711,8 @@ test('超时后直接工具和混合选择都无法重发，单项核实也要�
   const fetchImpl = t.mock.fn(async () => respond(200, success()));
   const direct = await runSync({ ...args, verifiedRemote: true }, config, execution, { storageHome, fetchImpl });
   assert.equal(direct.code, 'UNCONFIRMED_BATCH');
+  const unapproved = await runSync({ ...args, confirmRoot: false }, config, execution, { storageHome, fetchImpl });
+  assert.equal(unapproved.code, 'UNCONFIRMED_BATCH');
   const options = { storageHome, expectedBaseline, fetchImpl, verifiedRemote: true, batchSize: 1 };
   const batch = await runSync({ ...args, endpointIds: [readId, listId] }, config, execution, options);
   assert.deepEqual(batch.conflicts, [listId]);
@@ -600,7 +731,7 @@ test('第二批网络中断并取消后，保留第一批确认与第二批未�
   const storageHome = await tempHome(t);
   const controller = new AbortController();
   let calls = 0;
-  await assert.rejects(runSync({ root, endpointIds: [readId, listId], confirm: true }, config,
+  await assert.rejects(runSync({ root, endpointIds: [readId, listId], confirm: true, confirmRoot: true }, config,
     { ...execution, signal: controller.signal }, {
       storageHome, batchSize: 1, fetchImpl: async () => {
         if (++calls === 1) return respond(200, success());
@@ -622,7 +753,7 @@ for (const mode of ['换绑', '结算提交前换绑', '普通取消']) {
     const session = new AbortController();
     const onBatch = t.mock.fn();
     let sent = 0;
-    const args = { root, endpointIds: [readId, listId], confirm: true };
+    const args = { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true };
     await assert.rejects(runSync(args, config, { ...execution, signal: session.signal }, {
       storageHome, batchSize: 1, bindingSignal: binding.signal, onBatch,
       checkBinding() {
@@ -655,7 +786,7 @@ test('第二批迟到的失败不覆盖未确认状态，也不撤销换绑前�
   const binding = new AbortController();
   const onBatch = t.mock.fn();
   let sent = 0;
-  const args = { root, endpointIds: [readId, listId], confirm: true };
+  const args = { root, endpointIds: [readId, listId], confirm: true, confirmRoot: true };
   await assert.rejects(runSync(args, config, execution, {
     storageHome, batchSize: 1, bindingSignal: binding.signal, onBatch,
     async fetchImpl() {
@@ -679,7 +810,7 @@ test('响应含错误计数或错误结构时拒绝确认', async (t) => {
     { counters: { endpointUpdated: 1 }, errors: {} },
   ]) {
     const storageHome = await tempHome(t);
-    const result = await runSync({ root, endpointIds: [readId], confirm: true }, config, execution, {
+    const result = await runSync({ root, endpointIds: [readId], confirm: true, confirmRoot: true }, config, execution, {
       storageHome, fetchImpl: async () => respond(200, { data }),
     });
     assert.equal(result.code, 'UNCONFIRMED_BATCH');
@@ -701,7 +832,7 @@ test('冻结目标与实际导入参数不一致时，拒绝跨目标上传', as
 test('批次开始前校验失败会停止后续发送，已成功的批次保留', async (t) => {
   const storageHome = await tempHome(t);
   let calls = 0;
-  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true }, config, execution, {
+  const result = await runSync({ root, endpointIds: [readId, listId], confirm: true, confirmRoot: true }, config, execution, {
     storageHome, batchSize: 1, fetchImpl: async () => { calls++; return respond(200, success()); },
     beforeBatch: async ({ index }) => { if (index === 2) throw new Error('绑定已变化'); },
   });
@@ -724,7 +855,7 @@ test('工具同步按实际批次写历史，预演无记录，断线后只核�
     if (++calls > 1) throw new Error('offline');
     return respond(200, success());
   } };
-  const args = { root, endpointIds: [listId, readId], confirm: true };
+  const args = { root, endpointIds: [listId, readId], confirm: true, confirmRoot: true };
   await runSync({ ...args, dryRun: true }, config, execution, options);
   const result = await runSync(args, config, execution, options);
   const { identity, baseline } = await baselineOf(storageHome);

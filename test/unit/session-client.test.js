@@ -61,7 +61,7 @@ function setup(responses, browser = {}, language = 'en', loadChanges) {
   api.recommend ??= async ({ candidateId }) => ({ ok: true, candidateId, candidates: [], ambiguity: false });
   let registration, counter;
   let dictionaries;
-  const t = (key, params) => dictionaries[language][key].replace('{count}', params?.count);
+  const t = (key, params) => dictionaries[language][key].replace(/\{(\w+)\}/g, (_, name) => params?.[name]);
   registerSessionPicker({
     sidebarRightTabs: { register() {} },
     sidebarRight: { mounted: { getSnapshot: () => 'session-local' }, enterFullscreen() {},
@@ -442,10 +442,13 @@ test('the session-scoped slot routes reads and writes to its own sessionId', asy
 });
 
 async function localPanel(t, responses, language, loadChanges, navigation) {
-  let timer, observe, visibility;
+  let timer, expiry, observe, visibility;
   const browser = {
-    setTimeout(fn, delay) { timer = { fn, delay }; return timer; },
-    clearTimeout(id) { if (id === timer) timer = undefined; },
+    setTimeout(fn, delay) {
+      if (delay > 10000) return expiry = { fn, delay };
+      return timer = { fn, delay };
+    },
+    clearTimeout(id) { if (id === timer) timer = undefined; if (id === expiry) expiry = undefined; },
     IntersectionObserver: class {
       constructor(callback) { observe = (isIntersecting) => callback([{ isIntersecting }]); }
       observe() { observe(true); }
@@ -470,6 +473,7 @@ async function localPanel(t, responses, language, loadChanges, navigation) {
     local.dispose();
     picker.dispose();
     assert.equal(timer, undefined);
+    assert.equal(expiry, undefined);
     assert.equal(observe, undefined);
     assert.equal(visibility, undefined);
   });
@@ -487,6 +491,7 @@ async function localPanel(t, responses, language, loadChanges, navigation) {
     },
     calls, mount, view: local.render, picker: picker.render, delay: () => timer?.delay,
     async tick() { timer.fn(); await setImmediate(); },
+    expirePreview() { expiry.fn(); },
     async intersect(active) { observe(active); await setImmediate(); },
     async hide(hidden) { browser.document.hidden = hidden; visibility(); await setImmediate(); },
   };
@@ -715,7 +720,7 @@ const ready = { phase: 'watching', projectId: 11, root: 'api', canRetryUpload: t
   total: 9, pending: 6, changed: 4, actionable: 6, safe: 2, unpublished: 2, synced: 1,
   sync: 3, issues: 2, catalog: 8,
   added: 1, modified: 1, removed: 1, ignored: 1, failed: 1, uncertain: 1 } };
-const initialPlan = { planId: 'plan1', projectId: 11, projectName: 'Alpha', root: 'api', branch: 'main',
+const initialPlan = { planId: 'plan1', expiresAt: Date.now() + 300000, projectId: 11, projectName: 'Alpha', root: 'api', branch: 'main',
   branchId: 15, moduleId: 19, targetEndpointFolderId: 21, targetSchemaFolderId: 45, overwriteBehavior: 'OVERWRITE_EXISTING',
   retry: false, choices: [], total: 2, excluded: { unpublished: 0, added: 1, modified: 1, removed: 1, synced: 1, ignored: 1, failed: 1, uncertain: 1 } };
 const running = { jobId: 'job1', phase: 'running', succeeded: 1, failed: 0, total: 2, failures: [] };
@@ -1090,7 +1095,10 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, remoteCheck }),
     publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, remoteCheck: 'unavailable',
-      folders: [{ path: '商店/订单', count: 2 }], total: 3, partialExcluded: 2, partialCount: 0 } }),
+      rootIds: ['GET /new'], rootConfirmed: true,
+      folders: [{ path: '商店/订单', methods: [{ id: 'GET /shop', source: 'existing' }, { id: 'POST /shop/one', source: 'controller' }] }],
+      total: 3, partialExcluded: 2, partialCount: 0 } }),
+    publishConfirm: () => ({ ok: true, job: running }),
   }, 'zh');
   const warning = '未能核对 Apifox 远端接口，当前显示本地结果。';
   assert.ok(hasText(panel.view(), warning));
@@ -1100,16 +1108,82 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   button(panel.view(), '查看并发布').props.onClick();
   await setImmediate();
   const preview = panel.view();
-  assert.ok(hasText(preview, warning));
+  assert.ok(hasText(preview, '未能核对 Apifox 远端目录。下列未匹配的接口可能已存在，请先在 Apifox 核对。'));
   assert.ok(hasText(preview, '未能核对远端，已跳过 2 个解析不完整的接口。'));
   assert.equal(hasText(preview, '其中 0 个方法未能完整解析。'), false);
   assert.ok(hasText(preview, '商店/订单'));
   assert.ok(hasText(preview, '2 个方法'));
+  assert.ok(hasText(preview, '同一控制器'));
+  assert.ok(hasText(preview, 'POST /shop/one'));
+  assert.ok(hasText(preview, '确认有效期至'));
   assert.ok(hasText(preview, '将上传 3 个方法'));
-  assert.ok(hasText(preview, '按现有导入规则分配目录'));
-  assert.ok(hasText(preview, '1 个方法'));
-  assert.ok(button(preview, '确认上传'));
+  assert.ok(hasText(preview, 'GET /new'));
+  assert.ok(hasText(preview, '本次允许将这 1 个未匹配的方法放入 Apifox 根目录'));
+  const check = () => field(panel.view(), 'input').props;
+  const confirm = () => button(panel.view(), '确认上传').props;
+  assert.equal(check().checked, false);
+  assert.equal(confirm().disabled, true);
+  confirm().onClick();
+  check().onChange({ target: { checked: true } });
+  const stale = confirm().onClick;
+  check().onChange({ target: { checked: false } });
+  stale();
   assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
+  check().onChange({ target: { checked: true } });
+  assert.equal(confirm().disabled, false);
+  confirm().onClick();
+  await setImmediate();
+  assert.deepEqual(panel.calls.at(-1), ['publishConfirm', { ...target, planId: 'plan1', confirmRoot: true }]);
+});
+
+test('首发预览到期撤销根目录授权，即使复用原方法重新预览也不保留勾选', async t => {
+  let attempt = 0;
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, planId: 'plan' + ++attempt, targetEndpointFolderId: undefined,
+      total: 1, rootIds: ['GET /new'] } }),
+  }, 'zh');
+  button(panel.view(), '查看并发布').props.onClick();
+  await setImmediate();
+  field(panel.view(), 'input').props.onChange({ target: { checked: true } });
+  const previous = button(panel.view(), '确认上传').props;
+  assert.equal(previous.disabled, false);
+  panel.expirePreview();
+  previous.onClick();
+  assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
+  button(panel.view(), '重新预览').props.onClick();
+  await setImmediate();
+  assert.equal(field(panel.view(), 'input').props.checked, false);
+  assert.equal(button(panel.view(), '确认上传').props.disabled, true);
+  assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
+});
+
+test('全局重试可分页查看所有未匹配项，筛选不缩小确认范围，服务端拒绝后不自动重发', async (t) => {
+  const rootIds = Array.from({ length: 21 }, (_, index) => 'POST /shop/' + index);
+  const panel = await localPanel(t, {
+    autoStatus: () => ({ ...ready, job: { ...running, phase: 'partial', failed: 22 } }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, retry: true, total: 22, targetEndpointFolderId: undefined, rootIds, keptCount: 1 } }),
+    publishConfirm: () => ({ ok: false, code: 'ROOT_CONFIRM_REQUIRED' }),
+  });
+  button(panel.view(), 'Preview failed uploads').props.onClick();
+  await setImmediate();
+  assert.ok(hasText(panel.view(), 'Keep existing folders'));
+  assert.equal(hasText(panel.view(), rootIds.at(-1)), false);
+  const pager = find(panel.view(), node => node.type?.name === 'Pager');
+  button(pager.type(pager.props), 'Next').props.onClick();
+  assert.ok(hasText(panel.view(), rootIds.at(-1)));
+  field(panel.view(), 'input').props.onChange({ target: { value: '/shop/0' } });
+  assert.ok(hasText(panel.view(), rootIds[0]));
+  assert.ok(hasText(panel.view(), 'Use the Apifox root folder for all 21 unmatched operations this time'));
+  assert.ok(hasText(panel.view(), 'Matches: 1 / 21. Approval covers all 21 operations.'));
+  const check = find(panel.view(), node => node.props?.type === 'checkbox').props;
+  assert.equal(check.checked, false);
+  assert.equal(button(panel.view(), 'Confirm upload').props.disabled, true);
+  check.onChange({ target: { checked: true } });
+  button(panel.view(), 'Confirm upload').props.onClick();
+  await setImmediate();
+  assert.ok(hasText(panel.view(), 'Root folder not confirmed. Nothing was uploaded. Preview again and review the unmatched endpoints.'));
+  assert.deepEqual(panel.calls.filter(([key]) => key === 'publishConfirm'), [['publishConfirm', { ...target, planId: 'plan1', confirmRoot: true }]]);
 });
 
 test('上千条待选路径按页展示，搜索和翻页只影响可见行，确认包含完整草稿', async (t) => {
@@ -1209,12 +1283,39 @@ test('重新生成预览时保留方法草稿和弹窗，禁止重复请求或�
   assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
 });
 
+test('切换方法并重新预览即撤销旧计划的根目录授权', async (t) => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: ({ choices }) => ({ ok: true, plan: { ...initialPlan, planId: choices ? 'new' : 'old', targetEndpointFolderId: undefined,
+      rootIds: [choices?.[0] ?? 'POST /item'], total: 1,
+      choices: [{ path: '/item', selected: choices?.[0] ?? 'POST /item', options: ['GET /item', 'POST /item'] }] } }),
+  }, 'zh');
+  button(panel.view(), '查看并发布').props.onClick();
+  await setImmediate();
+  const checkbox = () => find(panel.view(), node => node.props?.type === 'checkbox')?.props;
+  const previous = checkbox();
+  previous.onChange({ target: { checked: true } });
+  const confirm = button(panel.view(), '确认上传').props;
+  assert.equal(confirm.disabled, false);
+  field(panel.view(), 'select').props.onChange({ target: { value: 'GET /item' } });
+  assert.equal(checkbox(), undefined);
+  button(panel.view(), '重新预览').props.onClick();
+  await setImmediate();
+  previous.onChange({ target: { checked: true } });
+  confirm.onClick();
+  assert.equal(checkbox().checked, false);
+  assert.equal(button(panel.view(), '确认上传').props.disabled, true);
+  assert.ok(hasText(panel.view(), 'GET /item'));
+  assert.equal(panel.calls.some(([name]) => name === 'publishConfirm'), false);
+});
+
 test('首次上传可一次修改多条路径，仅允许确认重新预览的方法和目录', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ready,
     publishPlan: ({ choices }) => ({ ok: true, plan: { ...initialPlan, planId: choices ? 'plan2' : 'plan1',
       partialCount: choices ? 0 : 1,
-      targetEndpointFolderId: undefined, folders: [{ path: choices ? '新目录' : '旧目录', count: 2 }],
+      targetEndpointFolderId: undefined, folders: [{ path: choices ? '新目录' : '旧目录',
+        methods: ['/assets', '/users'].map((path, i) => ({ id: choices?.[i] ?? 'POST ' + path, source: 'prefix' })) }],
       choices: ['/assets', '/users'].map((path, index) => ({ path, selected: choices?.[index] ?? 'POST ' + path,
         options: ['GET ' + path, 'POST ' + path] })),
     } }),
@@ -1347,7 +1448,7 @@ test('待核实上传不同时计入失败，也不提示网络故障', async t 
 test('previews destination without publishing, consumes confirmation once and permits cancellation', async (t) => {
   const panel = await localPanel(t, {
     autoStatus: () => ready,
-    publishPlan: () => ({ ok: true, plan: { ...initialPlan, folders: [{ path: '不应显示', count: 1 }] } }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, folders: [{ path: '不应显示', methods: [{ id: 'GET /x', source: 'prefix' }] }] } }),
     publishConfirm: () => ({ ok: true, job: running }),
     publishCancel: () => ({ ok: true, job: { ...running, phase: 'cancelled' } }),
   }, 'zh');
@@ -1361,7 +1462,8 @@ test('previews destination without publishing, consumes confirmation once and pe
   }
   assert.equal(hasText(preview, '未发布'), false);
   assert.equal(hasText(preview, '不应显示'), false);
-  assert.equal(hasText(preview, '按现有导入规则分配目录'), false);
+  assert.ok(hasText(preview, '指定目录仅用于新接口，已有接口保留原目录。'));
+  assert.equal(find(panel.view(), node => node.props?.type === 'checkbox'), undefined);
   assert.equal(metric(preview, 'uploadTotal'), 2);
   assert.deepEqual(panel.calls.slice(2), [['publishPlan', { ...target, retry: false }], ['autoStatus', { sessionId: target.sessionId }]]);
   const confirm = button(panel.view(), '确认上传').props.onClick;

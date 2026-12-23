@@ -126,7 +126,11 @@ test('unsupported or incomplete rows are isolated even with a valid checksum', a
   const { store, mutate } = await setup(t);
   const current = operation('current');
   await store.put(current);
-  const rows = [{ ...operation('unknown'), version: 2 }, { ...operation('incomplete'), summary: undefined }];
+  const rows = [{ ...operation('unknown'), version: 2 }, { ...operation('incomplete'), summary: undefined },
+    { ...operation('missing-destination'), kind: 'sync', items: [{}] },
+    { ...operation('conflict'), kind: 'retry', items: [{ destination: { source: 'root', path: 'other' } }] },
+    { ...operation('unsafe'), kind: 'sync', items: [{ destination: { source: 'previous', path: 'token=private' } }] },
+    { ...operation('extra'), kind: 'first-publish', items: [{ destination: { source: 'fixed', folderId: 42, secret: 'private' } }] }];
   for (const row of rows) await assert.rejects(store.put(row));
   mutate(db => { for (const row of rows) insert(db, row); });
   assert.deepEqual(await store.read('a'), { operations: [current], corrupt: true, truncatedRange: false });

@@ -51,7 +51,7 @@ Open **Session panel → Apifox Docs** in a main session. If several PHP project
 
 Other main sessions in `store-api` inherit this choice. Each folder, clone and worktree has its own binding. For a temporary test, choose **Switch for this session only**.
 
-> **This version starts with an empty database.** The first write creates `~/.dsh/apifox-docs/state.sqlite` (format 2). The plugin neither migrates old files nor overwrites incompatible databases. If you have an older database, stop all DSH instances using it and move the database and its journal files together to a backup directory. Restart DSH, relink the folder and check Apifox before uploading again. Confirmations, ignored versions, unresolved uploads and history do not carry over.
+> **This version starts with an empty database.** The first write creates `~/.dsh/apifox-docs/state.sqlite` (format 3). The plugin neither migrates old files nor overwrites incompatible databases. If you have an older database, stop all DSH instances using it and move the database and its journal files together to a backup directory. Restart DSH, relink the folder and check Apifox before uploading again. Confirmations, ignored versions, unresolved uploads and history do not carry over.
 
 <a name="first-publish"></a>
 
@@ -70,7 +70,8 @@ Linking starts a scan. In this example, **All endpoints 4**, **First publish 4**
 
 1. Verify the project, local folder, Git branch and write mode. Expand **Branch, module and folder IDs** to check the Apifox destination. Automatic merge preserves existing folders.
 2. Choose one method per path. The plugin prefers fully parsed methods, then POST, GET and other methods alphabetically. If you change a method, click **Refresh preview** and review the folders again.
-3. Click **Confirm upload** within five minutes. Preview again if the plan expires or the target or content changes. Remaining initial paths stay on the first-publish list. After the first successful upload, newly discovered eligible paths appear in **To sync**.
+3. Review unmatched endpoints. To avoid the root folder, return to the workbench to select other endpoints, or specify `folderId` in the sync tool. If the export failed, check permissions and connectivity and preview again. Root approval covers every unmatched endpoint in this preview, not just the filtered results.
+4. Click **Confirm upload** within five minutes. Preview again if the plan expires or the target or content changes. Remaining initial paths stay on the first-publish list. After the first successful upload, newly discovered eligible paths appear in **To sync**.
 
 **Publishing just one endpoint?** Find it in **All endpoints**. If eligible, click **Add to selection** in its details and verify that the preview contains only that endpoint before confirming.
 
@@ -149,6 +150,8 @@ If a selected remote structure changes after preview, the plan expires. Rescan, 
 - A path counts as published if any method exists remotely. A GET definition cannot supply the previous fields of a POST.
 - If the last remote method disappears, the local path returns as added or uncertain. Select it manually.
 - Folder suggestions use the previous folder, matching paths, controllers or path prefixes. The preview may suggest `Store/Orders/Returns`. Empty groups cannot be inferred. An explicit destination folder ID takes priority. Preview again if the suggestion changes. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
+- **Unmatched folders** block the whole upload, including single endpoints, first publishes and retries. If the export fails, the plugin does not reuse cached suggestions. A fixed ID suppresses folder paths. Automatic merge does not move existing endpoints.
+- **Sync history** shows each requested folder and why it was chosen (path, fixed ID, keep existing or explicitly approved root). This is not verification of the final remote location.
 
 ## Sync history
 
@@ -192,7 +195,7 @@ Reports stay on this machine. The database retains up to 100 reports totaling at
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}
 ```
 
-**Removing `dryRun` sends the upload** when `confirm` is true. Use the same `root` for scan, preview and sync. An explicit `root` uses that folder’s binding and leaves the session selection intact.
+**Removing `dryRun` requests an actual upload.** `confirm: true` does not authorize the root folder. On `ROOT_CONFIRM_REQUIRED`, review the unmatched endpoints and specify `folderId` or fix the export before retrying. Only pass `confirmRoot: true` with explicit approval for all unmatched endpoints in this request. The `root` argument names a local folder, not an Apifox folder. Use the same `root` for scan, preview and sync. An explicit `root` uses that folder’s binding and leaves the session selection intact.
 
 **Find uploads to a temporary destination.** If you set `folderId`, `schemaFolderId`, `branchId` or `moduleId` for an upload, use the original session, folder, project and Git branch. Pass the same IDs to `apifox_docs_history`, e.g. `{"action":"list","folderId":20,"branchId":22}`. Repeat them for each page, detail, summary or verification request. Omitted fields use the current binding. The panel only shows and clears history for the bound destination.
 

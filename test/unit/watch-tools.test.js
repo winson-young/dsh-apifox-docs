@@ -31,7 +31,7 @@ function boundWatchConfig(projectId, config) {
 
 function upload(exec, storage, projectId, id, failed = false) {
   const config = { ...resolveSyncConfig({ accessToken: 'test-watch-token' }, {}), projectId };
-  return runSync({ endpointIds: [id], confirm: true }, config, exec, {
+  return runSync({ endpointIds: [id], confirm: true, confirmRoot: true }, config, exec, {
     ...storage,
     fetchImpl: async () => ({
       ok: true, status: 200,

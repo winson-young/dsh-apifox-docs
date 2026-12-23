@@ -481,10 +481,11 @@ test('本地详情按参数合并新增属性、保留单独变化，区分本�
   assert.match(render(fieldChanges({ params: [param('vin')] }, { params: [param('vin', true)] }, {})), /query\.vin\.required/);
 });
 
-function renderWorkspace({ view, model }, focusId, tab = 'overview') {
+function renderWorkspace({ view, model }, focusId, tab = 'overview', controls) {
   let slot = 0, contract = false;
   const React = {
     createElement(tag, props, ...children) {
+      if (tag === 'input' || tag === 'button') controls?.push(props);
       if (typeof tag !== 'function') return tag === 'style' ? [] : children;
       contract = tag.name === 'Contract';
       return tag(props);
@@ -642,6 +643,46 @@ test('background refresh preserves an off-page detail as a read-only snapshot', 
   assert.equal(app.view.detail.id, 'ahead');
 });
 
+test('工作台勾选仅对当前计划有效，单项重试也不可跳过根目录确认', async () => {
+  const retry = { ...row('GET /retry', 'failed'), uncertainResult: true, canRetryVerified: true, canSync: false };
+  const items = [row('GET /new'), row('GET /kept', 'modified'), retry];
+  const app = setup(items, {
+    changePrepare: ({ selected, action, verifiedRemote }) => ({ ok: true, plan: { action, verifiedRemote, planId: 'plan',
+      projectId: target.projectId, scopeKey: target.scopeKey, version: 'first', total: selected.length,
+      ids: selected.map(item => item.id), items: selected.map(({ id }) => items.find(item => item.id === id)),
+      expiresAt: Date.now() + 60000, remoteCheck: 'unavailable', rootIds: [selected[0].id], rootConfirmed: true } }),
+    changeCommit: () => ({ ok: true }),
+  });
+  await app.model.list();
+  app.model.choose(items.slice(0, 2), true);
+  await app.model.submit('sync');
+  const controls = [];
+  const text = renderWorkspace(app, undefined, 'overview', controls);
+  assert.match(text, /rootUnchecked/);
+  assert.ok(text.includes('unmatchedFolders (1)'));
+  assert.ok(text.includes('/new'));
+  assert.match(text, /保留原目录/);
+  const checkbox = controls.find(control => control.type === 'checkbox');
+  assert.equal(checkbox.checked, false);
+  const submit = controls.at(-1);
+  assert.equal(submit.disabled, true);
+  await submit.onClick();
+  assert.equal(app.calls.at(-1).method, 'changePrepare');
+  checkbox.onChange({ target: { checked: true } });
+  assert.equal(app.view.plan.rootConfirmed, true);
+  await app.model.submit('sync', 'plan');
+  assert.equal(app.calls.find(call => call.method === 'changeCommit').confirmRoot, true);
+  await app.model.detail(retry);
+  await app.model.submit('sync', undefined, { item: app.view.detail, verifiedRemote: true });
+  checkbox.onChange({ target: { checked: true } });
+  assert.equal(app.view.plan.rootConfirmed, false);
+  await app.model.submit('sync', 'plan');
+  assert.equal(app.calls.at(-1).method, 'changePrepare');
+  app.model.confirmRoot(app.view.plan, true);
+  await app.model.submit('sync', 'plan');
+  assert.deepEqual(app.calls.filter(call => call.method === 'changeCommit').map(call => call.confirmRoot), [true, true]);
+});
+
 test('unknown result needs a separate remote check before preparing exactly one retry', async () => {
   const uncertain = { ...row('timeout', 'failed'), uncertainResult: true, canRetryVerified: true, canSync: false };
   const app = setup([row('safe'), uncertain]);
@@ -671,6 +712,7 @@ test('取消仅发送一次，部分成功后移除已完成和结果未知项�
   await app.model.submit('sync');
   await app.model.submit('sync', 'plan');
   const commit = app.calls.find(({ method }) => method === 'changeCommit');
+  assert.equal(Object.hasOwn(commit, 'confirmRoot'), false);
   assert.equal(commit.scopeKey, 'scope');
   assert.equal(commit.expectedVersion, 'first');
   await Promise.all([app.model.cancel('job'), app.model.cancel('job')]);
@@ -727,6 +769,9 @@ test('preview identity, scope, revision, rows and expiry must match', () => {
   const plan = { planId: 'p', action: 'sync', projectId: 3, total: 1, ids: ['a'], items: [item], scopeKey: 'scope', version: 'v1', expiresAt: Date.now() + 60000 };
   const matches = (patch) => validPlan({ ...plan, ...patch }, 'sync', 3, selected, plan);
   assert.ok(matches({}));
+  assert.ok(matches({ rootIds: ['a'] }));
+  for (const patch of [{ rootIds: ['a'], targetEndpointFolderId: 123 }, { rootIds: ['x'] },
+    { rootIds: ['a', 'a'] }, { rootIds: 'a' }]) assert.equal(matches(patch), false);
   for (const patch of [{ scopeKey: undefined }, { version: undefined }, { expiresAt: undefined }, { items: undefined },
     { scopeKey: 'other' }, { version: 'old' }, { expiresAt: Date.now() - 1 }, { items: [row('x')] },
     { items: [row('a', 'modified')] }, { ids: ['a', 'a'] }]) assert.equal(matches(patch), false);

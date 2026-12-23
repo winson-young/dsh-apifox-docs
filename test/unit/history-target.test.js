@@ -72,6 +72,7 @@ test('同步临时目标的历史按实际上传目标查询，默认目标、�
   const verify = () => query({ ...detail, action: 'verify' });
   const unknown = await verify();
   assert.equal(unknown.verification.status, 'still-unknown');
+  assert.deepEqual(unknown.operation.items[0].destination, { source: 'fixed', folderId: 20 });
   assert.equal(snapshot.mock.callCount(), 0);
   const baseline = createBaseline(actual);
   baseline.confirmations[endpointId] = { operationId, fingerprint: unknown.operation.items[0].fingerprintAfter,

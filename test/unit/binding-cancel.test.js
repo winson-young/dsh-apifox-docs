@@ -57,7 +57,9 @@ test('上传期间换绑，旧请求晚到不更新进度、不刷新其他会�
   const api = await fixture(t, { fetchImpl });
   const { publisher, identity, scan, baseline, workspace } = api;
   const ctx = await publisher.context('session', config.projectId, workspace, new AbortController().signal);
-  await publisher.launch('session', ctx, { identity, scan, baseline, plan: { total: ids.length }, endpointIds: ids });
+  const destinations = new Map(ids.map(id => [id, { source: 'root' }]));
+  await publisher.launch('session', ctx, { identity, scan, baseline, plan: { total: ids.length, rootIds: ids },
+    endpointIds: ids, destinations, folders: new Map(), confirmRoot: true });
   await t.waitFor(() => assert.equal(publisher.busy(identity.key), false));
   assert.equal(fetchImpl.mock.callCount(), 1, JSON.stringify(api.writes));
   assert.equal(requestSignal.aborted, true);

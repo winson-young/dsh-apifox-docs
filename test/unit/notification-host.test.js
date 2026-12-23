@@ -292,10 +292,15 @@ test('已确认钥匙列表改动只提醒一次，取消预览保留两处待�
   assert.equal(retained.claim, undefined);
   assert.equal(retained.pending, 1);
   assert.equal(retained.localPending, 1);
+  const blocked = await prepare();
+  assert.deepEqual(blocked.plan.rootIds, [key]);
+  assert.equal(blocked.plan.remoteCheck, 'unavailable');
+  const refusal = await call('a', 'changeCommit', { ...target, expectedVersion, planId: blocked.plan.planId });
+  assert.equal(refusal.code, 'ROOT_CONFIRM_REQUIRED');
   const { plan } = await prepare();
   assert.notEqual(plan.planId, cancelled.plan.planId);
   assert.equal(uploads.length, 0);
-  const result = await call('a', 'changeCommit', { ...target, expectedVersion, planId: plan.planId });
+  const result = await call('a', 'changeCommit', { ...target, expectedVersion, planId: plan.planId, confirmRoot: true });
   assert.ok(result.ok, JSON.stringify(result));
   const synced = await stable('a', 0, state => state.job?.phase === 'completed' && state.localChanges?.total === 0);
   assert.equal(synced.counts.pending, 0);

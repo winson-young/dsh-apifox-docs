@@ -7,7 +7,8 @@ test('发布 RPC 仅允许在预览阶段传递受限的方法选择', async () 
   const dispatch = registerProjectRpc({
     connection: { rpc: { handle: (_, handler) => handler } },
     sessionQuery: { async observeSession(id) { return { header: { id, cwd: process.cwd() }, [Symbol.dispose]() {} }; } },
-  }, { publisher: { preview(...args) { requests.push(args); return { ok: true }; } } });
+  }, { publisher: { preview(...args) { requests.push(args); return { ok: true }; },
+    confirm(...args) { requests.push(args); return { ok: true }; } } });
   const signal = new AbortController().signal;
   const rpc = async (method, args) => (await dispatch(method, { sessionId: 'one', projectId: 7, ...args },
     signal, { principal: { kind: 'owner' } })).value;
@@ -18,7 +19,11 @@ test('发布 RPC 仅允许在预览阶段传递受限的方法选择', async () 
   }
   const planId = '00000000-0000-0000-0000-000000000000';
   assert.equal((await rpc('publishConfirm', { planId, choices })).code, 'INVALID_TARGET');
-  assert.deepEqual(requests, [['one', 7, process.cwd(), true, signal, choices]]);
+  assert.equal((await rpc('publishPlan', { confirmRoot: true })).code, 'INVALID_TARGET');
+  assert.equal((await rpc('publishConfirm', { planId, confirmRoot: 'true' })).code, 'INVALID_TARGET');
+  assert.equal((await rpc('changeCommit', { planId, revision: planId, confirmRoot: 1 })).code, 'INVALID_TARGET');
+  assert.ok((await rpc('publishConfirm', { planId, confirmRoot: true })).ok);
+  assert.deepEqual(requests, [['one', 7, process.cwd(), true, signal, choices], ['one', 7, process.cwd(), planId, signal, true]]);
 });
 
 test('本地变化 RPC 校验绑定、分页和条目版本，仅转发主会话与真实目录', async () => {

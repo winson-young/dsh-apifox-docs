@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createBaseline, readBaseline, withBaseline } from '../../lib/baseline.js';
+import { makeOperation } from '../../lib/history/operation.js';
 import { createHistory } from '../../lib/history/service.js';
 import { createHistoryStore } from '../../lib/history/store.js';
 import { withStore } from '../../lib/sqlite.js';
@@ -11,7 +12,7 @@ import { withStore } from '../../lib/sqlite.js';
 const sessionId = 'private-session';
 const endpointId = 'POST /orders';
 const input = { sessionId, kind: 'sync', scopeKey: 'a'.repeat(24), target: { projectId: 12, projectName: '订单', branchName: 'main' },
-  items: [{ endpointId, action: 'create', fingerprintAfter: 'deadbeef', request: 'private-body' }] };
+  items: [{ endpointId, action: 'create', destination: { source: 'root' }, fingerprintAfter: 'deadbeef', request: 'private-body' }] };
 
 async function fixture(t) {
   const storageHome = await mkdtemp(join(tmpdir(), 'history-service-'));
@@ -23,6 +24,42 @@ async function fixture(t) {
   const query = (method, args = {}) => history.query(method, { sessionId, ...args }, identity);
   return { storageHome, identity, store, history, query };
 }
+
+test('每项保留上传前选定的目录及来源，结算、重启和核实均不改写', async t => {
+  const { storageHome, history, identity } = await fixture(t);
+  const destinations = [
+    { source: 'existing' }, { source: 'existing', path: '订单/历史' },
+    ...['sibling', 'controller', 'prefix', 'previous'].map(source => ({ source, path: `订单/${source}` })),
+    { source: 'fixed', folderId: 42 }, { source: 'root' },
+  ];
+  const items = destinations.map((destination, i) => ({ endpointId: `GET /orders/${i}`, destination }));
+  const op = await history.begin({ ...input, items });
+  const changed = items.map(({ endpointId }) => ({ endpointId, result: 'uncertain', destination: { source: 'root' } }));
+  await op.progress({ items: changed });
+  assert.equal(await op.finish({ items: changed }), true);
+  const peer = createHistory({ storageHome });
+  for (const method of ['historyDetail', 'historyVerify']) {
+    const result = await peer.query(method, { sessionId, operationId: op.operationId }, identity);
+    assert.deepEqual(result.operation.items.map(item => item.destination), destinations);
+    if (method === 'historyVerify') assert.equal(result.verification.status, 'still-unknown');
+  }
+});
+
+test('仅上传操作要求目录；拒绝伪造来源、冲突参数及无效目录', () => {
+  const build = (kind, destination) => makeOperation({ ...input, kind, items: [{ endpointId, destination }] });
+  for (const kind of ['first-publish', 'sync', 'retry']) {
+    assert.throws(() => build(kind), TypeError);
+    assert.deepEqual(build(kind, { source: 'root' }).items[0].destination, { source: 'root' });
+  }
+  for (const kind of ['delete', 'ignore', 'unignore']) assert.equal(build(kind).items[0].destination, undefined);
+  for (const destination of [
+    { source: 'unknown', path: 'test' }, { source: 'root', path: 'test' }, { source: 'root', folderId: 42 },
+    { source: 'existing', folderId: 42 }, { source: 'prefix', path: 'test', folderId: 42 },
+    { source: 'fixed', folderId: 42, path: 'test' }, { source: 'sibling' }, { source: 'previous', path: ' ' },
+    { source: 'controller', path: 'a\x00b' }, { source: 'existing', path: 'a'.repeat(513) },
+    ...[undefined, 0, 1.5, '42', Number.MAX_SAFE_INTEGER + 1].map(folderId => ({ source: 'fixed', folderId })),
+  ]) assert.throws(() => build('sync', destination), TypeError);
+});
 
 test('相同时间的记录按编号稳定翻页，筛选统计与逐项结果相符', async (t) => {
   const { history, query } = await fixture(t);
@@ -117,12 +154,14 @@ test('历史写入故障可补录，敏感字段和异常信息不进入记录',
   const original = store.put;
   store.put = async () => { throw new Error('disk full'); };
   const op = await history.begin({ ...input, token: 'example-private-key',
+    items: [{ ...input.items[0], destination: { source: 'controller', path: '订单/example-private-key/af_private/token=private', extra: 'private-data' } }],
     target: { ...input.target, projectName: 'example-private-key', headers: 'private-headers' } });
   assert.equal(await op.finish({ code: 'private-details', items: [{ endpointId, result: 'failed', code: 'private-code' }] }), false);
   assert.ok((await query('historyList')).warning);
   store.put = original;
   const detail = await query('historyDetail', { operationId: op.operationId });
   assert.equal(detail.operation.status, 'failed');
+  assert.deepEqual(detail.operation.items[0].destination, { source: 'controller', path: '订单/[redacted]/[redacted]/[redacted]' });
   assert.doesNotMatch(JSON.stringify(detail), /private/);
   const value = withStore(storageHome, false, db => db.get('history', db.list('history')[0].key).value);
   assert.doesNotMatch(value, /private|disk full/);

@@ -271,6 +271,18 @@ test('unavailable or out-of-date totals never replace a matching page with misle
   }
 });
 
+test('历史目录按上传来源选择文案，不把未知原目录或固定 ID 当作根目录', () => {
+  const { destinationLabel } = entry.factory();
+  const label = destination => destinationLabel(destination, key => key);
+  assert.equal(label({ source: 'existing' }), 'keepFolder');
+  assert.equal(label({ source: 'existing', path: '订单/列表' }), 'keepFolder · 订单/列表');
+  assert.equal(label({ source: 'fixed', folderId: 1234 }), 'fixedFolder 1234');
+  assert.equal(label({ source: 'root' }), 'confirmedRoot');
+  for (const [source, reason] of [['sibling', 'samePath'], ['controller', 'sameController'], ['prefix', 'sharedPrefix'], ['previous', 'previousFolder']]) {
+    assert.equal(label({ source, path: 'Shop/Users' }), `suggestedFolder · Shop/Users · ${reason}`);
+  }
+});
+
 test('endpoint search includes rows beyond the display limit and composes with the original result', () => {
   const items = Array.from({ length: 100 }, (_, i) => ({ endpointId: `GET /v1/items/${i}`, result: 'success' }));
   items.push({ endpointId: 'POST /商品', result: 'uncertain' });

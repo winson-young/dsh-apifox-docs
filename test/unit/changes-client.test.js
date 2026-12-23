@@ -324,7 +324,7 @@ test('同路径手动全选优先 POST，跨筛选替换方法后全选、预览
   const preview = syncPreview(app.view.plan, (key) => key);
   assert.equal(preview.length, 1);
   assert.equal(preview[0].id, 'PATCH /orders');
-  assert.equal(preview[0].label, 'modified · importRules');
+  assert.equal(preview[0].label, 'modified · keepFolder');
   app.model.dismiss();
   app.model.choose(pageItems(app.view), false);
   await app.model.list({}, true);
@@ -471,7 +471,7 @@ test('不恢复旧快照中的手选或自动勾选项', async () => {
   assert.deepEqual([...app.view.selection.keys()], []);
 });
 
-test('同步预览保留计划中的方法、目录依据和导入规则，配置的目录优先', () => {
+test('同步预览区分方法目录依据、保留原目录和未匹配项，配置的目录优先', () => {
   const op = (method, source, path) => ({ id: `${method} /orders/${method}`, kind: 'added', folder: path && { path, source } });
   const items = [op('GET', 'existing', '订单'), op('POST', 'sibling', '订单'), op('PUT', 'prefix', '商店'),
     op('PATCH', 'controller', '更新'), op('OPTIONS', 'previous', '历史'), op('DELETE')];
@@ -481,7 +481,8 @@ test('同步预览保留计划中的方法、目录依据和导入规则，配�
   assert.deepEqual(rows.map(({ label }) => label), ['added · originalFolder · 订单',
     'added · suggestedFolder · 订单 · samePath', 'added · suggestedFolder · 商店 · sharedPrefix',
     'added · suggestedFolder · 更新 · sameController', 'added · suggestedFolder · 历史 · previousFolder',
-    'added · importRules']);
+    'added · keepFolder']);
+  assert.equal(syncPreview({ items, rootIds: ['DELETE /orders/DELETE'] }, label).at(-1).label, 'added · unmatchedFolders');
   const forced = syncPreview({ items, targetEndpointFolderId: 21 }, label);
   assert.ok(forced.every(({ label }) => label === 'added'));
 });
