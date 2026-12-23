@@ -367,7 +367,7 @@ test('历史目录按上传来源选择文案，不把未知原目录或固定 I
   assert.equal(label({ source: 'manual', path: '订单/列表' }), 'manualFolder · 订单/列表');
   for (const [source, reason] of [['sibling', 'samePath'], ['controller', 'sameController'], ['prefix', 'sharedPrefix'],
     ['hierarchy', 'folderHierarchy'], ['mapping', 'folderMapping'], ['previous', 'previousFolder']]) {
-    assert.equal(label({ source, path: 'Shop/Users' }), `suggestedFolder · Shop/Users · ${reason}`);
+    assert.equal(label({ source, path: 'Shop/Users' }), `Shop/Users · ${reason}`);
   }
 });
 

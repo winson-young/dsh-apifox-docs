@@ -389,6 +389,10 @@ test('工作台单项改选根仍需授权，规则在确认前变化则阻止�
   assert.ok(saveMappings(home, { projectId: 7 }, [{ prefix: '/v2', path }]));
   assert.equal((await confirm(stale.plan.planId)).code, 'PLAN_CHANGED');
   assert.deepEqual(sent, []);
+  assert.equal((await choose()).code, 'PLAN_CHANGED', '旧列表中的推荐目录也已失效');
+  const fresh = await call('changeList', { revision, scopeKey, kind: 'unpublished' });
+  assert.notEqual(fresh.version, address.expectedVersion);
+  address.expectedVersion = fresh.version;
   const { plan } = await choose();
   assert.equal(plan.folderEditor.items[0].previousPath, path);
   assert.deepEqual(plan.items[0].folder, { source: 'manual', path: '业务' });

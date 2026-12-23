@@ -8,13 +8,13 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
-[Quick start](#quick-start) · [First publish](#first-publish) · [Local changes](#local-changes) · [Daily changes](#daily-changes) · [Needs attention](#needs-attention) · [Remote checks](#remote-checks) · [Sync history](#sync-history) · [Tool reference](#tool-reference)
+[Quick start](#quick-start) · [First publish](#first-publish) · [Local changes](#local-changes) · [Daily changes](#daily-changes) · [Needs attention](#needs-attention) · [Remote checks](#remote-checks) · [Folder mappings](#folder-mappings) · [Sync history](#sync-history) · [Tool reference](#tool-reference)
 
-Suppose `items[].quantity` in `POST /api/v2/orders/create` changes from `string` to `integer`. Open **Session panel → Apifox Docs → To sync** to review the field before sending anything. In this example, only one of 46 paths has been selected by hand.
+Suppose `items[].quantity` in `POST /api/v2/orders/create` changes from `string` to `integer`. Open **Session panel → Apifox Docs → To sync** to review the field before sending anything.
 
-![To sync shows the quantity type change, numbered pages and one order endpoint selected across pages](docs/images/workbench-en.png)
+![Review the order quantity type change in To sync and select the paths to upload](docs/images/workbench-en.png)
 
-Screenshots use the 0.5.0 UI components with fictional project data. Download the [offline demo in Chinese](docs/demo.html) and open it in a browser for a walkthrough.
+**0.7.0** lets you [manage folder mappings](#folder-mappings) and [verify upload destinations](#sync-history). Screenshots use fictional data. Download the [offline demo in Chinese](docs/demo.html) for a walkthrough of the basics.
 
 | Goal | Where to start |
 | --- | --- |
@@ -23,6 +23,8 @@ Screenshots use the 0.5.0 UI components with fictional project data. Download th
 | Choose what to upload | **To sync** lists additions, changes and local removals. Nothing is selected by default. |
 | Investigate parsing issues or an unknown outcome | In **Needs attention**, filter by reason and open the affected endpoint. |
 | Find a definition or its source | **All endpoints** includes synced and ignored paths. Removed paths are hidden by default. |
+| Route new endpoints by URL | In **More actions → [Folder mappings](#folder-mappings)**, link a URL prefix to an Apifox folder. |
+| Check where an upload landed | Open **[Sync history](#sync-history)** and compare the expected and actual folders. |
 
 ## Quick start
 
@@ -51,26 +53,26 @@ Open **Session panel → Apifox Docs** in a main session. If several PHP project
 
 Other main sessions in `store-api` inherit this choice. Each folder, clone and worktree has its own binding. For a temporary test, choose **Switch for this session only**.
 
-> **This version starts with an empty database.** The first write creates `~/.dsh/apifox-docs/state.sqlite` (format 3). The plugin neither migrates old files nor overwrites incompatible databases. If you have an older database, stop all DSH instances using it and move the database and its journal files together to a backup directory. Restart DSH, relink the folder and check Apifox before uploading again. Confirmations, ignored versions, unresolved uploads and history do not carry over.
+> **Upgrading?** The plugin reuses compatible `~/.dsh/apifox-docs/state.sqlite` databases (format 3). It does not migrate old files or overwrite incompatible databases. Only if the format is incompatible, stop all DSH instances using the database and move it and its journal files together to a backup directory. Restart DSH and relink the folder. Confirmations, ignored versions, unresolved uploads, mappings and history do not carry over to a new database. Check Apifox before uploading again.
 
 <a name="first-publish"></a>
 
 ### 3. Check for existing documentation before publishing
 
-Linking starts a scan. In this example, **All endpoints 4**, **First publish 4** and **Local changes 0** mean the scan found four paths and no edits since tracking began. These counts do not prove that the Apifox project is empty.
+Linking starts a scan. **First publish** counts paths not yet confirmed as published locally. It does not mean the Apifox project is empty.
 
 ![Session panel with the Check now icon beside Watching, four workbench shortcuts and the First publish card](docs/images/panel-en.png)
 
 - **Existing documentation, or not sure?** Click the refresh icon (**Check now**) next to **Watching**. Wait for the check to finish. If it cannot verify the project, check permissions and the linked destination before proceeding.
 - **Paths still unpublished?** Click **First publish → Review and publish**. This opens a preview without uploading anything. If there is no card, go to [Local changes](#local-changes) or [To sync](#daily-changes).
 
-![First publish preview for project #12790, main branch, automatic merge, one parsing warning, four operations and two folders](docs/images/publish-en.png)
+![First publish preview with the project, branch, parsing warnings and folders for new endpoints](docs/images/publish-en.png)
 
-**Check the total at the bottom.** First publish includes all eligible unpublished paths. Searching or changing pages only changes what you see. This preview includes four operations, one with a [parsing warning](#incomplete-requests-or-responses).
+**Check the total at the bottom.** First publish includes all eligible unpublished paths. Searching or changing pages only changes what you see.
 
-1. Verify the project, local folder, Git branch and write mode. Expand **Branch, module and folder IDs** to check the Apifox destination. Automatic merge preserves existing folders.
-2. Choose one method per path. The plugin prefers fully parsed methods, then POST, GET and other methods alphabetically. If you change a method, click **Refresh preview** and review the folders again.
-3. Click **Choose folder** for a new endpoint and search by full folder path. **Change entire group** includes hidden items and other pages. Click **Apply and refresh preview** to review changes without uploading. Use **Show root items only** to review root destinations before approving them separately. Filters do not limit approval.
+1. Verify the project, local folder, Git branch, write mode and [parsing warnings](#incomplete-requests-or-responses). Expand **Branch, module and folder IDs** to check the Apifox destination.
+2. Choose one method per path. The plugin prefers fully parsed methods, then POST, GET and other methods alphabetically. If you change a method, click **Refresh preview**.
+3. Review the [folders for new endpoints](#folder-mappings). Click **Apply and refresh preview** after edits. Root destinations require separate approval.
 4. Click **Confirm upload** within five minutes. Preview again if the plan expires or the target or content changes. Remaining initial paths stay on the first-publish list. After the first successful upload, newly discovered eligible paths appear in **To sync**.
 
 **Publishing just one endpoint?** Find it in **All endpoints**. If eligible, click **Add to selection** in its details and verify that the preview contains only that endpoint before confirming.
@@ -79,28 +81,26 @@ Linking starts a scan. In this example, **All endpoints 4**, **First publish 4**
 
 **Local changes compares versions of your source code, not the live Apifox document.** The first complete, stable scan after linking sets the starting point. Subsequent saves check routes, parameters, validation rules, response shapes and documentation comments. Logging or formatting changes alone usually produce no entries.
 
-![Local changes shows when tracking began, the last trusted local and confirmed remote versions, and the order quantity type change](docs/images/local-en.png)
+![Local changes shows field differences by path and the last confirmed version of the order endpoint](docs/images/local-en.png)
 
-**Local changes shows one row per path and paginates by path.** Search by method or path and open a row to see field changes. For synced paths, only confirmed methods are tracked. If an unsynced path has multiple methods, use the **Request method** dropdown in the details to see the changes for each method.
+Each path appears once. Synced paths track only confirmed methods. For an unsynced path, switch **Request method** in the details. Edits accumulate until handled or fully reverted. If an unpublished endpoint goes from 3 parameters to 9, you see 6 additions without a new **To sync** task.
 
-Edits accumulate until handled. Reverting to the original definition clears the net change. If an unpublished endpoint goes from 3 parameters to 9, you see 6 additions without the endpoint becoming a daily sync task.
-
-- **Publish just the selected method?** Click **View endpoint** or **Review sync changes**, then **Preview this method**. Only that method is uploaded, and only after you confirm. If you see **Review issue**, check the cause first.
-- **Just clearing a local reminder?** **Mark handled locally** or **Mark all methods on this path handled** closes reminders for all methods on that path for the current version. It does not upload, ignore the endpoint or remove it from **To sync**. Review the path again if its version changes.
-- **Undecided?** Close the view. Reading and previewing leave the entry open. A successful sync can clear the matching version but not newer edits.
+- **Publish one method:** Click **View endpoint** or **Review sync changes**, then **Preview this method**. Confirm to upload. If you see **Review issue**, check the cause first.
+- **Clear a local reminder:** **Mark handled locally** or **Mark all methods on this path handled** closes the current version of the path without uploading, ignoring it or removing it from **To sync**.
+- **Undecided?** Reading and previewing leave the entry open. A successful sync clears only the matching version, not newer edits.
 
 ## Daily changes
 
 1. Open **To sync** and check **Overview and changes**. Clicking a path opens its details without selecting it. **Nothing is selected by default.** Use **More filters** to narrow the list by method or other criteria.
 2. Select endpoints individually or click **Select safe on page**. Choose one method per path. Use **Selected method** to switch when several are available.
-3. Check **Selected across pages** and click **Preview sync**. Below, only the order endpoint will go to project `#12790` in its original `Store/Orders` folder.
-4. Verify the destination, branch, folders and count. You can change folders for new endpoints in the preview. To change the endpoint list, click **Back to selection**. Click **Confirm sync** before the deadline and check individual results in [Sync history](#sync-history).
+3. Check **Selected across pages** and click **Preview sync**. To edit the list, click **Back to selection**.
+4. Verify the project, branch, [folders](#folder-mappings) and count. Click **Confirm sync**, then review individual results in [Sync history](#sync-history).
 
-![Preview sync (1) shows POST /api/v2/orders/create and its original folder, with Back to selection and Confirm sync actions](docs/images/confirm-en.png)
+![Review endpoints and folders before going back to the selection or confirming the sync](docs/images/confirm-en.png)
 
-**Changing pages does not clear selections.** In the workbench, sync history and longer first-publish lists, click a page number or enter one in **Go to** and press Enter. Choose 10, 20 (default), 50 or 100 items per page. Changing filters or page size returns to page one. The `1 / 20` above the details is the position within the current page, not the page number.
+**Filtering, paging and reopening the workbench preserve valid selections.** To send just one endpoint, use **Clear selection** first. New changes stay unselected. Select an endpoint again if its version changes. Ignored changes reappear if the definition changes.
 
-Filtering, paging or reopening the same workbench preserves valid manual selections. New changes stay unselected. Select an endpoint again if its version changes. To send just one, check for selections on other pages and use **Clear selection** first if needed. You can ignore a change until the endpoint definition changes again.
+In the workbench, sync history and longer first-publish lists, click a page number or enter one in **Go to** and press Enter. Choose 10, 20 (default), 50 or 100 items per page. The `1 / 20` above the details indicates the position within the current page.
 
 **Locally removed paths** are not deleted by an upload. Verify that the endpoint was retired. Remote deletion is irreversible and requires a separate preview, a unique ID and confirmation. Ignoring a removal only affects local records.
 
@@ -126,44 +126,51 @@ Select a reason above the list to filter by it. Select it again to clear the fil
 
 ## Remote checks
 
-**Apifox already shows a form, but the workbench still reports a change from JSON?** Verify the project, branch and module, then click **Rescan** in the workbench or **Check now** in the session panel. Neither action uploads anything.
+Saving a PHP file compares the source with local records. If a teammate updated Apifox or a change looks stale, click **Rescan** in the workbench or **Check now** in the session panel. Both read the linked target’s [OpenAPI export](https://apifox-openapi.apifox.cn/api-173411997) without uploading.
 
-| Action | What it reads | When to use it |
-| --- | --- | --- |
-| Save a PHP file | Local source and saved records | Review edits as you work |
-| Rescan / Check now | Local source and the target’s [OpenAPI export](https://apifox-openapi.apifox.cn/api-173411997) | Check a teammate’s remote edit or a stale comparison |
-| Sync history → Check Apifox | The bound project’s export and local upload records | Verify each outcome without resending or deleting endpoints |
+- **Publication is tracked by path.** Any remote method counts. You need not publish the others. If the last remote method is removed, the local path returns as added or uncertain.
+- **Fields are compared by method and path.** GET fields are never compared with POST fields. If Apifox already uses a form but lacks `note`, the check clears a stale JSON-to-form change and keeps the field difference.
+- **If the export fails or is ambiguous**, earlier records remain available. Check the project, branch, module, permissions and connection, then rescan. [Incomplete endpoints](#incomplete-requests-or-responses) require proof that they are new or that the remote sections can be preserved safely. Preview again if the remote structure changes.
 
-Suppose the scanner infers `multipart/form-data` for `POST /api/orders`. The plugin checks whether the path exists, then compares the request format, parameters, required fields, types and response structure for unambiguous endpoints with **the same method and path**.
+## Folder mappings
 
-| Apifox result | What happens next |
-| --- | --- |
-| Already a form, all other fields match | The plugin corrects its local record and clears the format change. No upload is needed. |
-| Still `application/json` | The format change remains. Preview and confirm only if you want to switch to a form. |
-| Already a form, but missing `note` | The format change clears. The new field stays visible for review. |
-| Export failed or part of the contract could not be read | Earlier records remain available for comparison. If the source is incomplete, the plugin will not upload unless it can verify the endpoint is new or safely preserve the remote sections. Check permissions, connectivity and the remote definition, then rescan. |
+**Route new endpoints by URL.** Map `/api/v2/orders` to `Store/Orders` to suggest that folder for a new `/api/v2/orders/create` endpoint. Local rules are shared across sessions targeting the same Apifox project, branch and module. Editing a rule never uploads, moves or deletes existing endpoints.
 
-If a selected remote structure changes after preview, the plan expires. Rescan, review the changes and preview again.
+1. Click **Folder mappings** above **To sync**, **Needs attention** or **All endpoints**, or open **Session panel → Apifox Docs → More actions → Folder mappings**. The panel reads the Apifox export on opening. Click **Refresh folders** to fetch it again. **Saved** lists local rules. **Learned** shows read-only suggestions from consistent paths in this export.
+2. Click **Add mapping**, enter a static URL prefix (leading slash, no trailing slash, parameters or wildcards), choose a full folder path and click **Save**. Choose from exported folders and their parents. You cannot save the root or infer empty folders. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
+3. Under **Saved**, click **Edit** to change a prefix or folder, or **Delete → Confirm delete** to remove a rule. Adding or editing checks a fresh export. Viewing and removing saved rules work offline.
 
-### Paths, removals and folders
+![Folder mappings shows saved URL prefixes and destinations with controls to refresh folders or add a mapping](docs/images/mappings-en.png)
 
-- A path counts as published if any method exists remotely. A GET definition cannot supply the previous fields of a POST.
-- If the last remote method disappears, the local path returns as added or uncertain. Select it manually.
-- **Which folders can I choose?** First publish, single and batch syncs, and retries offer folder choices only for eligible new endpoints. Pick from folders visible in the current Apifox export, including parents. Empty folders cannot be inferred. A fixed `folderId` in the sync tool disables per-endpoint choices and omits folder paths from the request. Automatic merge does not move existing endpoints. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
-- **Just this time or for future uploads?** Manual choices apply only to this upload by default. If the preview shows a URL prefix, you can remember a folder for it. For example, mapping `/marketing/dealer` to `Marketing/Dealers` makes that folder the preferred suggestion for a new `/marketing/dealer/export` endpoint. You can remember only one folder per prefix, never the root.
-- **When is a rule saved?** Only after the entire upload succeeds. The new rule replaces the local rule for the same prefix in the same Apifox project, branch and module. If you see a warning that the rule was not saved, the upload succeeded. Do not upload again just to save the rule.
-- **How are folders suggested?** The longest saved prefix matching whole URL segments takes priority. Without a matching rule, suggestions use other methods on the same path, previously used folders still visible, the same controller, the longest consistent path prefix and folder names matching URL segments. The plugin does not pick a folder if the saved destination disappears or the evidence conflicts. If the export fails, check permissions and connectivity and preview again. Cached suggestions are not reused.
-- **Root requires separate approval.** Unmatched endpoints and endpoints explicitly assigned to root block the entire upload until approved. Review and approve them again after generating a new preview.
-- **An upload receipt does not prove placement.** After uploading, the plugin reads a fresh export for successful items and compares exact methods and paths. Sync history separates the requested destination and its source from the last observed folder. If they differ, inspect or move the endpoint in Apifox, then click **Recheck folders** instead of uploading again.
-- **Pending** means the evidence is insufficient. A failed export, missing method or folder field, or a fixed ID with no path mapping does not prove root placement. Folder checks never move endpoints, rewrite upload results or trigger retries.
+![Add mapping: route new endpoints under /api/v2/returns to Store/Shipping](docs/images/mapping-edit-en.png)
+
+If a folder is renamed or deleted while editing, click **Refresh folders and keep prefix**, choose a new folder and save. If another session changed the mappings, review the new version first. Each target can store up to 1,000 rules and 1 MiB in total.
+
+**How does preview choose folders?** First publish, single and batch syncs, and retries use the same rules. Automatic merge keeps existing endpoints in place. A fixed `folderId` takes precedence for new endpoints and disables individual choices.
+
+- **Suggestions:** The longest saved prefix matching whole URL segments wins. Otherwise the plugin considers other methods on the path, previous folders, the controller, shared URL prefixes and folder hierarchy. It does not guess from cache when evidence conflicts, a saved destination disappears or the export fails.
+- **Manual changes:** Click **Choose folder** and search by full path. **Change entire group** includes other pages and filtered-out items. Changes apply once by default. If available, **Remember prefix** replaces the rule only after the entire upload succeeds. If saving the rule fails, add it in **Folder mappings** rather than uploading again.
+- **Root approval:** After edits, click **Apply and refresh preview**. Use **Show root items only** to inspect unmatched endpoints and explicit root choices. Approval covers every root item, including hidden items and other pages. Without approval the entire upload is blocked. Each new preview requires fresh approval.
 
 ## Sync history
 
-Open **More actions → Sync history** in the session panel, or click **Sync history** at the top of **To sync**, **Needs attention** or **All endpoints**. Filter by action, result or time and expand a record to inspect individual endpoints.
+Open **Session panel → More actions → Sync history** or click **Sync history** at the top of **To sync**, **Needs attention** or **All endpoints**. Filter by action, result or time and open a record.
 
-![Dark theme with dated sync, ignore and retry records and controls for jumping between three pages](docs/images/history-en.png)
+![Dark theme with dated sync, ignore and retry records](docs/images/history-en.png)
 
-**History shows the original outcome, not the current remote state.** For an unconfirmed upload, click **Check Apifox**. Verification appears separately. Confirmation requires the same local version, matching method and path, and a remote definition matching the upload. If the export is unavailable, only local records are checked. See [Needs attention](#needs-attention) for unresolved items.
+**Unknown upload result?** Click **Check Apifox**. Confirmation requires the same local version, matching method and path, and a remote definition matching the upload. If the export is unavailable, only local records are checked. See [Needs attention](#needs-attention) for unresolved items.
+
+**Upload succeeded, but where did it land?** The plugin checks successful items against a fresh export by exact method and path. Filter the details by check result and compare the **Expected folder**, why it was chosen and the last observed **Actual folder**.
+
+![Sync history details with expected and actual folders, result filters and Recheck folders](docs/images/folder-check-en.png)
+
+| Result | Next step |
+| --- | --- |
+| Folder matches | The latest observation matches the intended folder. No action needed. |
+| Folder mismatch | Inspect or move the endpoint in Apifox, then click **Recheck folders** instead of uploading again. |
+| Folder check pending | A failed export, missing method or folder field, or unmapped folder ID does not prove root placement. Check Apifox directly or recheck later. |
+
+Checks never move endpoints, resend uploads or rewrite original upload results.
 
 ## Tool reference
 
@@ -179,19 +186,39 @@ Try asking DSH to scan the current PHP project and save an OpenAPI preview of th
 | `apifox_docs_baseline` | Use `show`, `ignore` or `unignore`. `reset` resets sync baseline observations for the next complete scan, not the separate local change records. |
 | `apifox_docs_watch` | Use `status` for progress, `check` to request a check or `stop` to pause the session. |
 | `apifox_docs_sync` | Pass one method ID per path. Use `dryRun: true` for offline validation or `previewFolders: true` for an online folder preview. Neither uploads. Do not combine them. |
-| `apifox_docs_history` | Use `list`, `detail` or `summarize` to review sync history for the current session and project. For `list`, use a zero-based `offset` with `limit` for direct access or `cursor` to continue, never both. `verify` checks local records only. Use `checkFolders` with `operationId` to fetch current folders for successful items. Neither action resends an upload. |
+| `apifox_docs_folder_mappings` | Manage [folder mappings](#folder-mappings) for the current binding. `list` reads local rules. `refresh` goes online. Use `add`, `edit` or `remove` only on explicit request. |
+| `apifox_docs_history` | Review records with `list`, `detail` or `summarize`. `verify` checks only local records. Use `checkFolders` with `operationId` to fetch current folders for successful items. Neither action resends uploads. |
 | `apifox_docs_report` | Read a local report in chunks by `key`. Pass `offset` to continue. |
 
-`apifox_docs_local_changes` actions `list` and `detail` are read-only and do not advance tracking. Filter `list` by search text (`query`), uppercase HTTP method (`method`), local status (`kind`) or parsing issue (`issue`).
+<details>
+<summary>Manage folder mappings for the current binding</summary>
 
-- `items` contains one primary entry per path. Its `variants` list gives the `method`, `kind` and `syncState` of other changed methods on that path. To inspect a specific method, filter by `method` (e.g. `{"method":"POST"}`), then pass the returned primary entry’s `id` and `version` to `detail`. Open the panel for truncated details.
-- `total` counts matching paths; `operations` counts matching methods. Pages are based on paths. Keep the same filters and pass `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. If a version expires, reload the list and review the entry again.
+1. Call `apifox_docs_folder_mappings` with `{"action":"refresh"}`. Review `mappings` (saved rules), `directories` (available folders) and `learned` (up to 1,000 suggestions from parent prefixes with at least two static URL segments). `remoteCheck: "unavailable"` means the export failed, not that the project has no folders. Read any `report` first. If you see `exportWarning`, the action succeeded. Check the panel instead of repeating the change.
+2. Pass the latest `mappingRevision` with every change. Use this example as written only if the returned revision is `"empty"` and `directories` includes `Store/Orders`:
 
-**Read a full report.** Full scans, previews with `output: "sqlite"` and oversized scan, diff and sync results return `report: { key, database, bytes }` instead of a separate file. `database` is the local database path. The `key` (e.g. `scan:<uuid>`) identifies a row in the `reports` table whose `value` contains the full JSON.
+```json
+{"action":"add","mappingRevision":"empty","prefix":"/api/v2/orders","path":"Store/Orders"}
+```
 
-Call `apifox_docs_report({key: report.key})`. If the result includes `nextOffset`, repeat with the same `key` and `offset: nextOffset`. Concatenate the `text` chunks in order before parsing the JSON. Use the complete OpenAPI preview for [manual import into Apifox](https://docs.apifox.com/import-openapi-swagger).
+3. For `edit`, also pass the previous `originalPrefix` and supply the new `prefix` and `path`. For `remove`, pass only `action`, `mappingRevision` and `prefix`. On `PLAN_CHANGED`, reload and review instead of overwriting. On `FOLDER_NOT_FOUND`, refresh and pick a visible folder.
 
-Reports stay on this machine. The database retains up to 100 reports totaling at most 128 MiB. When a new report would exceed either limit, the plugin removes the oldest reports first.
+</details>
+
+<details>
+<summary>Query local changes and read full reports</summary>
+
+`apifox_docs_local_changes` actions `list` and `detail` are read-only. Filter by `query`, uppercase `method`, `kind` or `issue`. Each path has one primary entry in `items`; other changed methods appear in `variants`. To inspect a method, filter by `method`, then pass the primary entry’s `id` and `version` to `detail`. Open the panel for truncated details.
+
+`total` counts paths; `operations` counts methods. To page by path, keep the filters and pass `nextOffset` as `offset` and the top-level `version` as `expectedVersion`. Reload if the version expires.
+
+**Read a full report.** Full scans, previews with `output: "sqlite"` and oversized scan, diff, folder mapping and sync results return local reports. Pass `report.key` (e.g. `folders:<uuid>`) to `apifox_docs_report`. If you receive `nextOffset`, keep the same `key` and pass `offset: nextOffset`. Concatenate `text` chunks in order before parsing JSON. Use the complete OpenAPI preview for [manual import into Apifox](https://docs.apifox.com/import-openapi-swagger).
+
+The local SQLite `reports` table retains up to 100 reports totaling at most 128 MiB. The oldest reports expire first.
+
+</details>
+
+<details>
+<summary>Validate offline, preview folders and confirm sync</summary>
 
 `apifox_docs_preview` and `dryRun` use local information only. They do not include remote sections. Avoid overwriting existing documentation with an incomplete offline preview. For a dry run of `apifox_docs_sync`, substitute an ID from your scan.
 
@@ -199,11 +226,11 @@ Reports stay on this machine. The database retains up to 100 reports totaling at
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"dryRun":true}
 ```
 
-**Preview folders online without uploading.** Replace `dryRun: true` with `previewFolders: true`. Keep the required `confirm: true`. Offline validation accepts neither `previewFolders: true` nor `folderChoices`.
+**Preview folders online without uploading.** Replace `dryRun: true` with `previewFolders: true`. Keep `confirm: true`. Offline validation does not accept folder choices.
 
-1. Omit `folderChoices` on the first preview. Check `folderEditor.items` for eligible new endpoints and `folderEditor.paths` for available folders. Review root destinations in `rootIds` and conflicts in `conflictIds`. If `truncated: true`, use `apifox_docs_report` to read the full report first. If the full result has no `folderEditor`, omit manual choices.
-2. To preview again, include all manual choices in `folderChoices` and omit unchanged rows. Use an exact listed folder `path` or `""` to explicitly select root. In the preview, `source: "manual"` marks a manual choice. A missing `path` means root for manual choices and no match otherwise.
-3. Use `remember: true` only for a non-root folder on a row with a `prefix`. To save a rule, include that row even if you accept the suggestion. `previousPath` is the folder in the existing rule for that prefix.
+1. Omit `folderChoices` at first. Check `folderEditor.items` for eligible new endpoints, `folderEditor.paths` for destinations, `rootIds` for root items and `conflictIds` for conflicts. Read any `report` first. Omit manual choices if the full result has no `folderEditor`.
+2. Preview again with all manual choices in `folderChoices`. Use a listed folder `path` or `""` for root. The preview marks manual choices with `source: "manual"`.
+3. Use `remember: true` only on rows with a `prefix` and a non-root folder. Include the row even if you accept its suggestion. `previousPath` is the previous folder for that prefix.
 
 ```json
 {"endpointIds":["POST /api/v2/orders/create"],"confirm":true,"previewFolders":true,"folderChoices":[{"id":"POST /api/v2/orders/create","path":"Store/Orders","remember":true}]}
@@ -213,7 +240,9 @@ Reports stay on this machine. The database retains up to 100 reports totaling at
 
 The `root` argument names a local folder, not an Apifox folder. Use the same `root` for scan, preview and sync. An explicit `root` uses that folder’s binding and leaves the session selection intact.
 
-**Find uploads to a temporary destination.** If you set `folderId`, `schemaFolderId`, `branchId` or `moduleId` for an upload, use the original session, folder, project and Git branch. Pass the same IDs to `apifox_docs_history`, e.g. `{"action":"list","folderId":20,"branchId":22}`. Repeat them for each page, detail, summary or verification request. Omitted fields use the current binding. The panel only shows and clears history for the bound destination.
+**Find uploads.** For `apifox_docs_history` with `list`, pass a zero-based `offset` with `limit` for direct access or a `cursor` to continue, never both. If an upload specified `folderId`, `schemaFolderId`, `branchId` or `moduleId`, use the original session, folder, project and Git branch. Pass the same IDs on each query and check, e.g. `{"action":"list","folderId":20,"branchId":22}`. Omitted fields use the current binding. The panel only shows and clears history for the bound destination.
+
+</details>
 
 ## Advanced settings
 
@@ -226,9 +255,9 @@ Inferred PHP request bodies use `multipart/form-data`. Files retain `binary` for
 
 Comparisons and exports skip the global `Authorization` header, regardless of case. Other headers and query parameters with the same name are unaffected. Source locations, confidence and diagnostics stay local. Exported and synced documents omit `x-dsh-*` extensions.
 
-All selected IDs must match a fresh scan. The default `AUTO_MERGE` mode preserves existing folders. Uploads are grouped by full folder path and sent sequentially in batches of up to 50 per group. Root and existing endpoints without an exported folder are kept separate. A fixed `folderId` applies to the whole upload without adding folder paths.
+The default `AUTO_MERGE` does not delete other endpoints or move existing ones. `overwriteBehavior` also accepts `OVERWRITE_EXISTING`, `KEEP_EXISTING` or `CREATE_NEW`. All selected IDs must match a fresh scan. Uploads run sequentially by full folder path in batches of up to 50. Root and unknown original folders stay separate. A fixed `folderId` omits folder paths.
 
-If a complete export was available before upload, each subsequent batch checks a fresh export. If the destination disappears, the remote method or contract changes, or the check fails, the plugin stops. Preview again before continuing. Cancellation stops future batches. Completed batches remain in Apifox. Interrupted jobs do not resume automatically.
+If a complete export was available before upload, subsequent batches check fresh exports. A missing folder, changed method or contract, or failed check stops the upload until you preview again. Closing the panel does not cancel it. Cancellation stops future batches without rolling back completed ones. Interrupted jobs do not resume automatically. For partial failures, `ok` is `false`; see `errors`.
 
 `batches[].target` records the requested destination. `folderCheck` counts `matched`, `mismatch` and `pending` among successful uploads. Use `apifox_docs_history` with `detail` for individual observations or `{"action":"checkFolders","operationId":"<operation ID>"}` to update them. For results over 4 KiB, see the [tool reference](#tool-reference) to read the full report.
 
@@ -252,9 +281,11 @@ Desktop alerts require a connected client with a mounted session header. A blank
 <details>
 <summary>Watchers and caching</summary>
 
-Bound sessions share directory watchers. Up to eight directories are watched with two concurrent scans. Extra directories queue. Saves are grouped over 400 ms by default, up to five seconds. Automatic scans of one folder start at least two seconds apart. A pause persists across reloads until you click **Resume watching**.
+Watching starts when the baseline is ready and continues with the panel closed until the host releases the session. Sessions share scans for the same folder. Up to eight folders are watched with two concurrent scans. Extra folders queue. Saves are grouped over 400 ms by default, up to five seconds. Automatic scans of one folder start at least two seconds apart.
 
-Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files from 100 candidate files onward. Open **More actions → Statistics and diagnostics** in the session panel to check timings and cache hits.
+**Pause watching** or `stop` pauses the current session without cancelling confirmed uploads. The pause persists across reloads and relinking until you click **Resume watching**.
+
+Under **Settings → Apifox Docs → Advanced options**, automatic incremental scanning caches parsed files from 100 candidate files onward. You can force it on or off or compare against a full scan, which uses the full result. Use **More actions → Statistics and diagnostics** to check timings and cache hits.
 
 Click **Clear scan cache for this folder** in that dialog to reparse files on the next scan. This keeps baselines, confirmations and ignores. **Do not delete the database to clear the cache.** It also holds records for other projects.
 
@@ -269,7 +300,7 @@ The plugin stores local state in `~/.dsh/apifox-docs/state.sqlite`: folder bindi
 
 The folder index is scoped to the Apifox project, branch and module. It caches only observed folder paths and hashed prefix evidence, not the exported document. Every check still requires a fresh export. Explicit mappings are stored separately and are not evicted with the derived index.
 
-Baselines distinguish local repository, subdirectory, Git branch, Apifox project and target branch. Without Git, the actual folder identifies the local project.
+Baselines distinguish Git repository, subdirectory, Git branch, Apifox project, target branch, module and fixed endpoint and schema folder IDs. Without Git, the actual folder identifies the local project.
 
 Local changes are independent of the sync baseline and scoped by actual folder, Git branch, Apifox destination and scan scope. Tracking resumes after restart. When the parser version changes, the next complete, stable scan establishes a new starting point without keeping summaries of previous pending changes.
 

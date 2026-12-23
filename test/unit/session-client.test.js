@@ -775,6 +775,9 @@ test('会话面板以本地路径数为主入口，其他分类直达，首次�
   assert.ok(button(view, '查看并发布'));
   assert.equal(button(more, '查看并发布'), undefined);
   assert.ok(button(more, '同步历史'));
+  button(more, '目录映射').props.onClick();
+  assert.deepEqual(structuredClone(panel.calls.at(-1)), ['openContent', { initialKind: 'folders', directoryRevision: 'v1',
+    route: { sessionId: 'session-local', projectId: 11, revision: 'v1', scopeKey: 'scope' } }]);
   for (const [label, kind] of [['本地变化 1', 'local'], ['待同步 2', 'sync'], ['需处理 1', 'issues'], ['全部接口 7', 'catalog']]) {
     assert.equal(button(more, label), undefined);
     button(view, label).props.onClick();
@@ -912,6 +915,188 @@ test('变更工作台接收与会话共用的核对卡片，读屏能区分操�
   assert.ok(hasText(card, '正在比对接口定义'));
   assert.equal(field(card, 'progress').props['aria-label'], '核对 Apifox · 正在比对接口定义');
   assert.equal(field(card, 'progress').props.value, undefined);
+});
+
+function clientChunk(name) {
+  let result;
+  runInNewContext(readFileSync(new URL(`../../lib/client.${name}.js`, import.meta.url), 'utf8'), {
+    window: { __ModuleLoader__: { load(entry) { assert.equal(entry.chunk, `client.${name}.js`); result = entry.factory(); } } },
+  });
+  return result;
+}
+
+const mapped = { ...target, revision: 'v1', scopeKey: 'scope' };
+const mappings = { ok: true, scopeKey: 'scope', projectId: 11, mappingRevision: 'm1', remoteCheck: 'checked',
+  mappings: [{ prefix: '/api/orders', path: 'Shop/Orders' }, { prefix: '/api/cart', path: 'Old' }], directories: ['Shop', 'Shop/Orders'],
+  learned: [{ prefix: '/api/home', path: 'Shop' }], fixedFolderId: 42, truncated: true };
+
+async function folderPanel(t, folderMappings, language = 'zh', status = {}) {
+  const panel = await localPanel(t, { autoStatus: () => ({ ...ready, ...mapped, ...status }),
+    loadFolders: () => clientChunk('folders'), folderMappings }, language, async () => clientChunk('changes'),
+  { initialKind: 'folders', route: mapped });
+  const mount = node => panel.mount(node.props.key, node);
+  const section = mount(find(panel.view(), node => node.type?.name === 'ChangeSection'));
+  t.after(section.dispose);
+  section.render();
+  await setImmediate();
+  const workbench = mount(mount(section.render()).render());
+  const loader = mount(workbench.render());
+  t.after(loader.dispose);
+  loader.render();
+  await setImmediate();
+  const page = mount(find(loader.render(), node => node.type?.name === 'FolderPanel'));
+  t.after(page.dispose);
+  page.render();
+  await setImmediate();
+  const view = page.render;
+  const click = label => {
+    const node = button(view(), label);
+    assert.ok(node && !node.props.disabled, label);
+    return node.props.onClick();
+  };
+  const prefix = value => find(view(), node => node.type === 'input' && node.props['data-initial']).props.onChange({ target: { value } });
+  return { view, click, prefix, header: loader.render, workbench: workbench.render, calls: () => panel.calls
+    .filter(([method]) => method === 'folderMappings').map(([, args]) => args) };
+}
+
+test('目录映射复用工作台和目录搜索，自动学习只读，新增防丢失、重复和误选根目录', async t => {
+  const app = await folderPanel(t, args => args.action === 'add' ? { ...mappings, mappingRevision: 'm2',
+    mappings: [...mappings.mappings, { prefix: args.prefix, path: args.path }] } : mappings);
+  assert.ok(hasText(app.header(), '目录映射'));
+  assert.deepEqual(app.calls(), [{ ...mapped, action: 'refresh' }]);
+  assert.ok(hasText(app.view(), '本次导出不可见，不能自动归类'));
+  assert.ok(hasText(app.view(), '已指定接口目录 ID，优先于以下规则： 42'));
+  field(app.view(), 'input').props.onChange({ target: { value: 'ORDER' } });
+  assert.ok(hasText(app.view(), '/api/orders'));
+  assert.equal(hasText(app.view(), '/api/cart'), false);
+  app.click('自动学习 · 1');
+  assert.ok(hasText(app.view(), '/api/home'));
+  assert.ok(hasText(app.view(), '自动学习结果不完整。'));
+  assert.equal(button(app.view(), '删除'), undefined);
+  app.click('新增映射');
+  assert.ok(button(app.view(), '保存').props.disabled);
+  assert.equal(button(app.view(), 'Apifox 根目录'), undefined);
+  app.prefix('/api/orders');
+  app.click('Shop');
+  assert.ok(button(app.view(), '保存').props.disabled);
+  app.prefix('/api/{id}');
+  assert.ok(button(app.view(), '保存').props.disabled);
+  app.prefix('/api/news');
+  app.click('取消');
+  assert.ok(hasText(app.view(), '放弃尚未保存的修改？'));
+  app.click('继续编辑');
+  assert.equal(button(app.view(), 'Shop').props['aria-pressed'], true);
+  await app.click('保存');
+  assert.deepEqual(app.calls().at(-1), { ...mapped, action: 'add', prefix: '/api/news', path: 'Shop', mappingRevision: 'm1' });
+  assert.ok(hasText(app.view(), '/api/news'));
+  app.click('编辑 · /api/cart');
+  app.prefix('/api/other');
+  app.click('取消');
+  app.click('放弃修改');
+  assert.equal(app.calls().length, 2);
+  button(app.header(), '返回工作台').props.onClick();
+  assert.equal(app.workbench().props.initialKind, 'local');
+});
+
+test('编辑期间目录消失时保留前缀并刷新；若规则已变则不覆盖', async t => {
+  for (const changed of [false, true]) {
+    let count = 0;
+    const app = await folderPanel(t, args => {
+      if (args.action === 'refresh') return !count++ ? mappings : { ...mappings, directories: ['New'],
+        mappingRevision: changed ? 'm2' : 'm1' };
+      return args.path === 'New' ? mappings : { ok: false, code: 'FOLDER_NOT_FOUND' };
+    });
+    app.click('新增映射');
+    app.prefix('/api/returns');
+    app.click('Shop');
+    await app.click('保存');
+    assert.ok(button(app.view(), '保存').props.disabled);
+    await app.click('保留前缀并刷新目录');
+    if (changed) {
+      assert.ok(button(app.view(), '放弃并刷新'));
+      assert.equal(button(app.view(), '保存'), undefined);
+      continue;
+    }
+    assert.ok(button(app.view(), '保存').props.disabled);
+    app.click('New');
+    await app.click('保存');
+    assert.deepEqual(app.calls().at(-1), { ...mapped, action: 'add', prefix: '/api/returns', path: 'New', mappingRevision: 'm1' });
+  }
+});
+
+test('目录映射达到条数上限只禁用新增', async t => {
+  const app = await folderPanel(t, () => ({ ...mappings, mappings: Array.from({ length: 1000 }, (_, i) => ({ prefix: '/api/' + i, path: 'Shop' })) }));
+  assert.ok(button(app.view(), '新增映射').props.disabled);
+  app.click('编辑 · /api/0');
+  app.click('取消');
+  app.click('删除 · /api/0');
+  assert.ok(button(app.view(), '确认删除'));
+});
+
+test('目录编辑失败保留草稿，过期阻止覆盖，刷新后使用最新版本', async t => {
+  const errors = ['REMOTE_UNAVAILABLE', 'PLAN_CHANGED'];
+  const app = await folderPanel(t, args => args.action === 'refresh' ? { ...mappings, mappingRevision: errors.length ? 'm1' : 'm3' }
+    : errors.length ? { ok: false, code: errors.shift() } : mappings, 'en');
+  app.click('Edit · /api/cart');
+  app.prefix('/api/basket');
+  app.click('Shop/Orders');
+  await app.click('Save');
+  const args = { ...mapped, action: 'edit', originalPrefix: '/api/cart', prefix: '/api/basket', path: 'Shop/Orders' };
+  assert.deepEqual(app.calls().at(-1), { ...args, mappingRevision: 'm1' });
+  assert.ok(hasText(app.view(), 'Cannot verify folders. Check connectivity and export permissions, then retry.'));
+  await app.click('Save');
+  assert.equal(button(app.view(), 'Save'), undefined);
+  app.click('Discard and refresh');
+  await setImmediate();
+  app.click('Edit · /api/cart');
+  app.prefix('/api/basket');
+  app.click('Shop/Orders');
+  await app.click('Save');
+  assert.deepEqual(app.calls().at(-1), { ...args, mappingRevision: 'm3' });
+});
+
+test('导出不可用时仅允许确认删除本地映射，不把未核对当作目录失效', async t => {
+  const app = await folderPanel(t, ({ action }) => ({ ...mappings, remoteCheck: action === 'refresh' ? 'unavailable' : 'unchecked',
+    directories: [], learned: [], mappings: action === 'remove' ? [] : mappings.mappings }), 'zh', { scan: { phase: 'failed' } });
+  assert.ok(button(app.view(), '新增映射').props.disabled);
+  assert.ok(button(app.view(), '编辑').props.disabled);
+  assert.equal(hasText(app.view(), '本次导出不可见，不能自动归类'), false);
+  app.click('删除 · /api/cart');
+  app.click('取消');
+  assert.equal(app.calls().length, 1);
+  app.click('删除 · /api/orders');
+  await app.click('确认删除');
+  assert.deepEqual(app.calls().at(-1), { ...mapped, action: 'remove', prefix: '/api/orders', mappingRevision: 'm1' });
+  assert.ok(hasText(app.view(), '本地映射已删除。'));
+});
+
+test('跨绑定结果不展示，离开后忽略目录请求，重复写入只提交一次', async () => {
+  const { controller } = clientChunk('folders');
+  const deferred = Promise.withResolvers();
+  const calls = [];
+  let state;
+  const model = controller({ folderMappings(args) {
+    calls.push(args);
+    if (calls.length === 1) return { ...mappings, scopeKey: 'wrong' };
+    if (calls.length === 2) throw new Error('unavailable');
+    if (args.action === 'list') return { ...mappings, remoteCheck: 'unchecked', directories: [], learned: [] };
+    return deferred.promise;
+  } }, mapped, next => { state = next; });
+  await model.refresh();
+  assert.equal(state.error, 'PLAN_CHANGED');
+  assert.equal(state.data, null);
+  await model.refresh();
+  assert.equal(calls.at(-1).action, 'list');
+  assert.equal(state.data.remoteCheck, 'unchecked');
+  const draft = { action: 'remove', revision: 'm1', prefix: '/api/cart' };
+  const pending = model.save(draft);
+  await model.save(draft);
+  assert.equal(calls.length, 4);
+  const before = state;
+  model.dispose();
+  deferred.resolve(mappings);
+  await pending;
+  assert.equal(state, before);
 });
 
 test('failed checks preserve stale counts in ready mode and a changed binding clears them', async (t) => {

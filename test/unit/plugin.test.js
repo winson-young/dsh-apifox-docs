@@ -67,7 +67,7 @@ test('运行状态读取当前配置，但未绑定会话不会使用旧全局�
 
 test('插件工具可注册，未配置时拒绝同步，且要求确认', async t => {
   const { tools } = await isolatedHost(t);
-  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'report', 'sync', 'baseline', 'history', 'local_changes', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
+  assert.deepEqual([...tools.keys()], ['status', 'scan', 'diff', 'preview', 'report', 'sync', 'baseline', 'history', 'folder_mappings', 'local_changes', 'watch'].map((suffix) => 'apifox_docs_' + suffix));
   const sync = tools.get('apifox_docs_sync');
   const result = await sync.execute({ endpointIds: ['GET /test'], confirm: true });
   assert.equal(result.ok, false);
@@ -97,13 +97,16 @@ test('基线工具遇到旧库时拒绝查看和重置，不将它当成空库�
   }
 });
 
-test('本地变化工具未取得主会话或工作目录时拒绝查询和处理', async () => {
+test('本地变化与目录映射工具未取得主会话或工作目录时拒绝查询和处理', async () => {
   const { ctx, tools } = host();
   apply(ctx, {});
   const local = tools.get('apifox_docs_local_changes');
+  const folders = tools.get('apifox_docs_folder_mappings');
   assert.equal((await local.execute({})).code, 'SESSION_UNAVAILABLE');
+  assert.equal((await folders.execute({ action: 'list' })).code, 'SESSION_UNAVAILABLE');
   for (const header of [{ id: 'one' }, { id: 'two', cwd: process.cwd(), origin: 'subagent' }]) {
-    const result = await local.execute({ action: 'dismiss', id: 'GET /x', version: 'f'.repeat(64) }, { agent: { session: { header } } });
-    assert.equal(result.code, 'SESSION_UNAVAILABLE');
+    const exec = { agent: { session: { header } } };
+    assert.equal((await local.execute({ action: 'dismiss', id: 'GET /x', version: 'f'.repeat(64) }, exec)).code, 'SESSION_UNAVAILABLE');
+    assert.equal((await folders.execute({ action: 'remove', prefix: '/items', mappingRevision: 'empty' }, exec)).code, 'SESSION_UNAVAILABLE');
   }
 });

@@ -61,7 +61,7 @@ function browserNotifications(t, permission) {
 
 let notificationAdapter;
 function setup(browserEntry, { overview = missing, refresh = missing, saved = false, writable = true, accept = true, rpc,
-  askOnChange = false, badge = true, notifications = notificationAdapter } = {}) {
+  askOnChange = false, badge = true, notifications = notificationAdapter, loadFolders } = {}) {
   let hookIndex;
   let currentHooks;
   function useState(initial) {
@@ -85,6 +85,7 @@ function setup(browserEntry, { overview = missing, refresh = missing, saved = fa
   };
   require.async = async (name) => {
     if (name === './client.notifications.js') return notifications;
+    if (name === './client.folders.js') return loadFolders();
     if (name === './client.notice-badge.js') return {
       registerNoticeBadge(_ctx, _React, api, loadChanges) {
         assert.equal(typeof loadChanges, 'function');
@@ -189,6 +190,18 @@ test('Apifox 设置页', async (t) => {
   notificationAdapter = browserEntry.factory();
   await import('../../lib/client.js');
   assert.equal(browserEntry.id, 'dsh-apifox-docs');
+
+  await t.test('目录映射按需加载，并通过同名 RPC 传递当前绑定参数', async t => {
+    const loadFolders = t.mock.fn(() => ({ createFolderPanel: true }));
+    const call = t.mock.fn(async () => ({ ok: true, value: { ok: false, code: 'PLAN_CHANGED' } }));
+    const page = setup(browserEntry, { rpc: { call }, loadFolders });
+    t.after(() => page.dispose());
+    assert.equal(loadFolders.mock.callCount(), 0);
+    assert.deepEqual(await page.api.loadFolders(), { createFolderPanel: true });
+    const args = { sessionId: 's', projectId: 7, revision: 'r', scopeKey: 'scope', action: 'list' };
+    assert.deepEqual(await page.api.folderMappings(args), { ok: false, code: 'PLAN_CHANGED' });
+    assert.deepEqual(call.mock.calls[0].arguments, ['/apifox-docs', 'folderMappings', args]);
+  });
 
   await t.test('检查按会话传递绑定版本，状态订阅从游标续读并在取消时终止', async (t) => {
     const pending = Promise.withResolvers();
