@@ -40,8 +40,51 @@ test('缺库时读取不建目录；各类状态只使用同一数据库，事�
   try {
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table'").get().n, 14);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table'").get().n, 16);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='folder_index'").get());
   } finally { db.close(); }
+});
+
+test('已有格式 3 的目录索引只在首次写入时建表，建表随同事务提交或回滚', async t => {
+  const home = await temporary(t);
+  withStore(home, true, s => s.put('baselines', 'project', 'preserve'));
+  const path = databasePath(home);
+  const db = new DatabaseSync(path);
+  try { db.exec('DROP TABLE IF EXISTS folder_index'); } finally { db.close(); }
+  const before = await readFile(path);
+  const table = 'folder_index';
+  withStore(home, false, s => {
+    assert.equal(s.stat(table, 'a'), undefined);
+    assert.equal(s.get(table, 'a', 10), undefined);
+    assert.deepEqual(s.list(table), []);
+  });
+  assert.deepEqual(await readFile(path), before);
+  withStore(home, true, s => {
+    assert.equal(s.touch(table, 'a'), false);
+    assert.equal(s.remove(table, 'a'), false);
+    s.put('history', 'item', 'unrelated');
+  });
+  assert.throws(() => withStore(home, true, s => {
+    s.put(table, 'a', 'temp');
+    assert.equal(s.get(table, 'a').value, 'temp');
+    throw new Error('rollback');
+  }), /rollback/);
+  const check = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='folder_index'").get(), undefined);
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 3);
+  } finally { check.close(); }
+  withStore(home, true, s => {
+    assert.equal(s.get(table, 'a'), undefined);
+    s.put(table, 'a', 'first');
+    s.put(table, 'b', 'second');
+    assert.equal(s.list(table).length, 2);
+  });
+  withStore(home, false, s => {
+    assert.equal(s.get(table, 'a').value, 'first');
+    assert.equal(s.get('baselines', 'project').value, 'preserve');
+    assert.equal(s.get('history', 'item').value, 'unrelated');
+  });
 });
 
 test('不同版本的插件数据库拒绝读写，不进行迁移或重置', async t => {

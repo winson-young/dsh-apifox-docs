@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readInventory, recommendFolders } from '../../lib/changes/inventory.js';
+import { readInventory } from '../../lib/changes/inventory.js';
+import { recommendForUpload } from '../../lib/folder-policy.js';
+
+const recommendFolders = (inventory, endpoints) => recommendForUpload(inventory, { endpoints }, undefined, {}).folders;
 
 const config = { projectId: 17, accessToken: 'mock-test-secret' };
 const doc = { openapi: '3.0.1', info: { title: 'Example', version: '1' }, paths: {} };

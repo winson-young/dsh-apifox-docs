@@ -278,7 +278,8 @@ test('历史目录按上传来源选择文案，不把未知原目录或固定 I
   assert.equal(label({ source: 'existing', path: '订单/列表' }), 'keepFolder · 订单/列表');
   assert.equal(label({ source: 'fixed', folderId: 1234 }), 'fixedFolder 1234');
   assert.equal(label({ source: 'root' }), 'confirmedRoot');
-  for (const [source, reason] of [['sibling', 'samePath'], ['controller', 'sameController'], ['prefix', 'sharedPrefix'], ['previous', 'previousFolder']]) {
+  for (const [source, reason] of [['sibling', 'samePath'], ['controller', 'sameController'], ['prefix', 'sharedPrefix'],
+    ['hierarchy', 'folderHierarchy'], ['mapping', 'folderMapping'], ['previous', 'previousFolder']]) {
     assert.equal(label({ source, path: 'Shop/Users' }), `suggestedFolder · Shop/Users · ${reason}`);
   }
 });

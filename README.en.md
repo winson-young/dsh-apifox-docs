@@ -149,7 +149,8 @@ If a selected remote structure changes after preview, the plan expires. Rescan, 
 
 - A path counts as published if any method exists remotely. A GET definition cannot supply the previous fields of a POST.
 - If the last remote method disappears, the local path returns as added or uncertain. Select it manually.
-- Folder suggestions use the previous folder, matching paths, controllers or path prefixes. The preview may suggest `Store/Orders/Returns`. Empty groups cannot be inferred. An explicit destination folder ID takes priority. Preview again if the suggestion changes. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
+- **Where do new endpoints go?** An explicit folder ID takes priority. Otherwise, the plugin checks other methods on the same path, previously used folders still visible in the export, the same controller, the longest consistent path prefix and exact URL segments matching an existing folder hierarchy. For example, if `/marketing/dealer/list` and its peers are in `marketing/dealer`, the plugin suggests that folder for `/marketing/dealer/export`. Empty folders cannot be inferred. [Apifox folder reference](https://docs.apifox.com/x-apifox-folder)
+- **Conflicting folder matches** are flagged in the preview instead of picking a destination. For example, the controller may point to “Marketing” while the path prefix points to “Archive”. Missing folder information alone is shown as “No matching folder”. Preview again if the suggestion changes.
 - **Unmatched folders** block the whole upload, including single endpoints, first publishes and retries. If the export fails, the plugin does not reuse cached suggestions. A fixed ID suppresses folder paths. Automatic merge does not move existing endpoints.
 - **Sync history** shows each requested folder and why it was chosen (path, fixed ID, keep existing or explicitly approved root). This is not verification of the final remote location.
 
@@ -246,6 +247,8 @@ Click **Clear scan cache for this folder** in that dialog to reparse files on th
 Suggestions use Git and Composer metadata, folder names and past selections. Temporary overrides expire when the host releases the session or the plugin reloads. Changing a folder default invalidates affected plans and stops pending uploads. Verify any requests already sent.
 
 The plugin stores local state in `~/.dsh/apifox-docs/state.sqlite`: folder bindings, session preferences, project matching history, baselines, scan cache, watcher state, notification receipts, local changes, publish logs, sync history and tool reports. DSH still manages plugin settings and credentials.
+
+The folder index is scoped to the Apifox project, branch and module. It caches only observed folder paths and hashed prefix evidence, not the exported document. Every check still requires a fresh export. Explicit mappings are stored separately and are not evicted with the derived index.
 
 Baselines distinguish local repository, subdirectory, Git branch, Apifox project and target branch. Without Git, the actual folder identifies the local project.
 

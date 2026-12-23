@@ -1136,6 +1136,43 @@ test('首次上传按方法数汇总目录，远端核对不可用时保留本�
   assert.deepEqual(panel.calls.at(-1), ['publishConfirm', { ...target, planId: 'plan1', confirmRoot: true }]);
 });
 
+test('首次预览按来源显示目录，冲突项必须明确授权根目录', async t => {
+  const panel = await localPanel(t, {
+    autoStatus: () => ready,
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined, total: 4,
+      folders: [{ path: '商店/订单', methods: ['hierarchy', 'mapping', 'prefix'].map(source => ({ id: 'GET /' + source, source })) }],
+      rootIds: ['GET /new'], conflictIds: ['GET /new'], rootConfirmed: true } }),
+    publishConfirm: () => ({ ok: true, job: running }),
+  }, 'zh');
+  button(panel.view(), '查看并发布').props.onClick();
+  await setImmediate();
+  for (const text of ['URL 目录层级', '已保存的路径映射', '自动学习的最长一致路径前缀', '目录依据冲突', 'GET /new']) {
+    assert.ok(hasText(panel.view(), text), text);
+  }
+  const confirm = () => button(panel.view(), '确认上传').props;
+  assert.equal(confirm().disabled, true);
+  confirm().onClick();
+  assert.equal(panel.calls.at(-1)[0], 'publishPlan');
+  field(panel.view(), 'input').props.onChange({ target: { checked: true } });
+  confirm().onClick();
+  await setImmediate();
+  assert.deepEqual(panel.calls.at(-1), ['publishConfirm', { ...target, planId: 'plan1', confirmRoot: true }]);
+});
+
+test('首发拒绝目录冲突清单格式错误、重复或超出未匹配范围的计划', async t => {
+  for (const conflictIds of [null, 'GET /new', [1], ['GET /other'], ['GET /new', 'GET /new']]) {
+    const panel = await localPanel(t, {
+      autoStatus: () => ready,
+      publishPlan: () => ({ ok: true, plan: { ...initialPlan, targetEndpointFolderId: undefined,
+        rootIds: ['GET /new'], conflictIds } }),
+    }, 'zh');
+    button(panel.view(), '查看并发布').props.onClick();
+    await setImmediate();
+    assert.ok(hasText(panel.view(), '预览已失效，请重新预览并核对目标。'));
+    assert.equal(button(panel.view(), '确认上传'), undefined);
+  }
+});
+
 test('首发预览到期撤销根目录授权，即使复用原方法重新预览也不保留勾选', async t => {
   let attempt = 0;
   const panel = await localPanel(t, {
@@ -1162,17 +1199,21 @@ test('全局重试可分页查看所有未匹配项，筛选不缩小确认范�
   const rootIds = Array.from({ length: 21 }, (_, index) => 'POST /shop/' + index);
   const panel = await localPanel(t, {
     autoStatus: () => ({ ...ready, job: { ...running, phase: 'partial', failed: 22 } }),
-    publishPlan: () => ({ ok: true, plan: { ...initialPlan, retry: true, total: 22, targetEndpointFolderId: undefined, rootIds, keptCount: 1 } }),
+    publishPlan: () => ({ ok: true, plan: { ...initialPlan, retry: true, total: 22, targetEndpointFolderId: undefined,
+      rootIds, conflictIds: [rootIds.at(-1)], keptCount: 1 } }),
     publishConfirm: () => ({ ok: false, code: 'ROOT_CONFIRM_REQUIRED' }),
   });
   button(panel.view(), 'Preview failed uploads').props.onClick();
   await setImmediate();
   assert.ok(hasText(panel.view(), 'Keep existing folders'));
+  assert.ok(hasText(panel.view(), 'Conflicting matches prevented automatic folder assignment. Affected operations: 1.'));
   assert.equal(hasText(panel.view(), rootIds.at(-1)), false);
   const pager = find(panel.view(), node => node.type?.name === 'Pager');
   button(pager.type(pager.props), 'Next').props.onClick();
   assert.ok(hasText(panel.view(), rootIds.at(-1)));
+  assert.ok(hasText(panel.view(), 'Conflicting folder matches'));
   field(panel.view(), 'input').props.onChange({ target: { value: '/shop/0' } });
+  assert.equal(hasText(panel.view(), 'Conflicting folder matches'), false);
   assert.ok(hasText(panel.view(), rootIds[0]));
   assert.ok(hasText(panel.view(), 'Use the Apifox root folder for all 21 unmatched operations this time'));
   assert.ok(hasText(panel.view(), 'Matches: 1 / 21. Approval covers all 21 operations.'));

@@ -121,6 +121,29 @@ test('目录未匹配或远端不可用时整次拦截，显式确认才允许�
   assert.deepEqual(endpoint.tags, ['不应建目录']);
 });
 
+test('工具报告冲突数，目录层级仅在证据一致时写入最终请求', async t => {
+  const storageHome = await tempHome(t);
+  const scan = await multiMethodScan();
+  const added = route('/sales/orders/new');
+  scan.endpoints = [added];
+  const rows = new Map([['GET /sales/orders/list', '旧目录'], ['GET /other', 'sales/orders']]);
+  const sent = [];
+  const upload = () => runSync({ root, endpointIds: [added.id], confirm: true }, config, execution, {
+    scan, storageHome, inventoryReader: async () => new Map(rows), fetchImpl: async (_, init) => {
+      sent.push(JSON.parse(JSON.parse(init.body).input).paths);
+      return respond(200, success());
+    },
+  });
+  const denied = await upload();
+  assert.equal(denied.code, 'ROOT_CONFIRM_REQUIRED');
+  assert.equal(denied.conflictCount, 1);
+  assert.equal(sent.length, 0);
+  rows.delete('GET /sales/orders/list');
+  const committed = await upload();
+  assert.ok(committed.ok, JSON.stringify(committed));
+  assert.equal(sent[0][added.path].get['x-apifox-folder'], 'sales/orders');
+});
+
 test('直接工具按完整扫描推荐、恢复上次目录，已有接口缺目录仍保留原位', async t => {
   const { createHistory } = await import('../../lib/history/service.js');
   const storageHome = await tempHome(t);
@@ -152,6 +175,7 @@ test('直接工具按完整扫描推荐、恢复上次目录，已有接口缺�
       { source: from, path: '资产/档案' }, { source: 'existing' },
     ]);
     inventory.delete(source.id);
+    inventory.set('GET /still-present', '资产/档案');
   }
 });
 

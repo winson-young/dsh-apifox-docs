@@ -474,15 +474,19 @@ test('不恢复旧快照中的手选或自动勾选项', async () => {
 test('同步预览区分方法目录依据、保留原目录和未匹配项，配置的目录优先', () => {
   const op = (method, source, path) => ({ id: `${method} /orders/${method}`, kind: 'added', folder: path && { path, source } });
   const items = [op('GET', 'existing', '订单'), op('POST', 'sibling', '订单'), op('PUT', 'prefix', '商店'),
-    op('PATCH', 'controller', '更新'), op('OPTIONS', 'previous', '历史'), op('DELETE')];
+    op('PATCH', 'controller', '更新'), op('OPTIONS', 'previous', '历史'),
+    op('HEAD', 'hierarchy', '订单/列表'), op('TRACE', 'mapping', '已存'), op('DELETE')];
   const label = (key) => key;
   const rows = syncPreview({ items }, label);
   assert.deepEqual(rows.map(({ id }) => id), items.map(({ id }) => id));
   assert.deepEqual(rows.map(({ label }) => label), ['added · originalFolder · 订单',
     'added · suggestedFolder · 订单 · samePath', 'added · suggestedFolder · 商店 · sharedPrefix',
     'added · suggestedFolder · 更新 · sameController', 'added · suggestedFolder · 历史 · previousFolder',
+    'added · suggestedFolder · 订单/列表 · folderHierarchy', 'added · suggestedFolder · 已存 · folderMapping',
     'added · keepFolder']);
   assert.equal(syncPreview({ items, rootIds: ['DELETE /orders/DELETE'] }, label).at(-1).label, 'added · unmatchedFolders');
+  const rootIds = ['DELETE /orders/DELETE'];
+  assert.equal(syncPreview({ items, rootIds, conflictIds: rootIds }, label).at(-1).label, 'added · folderConflict');
   const forced = syncPreview({ items, targetEndpointFolderId: 21 }, label);
   assert.ok(forced.every(({ label }) => label === 'added'));
 });

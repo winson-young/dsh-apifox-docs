@@ -29,7 +29,7 @@ test('每项保留上传前选定的目录及来源，结算、重启和核实�
   const { storageHome, history, identity } = await fixture(t);
   const destinations = [
     { source: 'existing' }, { source: 'existing', path: '订单/历史' },
-    ...['sibling', 'controller', 'prefix', 'previous'].map(source => ({ source, path: `订单/${source}` })),
+    ...['sibling', 'controller', 'prefix', 'hierarchy', 'mapping', 'previous'].map(source => ({ source, path: `订单/${source}` })),
     { source: 'fixed', folderId: 42 }, { source: 'root' },
   ];
   const items = destinations.map((destination, i) => ({ endpointId: `GET /orders/${i}`, destination }));
@@ -55,6 +55,7 @@ test('仅上传操作要求目录；拒绝伪造来源、冲突参数及无效�
   for (const destination of [
     { source: 'unknown', path: 'test' }, { source: 'root', path: 'test' }, { source: 'root', folderId: 42 },
     { source: 'existing', folderId: 42 }, { source: 'prefix', path: 'test', folderId: 42 },
+    { source: 'mapping', folderId: 42 }, { source: 'hierarchy' }, { source: 'mapping', path: ' ' },
     { source: 'fixed', folderId: 42, path: 'test' }, { source: 'sibling' }, { source: 'previous', path: ' ' },
     { source: 'controller', path: 'a\x00b' }, { source: 'existing', path: 'a'.repeat(513) },
     ...[undefined, 0, 1.5, '42', Number.MAX_SAFE_INTEGER + 1].map(folderId => ({ source: 'fixed', folderId })),

@@ -650,7 +650,8 @@ test('工作台勾选仅对当前计划有效，单项重试也不可跳过根�
     changePrepare: ({ selected, action, verifiedRemote }) => ({ ok: true, plan: { action, verifiedRemote, planId: 'plan',
       projectId: target.projectId, scopeKey: target.scopeKey, version: 'first', total: selected.length,
       ids: selected.map(item => item.id), items: selected.map(({ id }) => items.find(item => item.id === id)),
-      expiresAt: Date.now() + 60000, remoteCheck: 'unavailable', rootIds: [selected[0].id], rootConfirmed: true } }),
+      expiresAt: Date.now() + 60000, remoteCheck: 'unavailable', rootIds: [selected[0].id],
+      conflictIds: [selected[0].id], rootConfirmed: true } }),
     changeCommit: () => ({ ok: true }),
   });
   await app.model.list();
@@ -660,7 +661,7 @@ test('工作台勾选仅对当前计划有效，单项重试也不可跳过根�
   const text = renderWorkspace(app, undefined, 'overview', controls);
   assert.match(text, /rootUnchecked/);
   assert.ok(text.includes('unmatchedFolders (1)'));
-  assert.ok(text.includes('/new'));
+  assert.match(text, /folderConflictHint.*[/]new.*folderConflict/);
   assert.match(text, /保留原目录/);
   const checkbox = controls.find(control => control.type === 'checkbox');
   assert.equal(checkbox.checked, false);
@@ -770,6 +771,12 @@ test('preview identity, scope, revision, rows and expiry must match', () => {
   const matches = (patch) => validPlan({ ...plan, ...patch }, 'sync', 3, selected, plan);
   assert.ok(matches({}));
   assert.ok(matches({ rootIds: ['a'] }));
+  assert.ok(matches({ rootIds: ['a'], conflictIds: ['a'] }));
+  assert.ok(matches({ conflictIds: [] }));
+  assert.equal(matches({ conflictIds: ['a'] }), false);
+  for (const conflictIds of [null, 'a', [1], ['x'], ['a', 'a']]) {
+    assert.equal(matches({ rootIds: ['a'], conflictIds }), false);
+  }
   for (const patch of [{ rootIds: ['a'], targetEndpointFolderId: 123 }, { rootIds: ['x'] },
     { rootIds: ['a', 'a'] }, { rootIds: 'a' }]) assert.equal(matches(patch), false);
   for (const patch of [{ scopeKey: undefined }, { version: undefined }, { expiresAt: undefined }, { items: undefined },

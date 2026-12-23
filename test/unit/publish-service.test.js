@@ -233,6 +233,31 @@ test('手动重扫按路径恢复远端缺失的接口，保留同步历史和�
   assert.equal(all(await list('synced'))[0].remoteMissing, undefined);
 });
 
+test('首发和单项预览均阻止冲突自动归类，保存映射或目录变化后旧授权作废', async t => {
+  const { saveMappings } = await import('../../lib/folder-index/mappings.js');
+  const rows = new Map([['GET /v2/assets/one', '甲'], ['GET /v2/assets/two', '乙']]);
+  const { home, call, status, requests } = await fixture(t, () => 1, undefined, async () => new Map(rows));
+  const { revision, scopeKey } = await status();
+  const { plan } = await call('publishPlan');
+  assert.ok(plan.conflictIds.length > 0 && plan.conflictIds.every(id => plan.rootIds.includes(id)));
+  assert.equal((await call('publishConfirm', { planId: plan.planId })).code, 'ROOT_CONFIRM_REQUIRED');
+  const list = await call('changeList', { revision, scopeKey, kind: 'unpublished', refresh: true });
+  const row = list.items.find(item => item.path === '/v2/assets');
+  const prepare = () => call('changePrepare', { revision, scopeKey, action: 'sync', expectedVersion: list.version,
+    selected: [{ id: row.id, version: row.version }] });
+  const preview = await prepare();
+  assert.deepEqual(preview.plan.conflictIds, [row.id]);
+  assert.ok(saveMappings(home, { projectId: 7 }, [{ prefix: '/v2/assets', path: '乙' }]));
+  const result = await call('changeCommit', { revision, scopeKey, expectedVersion: list.version,
+    planId: preview.plan.planId, confirmRoot: true });
+  assert.equal(result.code, 'PLAN_CHANGED');
+  const fixed = await call('publishPlan');
+  assert.ok(fixed.plan.folders.some(folder => folder.path === '乙' && folder.methods.some(item => item.source === 'mapping')));
+  rows.delete('GET /v2/assets/two');
+  assert.equal((await call('publishConfirm', { planId: fixed.plan.planId, confirmRoot: true })).code, 'PLAN_CHANGED');
+  assert.equal(requests(), 0);
+});
+
 test('远端核对失败时首发逐项预览根目录，未明确授权不启动、无上传', async t => {
   const { call, status, requests } = await fixture(t, () => 1, undefined, async () => { throw new Error('offline'); });
   const { plan } = await call('publishPlan');

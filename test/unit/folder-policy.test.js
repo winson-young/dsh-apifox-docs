@@ -11,7 +11,7 @@ const dir = 'marketing/dealer';
 test('经销商接口从同控制器匹配多级目录；指定 ID 不叠加路径，远端不可用不复用旧建议', () => {
   const inventory = new Map(existing.map(({ id }) => [id, dir]));
   const scan = { endpoints: [...existing, added] };
-  const folders = recommendForUpload(inventory, scan, undefined, {});
+  const { folders } = recommendForUpload(inventory, scan, undefined, {});
   const ids = [added.id];
   const auto = resolveDestinations(ids, { folders, inventory });
   assert.deepEqual(auto.rootIds, []);
@@ -38,9 +38,9 @@ test('无路径的已存在接口保留原位；同批未匹配接口与 CREATE_
 
 test('恢复目录保留斜线转义，空层级、控制字符和敏感目录均不出现在推荐中', () => {
   const scan = { endpoints: [added] };
-  const recommend = folderPath => recommendForUpload(new Map(), scan,
-    { confirmations: { [added.id]: { folderPath } } }, { accessToken: 'testSensitive' });
   const path = '用户/账号\\/资料';
+  const recommend = folderPath => recommendForUpload(new Map([['GET /other', path]]), scan,
+    { confirmations: { [added.id]: { folderPath } } }, { accessToken: 'testSensitive' }).folders;
   assert.deepEqual(recommend(path).get(added.id), { path, source: 'previous' });
   for (const bad of ['/', ' / ', '业务//子目录', '业务/  ', '业务/\n', '业务/testSensitive', '业务/token=abc']) {
     assert.equal(recommend(bad).size, 0);
