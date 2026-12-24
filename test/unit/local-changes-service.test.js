@@ -340,6 +340,24 @@ test('上传备选方法清空整组，确认后只提醒该方法的新变更�
   assert.equal((await a.dismiss(fixed.items[0])).code, 'PLAN_CHANGED');
 });
 
+test('仅本地详情返回有限的诊断字段，不传原始消息、敏感值或无关字段', async t => {
+  const { open, session, writes } = await setup(t);
+  const a = session(open());
+  await a.accept([], 1);
+  await a.accept([{ ...endpoint('id', 'POST'), confidence: 'uncertain', notes: ['private message'],
+    diagnosticCodes: ['body_unknown', 'response_schema_unknown'],
+    diagnosticFields: { body_unknown: ['status', 'af_hidden', 'key=value', 'x'.repeat(121)],
+      response_schema_unknown: ['data[0].id', 'data.name', 'data.a', 'data.b'], other: ['ignored'] },
+  }], 2);
+  const [row] = (await a.list()).items;
+  assert.equal(row.diagnosticFields, undefined);
+  const detail = await a.request('localDetail', row);
+  assert.deepEqual(detail.diagnosticFields, { body_unknown: ['status'],
+    response_schema_unknown: ['data[0].id', 'data.name', 'data.a', '…'] });
+  assert.doesNotMatch(JSON.stringify([detail, writes]), /private message|af_hidden|key=value/);
+  assert.doesNotMatch(JSON.stringify(writes), /diagnosticFields/);
+});
+
 test('本地待核对按静态诊断和完整度归因，保留原诊断，详情与筛选一致', async t => {
   const { open, session } = await setup(t);
   const a = session(open());

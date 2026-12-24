@@ -14,7 +14,9 @@
 
 ![待同步工作台：核对创建订单接口的数量类型变化，手动勾选要同步的路径](docs/images/workbench-zh.png)
 
-**0.7.0** 支持[管理目录映射](#folder-mappings)和[核对上传位置](#sync-history)。截图使用虚构数据。[离线演示](docs/demo.html)可在浏览器中体验基本流程。
+**0.7.1** 修复了 Respect 严格混合枚举和 PHPDoc `@return array{...}` 响应字段的识别。本地变化详情会标出仍无法确认的字段。
+
+支持[管理目录映射](#folder-mappings)和[核对上传位置](#sync-history)。截图使用虚构数据。[离线演示](docs/demo.html)可在浏览器中体验基本流程。
 
 | 你想做什么 | 从哪里进入 |
 | --- | --- |

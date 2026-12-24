@@ -14,7 +14,9 @@ Suppose `items[].quantity` in `POST /api/v2/orders/create` changes from `string`
 
 ![Review the order quantity type change in To sync and select the paths to upload](docs/images/workbench-en.png)
 
-**0.7.0** lets you [manage folder mappings](#folder-mappings) and [verify upload destinations](#sync-history). Screenshots use fictional data. Download the [offline demo in Chinese](docs/demo.html) for a walkthrough of the basics.
+**0.7.1** recognizes strict mixed-type enums in Respect and response fields declared with PHPDoc `@return array{...}`. Local change details now identify unresolved fields when possible.
+
+You can [manage folder mappings](#folder-mappings) and [verify upload destinations](#sync-history). Screenshots use fictional data. Download the [offline demo in Chinese](docs/demo.html) for a walkthrough of the basics.
 
 | Goal | Where to start |
 | --- | --- |

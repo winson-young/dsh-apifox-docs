@@ -158,6 +158,30 @@ test('快速忽略再恢复时，先发后到的旧列表不能覆盖最新状�
   assert.equal(view.loading, false);
 });
 
+test('复扫只改变诊断字段时就地更新待核对详情，迟到的结果不重新打开详情', async () => {
+  const item = row('POST /review', 'reviewRequired');
+  const summary = { version: 'same' };
+  const wait = Promise.withResolvers();
+  let view, field = 'status';
+  const model = entry.factory().localController({
+    localList: () => ({ ok: true, ...summary, items: [item] }),
+    localDetail: () => field ? { ok: true, ...item, diagnosticFields: { body_unknown: [field] } } : wait.promise,
+  }, target, next => { view = next; });
+  await model.list();
+  await model.detail(item);
+  field = 'reason';
+  const refresh = model.onStatus(summary);
+  assert.equal(view.detail.diagnosticFields.body_unknown[0], 'status');
+  await refresh;
+  assert.equal(view.detail.diagnosticFields.body_unknown[0], 'reason');
+  field = null;
+  const pending = model.onStatus(summary);
+  await model.detail(null);
+  wait.resolve({ ok: true, ...item });
+  await pending;
+  assert.equal(view.detail, null);
+});
+
 test('同步状态刷新期间返回列表，不取消列表读取或重新打开原详情', async () => {
   const wait = Promise.withResolvers();
   const row = { id: 'GET /keys', version: 'row', syncState: 'modified' };
