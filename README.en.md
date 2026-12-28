@@ -6,7 +6,7 @@
 
 `dsh-apifox-docs` reads ThinkPHP, Laravel and webman source files directly. Scan, compare local changes and preview OpenAPI documents offline without starting the app or installing PHP or Composer. Checking the current Apifox document requires a connection.
 
-[![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x%20%7C%200.4.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
 [Quick start](#quick-start) · [First publish](#first-publish) · [Local changes](#local-changes) · [Daily changes](#daily-changes) · [Needs attention](#needs-attention) · [Remote checks](#remote-checks) · [Folder mappings](#folder-mappings) · [Sync history](#sync-history) · [Tool reference](#tool-reference)
 
@@ -14,7 +14,7 @@ Suppose `items[].quantity` in `POST /api/v2/orders/create` changes from `string`
 
 ![Review the order quantity type change in To sync and select the paths to upload](docs/images/workbench-en.png)
 
-**0.7.1** recognizes strict mixed-type enums in Respect and response fields declared with PHPDoc `@return array{...}`. Local change details now identify unresolved fields when possible.
+**0.7.2** adds support for DSH 0.4.x while retaining compatibility with 0.3.x.
 
 You can [manage folder mappings](#folder-mappings) and [verify upload destinations](#sync-history). Screenshots use fictional data. Download the [offline demo in Chinese](docs/demo.html) for a walkthrough of the basics.
 
@@ -32,7 +32,7 @@ You can [manage folder mappings](#folder-mappings) and [verify upload destinatio
 
 ### 1. Install and connect
 
-Requires DeepSeek Harness (DSH) `^0.3.0-rc.2` and a host runtime with built-in `node:sqlite` support. We recommend Node.js 24. Replace `web` with your DSH profile name.
+Requires DeepSeek Harness (DSH) `^0.3.0-rc.2 || ^0.4.0-alpha.1` and a host runtime with built-in `node:sqlite` support. We recommend Node.js 24. Replace `web` with your DSH profile name.
 
 ```bash
 dsh plugin --profile web add dsh-apifox-docs

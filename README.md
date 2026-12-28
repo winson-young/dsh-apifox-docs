@@ -6,7 +6,7 @@
 
 `dsh-apifox-docs` 支持 ThinkPHP、Laravel 和 webman。插件直接读取源码，无需启动服务或安装 PHP、Composer。本地扫描、差异比对和 OpenAPI 预览可离线使用。核对 Apifox 当前文档需要联网。
 
-[![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-apifox-docs?color=cb3837)](https://www.npmjs.com/package/dsh-apifox-docs) [![DSH](https://img.shields.io/badge/DSH-0.3.x%20%7C%200.4.x-416ae6)](https://github.com/deepseek-ai/deepseek-harness) ![OpenAPI 3.0.3](https://img.shields.io/badge/OpenAPI-3.0.3-14804a) [![MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
 [快速开始](#quick-start) · [首次发布](#first-publish) · [本地变化](#local-changes) · [日常同步](#daily-changes) · [需处理](#needs-attention) · [核对远端](#remote-check) · [目录映射](#folder-mappings) · [同步历史](#sync-history) · [工具速查](#tool-reference)
 
@@ -14,7 +14,7 @@
 
 ![待同步工作台：核对创建订单接口的数量类型变化，手动勾选要同步的路径](docs/images/workbench-zh.png)
 
-**0.7.1** 修复了 Respect 严格混合枚举和 PHPDoc `@return array{...}` 响应字段的识别。本地变化详情会标出仍无法确认的字段。
+**0.7.2** 新增 DSH 0.4.x 支持，同时保留对 0.3.x 的兼容。
 
 支持[管理目录映射](#folder-mappings)和[核对上传位置](#sync-history)。截图使用虚构数据。[离线演示](docs/demo.html)可在浏览器中体验基本流程。
 
@@ -34,7 +34,7 @@
 
 ### 1. 安装并连接账号
 
-需要 DeepSeek Harness（DSH）`^0.3.0-rc.2`，宿主运行时需支持 Node.js 内置的 `node:sqlite`，建议使用 Node.js 24。在终端执行以下命令，将 `web` 换成你使用的 DSH 配置名。
+需要 DeepSeek Harness（DSH）`^0.3.0-rc.2 || ^0.4.0-alpha.1`，宿主运行时需支持 Node.js 内置的 `node:sqlite`，建议使用 Node.js 24。在终端执行以下命令，将 `web` 换成你使用的 DSH 配置名。
 
 ```bash
 dsh plugin --profile web add dsh-apifox-docs

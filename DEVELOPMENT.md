@@ -858,7 +858,7 @@ Content-Type: application/json
   "files": ["lib/", "cordis.patch.yml", "README.md"],
   "keywords": ["dsh-plugin", "dsh", "deepseek-harness", "apifox", "openapi", "api-doc", "php"],
   "license": "MIT",
-  "engines": { "dsh": "^0.3.0-rc.2" },
+  "engines": { "dsh": "^0.3.0-rc.2 || ^0.4.0-alpha.1" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "manifestVersion": 1,
@@ -868,8 +868,8 @@ Content-Type: application/json
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
-    "@deepseek-ai/schemastery": ">=3.18.4 <3.21.0"
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2 || ^0.4.0-alpha.1",
+    "@deepseek-ai/schemastery": ">=3.18.4 <3.22.0 || ~3.20.2-alpha.3"
   }
 }
 ~~~
@@ -972,7 +972,7 @@ DSH 通过导出的 `Config` 投影标记为 `volatile` 的设置字段。浏览
 | **M6 UI（可选）** | 侧边栏清单、勾选、确认 | 交互可用，无 iframe | 3–5 天 |
 | **M7 发布** | README 双语、npm 发布、awesome PR | npm 可安装；awesome 收录 | 1 天 |
 
-M0–M5 已实现。M4 已在 Apifox 测试项目验证 API 导入。当前支持范围以 `engines.dsh` 为准，开发期只面向 DSH 0.3.x。
+M0–M5 已实现。M4 已在 Apifox 测试项目验证 API 导入。当前支持范围以 `engines.dsh` 为准，支持 DSH 0.3.x 和 0.4.x。
 
 ---
 
